@@ -361,6 +361,54 @@ describe("Codex hook lifecycle", () => {
     expect(hashes.size).toBe(2);
   });
 
+  it("updates an existing marked handler in place when the adapter binary path changes", async () => {
+    await writeFile(
+      hooksFile,
+      JSON.stringify(
+        {
+          hooks: {
+            Stop: [
+              { hooks: [{ type: "command", command: "echo keep-me", timeout: 10 }] },
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command: `node /old/dev/bin.js hook --hook-id stop --source-id ${SOURCE} --state-dir /state`,
+                    commandWindows: `"C:\\old\\node.exe" "C:\\old\\bin.js" hook --hook-id stop --source-id ${SOURCE}`,
+                    timeout: 30,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const hooks = make();
+    const updated = await hooks.install({
+      hook_id: "stop",
+      event: "Stop",
+      delivery: { mode: "local_buffer" },
+    });
+    expect(updated.changed).toBe(true);
+    const doc = JSON.parse(await readFile(hooksFile, "utf8")) as {
+      hooks: { Stop: Array<{ hooks: Array<{ command: string; commandWindows?: string }> }> };
+    };
+    expect(doc.hooks.Stop).toHaveLength(2);
+    expect(doc.hooks.Stop[0]!.hooks[0]!.command).toBe("echo keep-me");
+    expect(doc.hooks.Stop[1]!.hooks[0]!.command).toBe(handlerFor("stop").command);
+    expect(doc.hooks.Stop[1]!.hooks[0]!.commandWindows).toBe(handlerFor("stop").commandWindows);
+
+    const repeat = await hooks.install({
+      hook_id: "stop",
+      event: "Stop",
+      delivery: { mode: "local_buffer" },
+    });
+    expect(repeat.changed).toBe(false);
+  });
+
   describe("shimHandlerCommand", () => {
     it("quotes a POSIX path with spaces and keeps the marker as tokens", () => {
       const handler = shimHandlerCommand({

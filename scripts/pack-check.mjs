@@ -52,6 +52,16 @@ const IFACE_KEYS = [
   "PluginConfigPage.status",
 ];
 
+const VALID_CONFIG_PROP_TYPES = new Set([
+  "boolean",
+  "enum",
+  "list",
+  "number",
+  "secret",
+  "string",
+  "table",
+]);
+
 function checkIfaceJson() {
   const doc = readJson(path.join(pluginDir, "ifaces.json"));
   const modules = doc.modules ?? {};
@@ -61,6 +71,21 @@ function checkIfaceJson() {
     for (const key of IFACE_KEYS) {
       if (Array.isArray(contributes[key]) && contributes[key].length > 0) {
         found.add(key);
+      }
+    }
+    const groups = contributes["PluginConfigProvider.groups"];
+    if (Array.isArray(groups)) {
+      for (const group of groups) {
+        for (const [propName, prop] of Object.entries(group.properties ?? {})) {
+          if (!VALID_CONFIG_PROP_TYPES.has(prop?.type)) {
+            fail(
+              `ifaces.json group '${group.id}' property '${propName}' has invalid type '${prop?.type}'`,
+            );
+          }
+          if (prop.type === "enum" && (!Array.isArray(prop.options) || prop.options.length === 0)) {
+            fail(`ifaces.json group '${group.id}' enum '${propName}' must define non-empty options`);
+          }
+        }
       }
     }
   }

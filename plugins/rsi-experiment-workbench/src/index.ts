@@ -72,8 +72,16 @@ export { resolveBundledBinary } from "./stack-service.js";
             default: false,
           },
           driver: {
-            type: "string",
-            enum: ["auto", "codex", "penguin"],
+            type: "enum",
+            options: [
+              {
+                value: "auto",
+                title: "Auto (Codex CLI if available, else Penguin)",
+                titleZh: "自动（优先 Codex CLI，否则 Penguin）",
+              },
+              { value: "codex", title: "Codex CLI", titleZh: "Codex CLI" },
+              { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
+            ],
             title: "Harness driver",
             titleZh: "Harness 驱动",
             description: "Default driver preference for `penguin rsi up` and HTTP stack controls.",
@@ -81,20 +89,22 @@ export { resolveBundledBinary } from "./stack-service.js";
             default: "auto",
           },
           l3Port: {
-            type: "integer",
+            type: "number",
             title: "L3 port",
             titleZh: "L3 端口",
             default: 7373,
             minimum: 1,
             maximum: 65535,
+            advanced: true,
           },
           l2Port: {
-            type: "integer",
+            type: "number",
             title: "L2 port",
             titleZh: "L2 端口",
             default: 7374,
             minimum: 1,
             maximum: 65535,
+            advanced: true,
           },
           projectId: {
             type: "string",

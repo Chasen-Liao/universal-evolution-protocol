@@ -565,8 +565,14 @@ export function createCodexHooks(options: CodexHooksOptions): CodexHooks {
     };
 
     // The marker in the document is the idempotency fact, not the ledger: a lost ledger row must
-    // not produce a second handler for the same hook.
-    if (findPosition(doc, request.event, request.hook_id, sourceId) !== null) {
+    // not produce a second handler for the same hook. When the binary path changes (for example
+    // across a plugin install or upgrade), update the existing handler in place.
+    const existingPos = findPosition(doc, request.event, request.hook_id, sourceId);
+    if (
+      existingPos !== null &&
+      existingPos.entry.command === handler.command &&
+      existingPos.entry.commandWindows === handler.commandWindows
+    ) {
       const row: HookRow =
         existing !== null && existing.stage !== "removed"
           ? existing
@@ -585,7 +591,25 @@ export function createCodexHooks(options: CodexHooksOptions): CodexHooks {
       };
     }
 
-    const proposed = withHandler(doc, request, handler);
+    const proposed =
+      existingPos !== null
+        ? (() => {
+            const next = structuredClone(doc);
+            const groups = (next.hooks as Record<string, unknown>)[request.event] as unknown[];
+            const group = groups[existingPos.position.groupIndex] as Record<string, unknown>;
+            const handlers = group.hooks as Array<Record<string, unknown>>;
+            handlers[existingPos.position.handlerIndex] = {
+              ...handlers[existingPos.position.handlerIndex],
+              type: "command",
+              command: handler.command,
+              commandWindows: handler.commandWindows,
+            };
+            return {
+              next,
+              changes: [`hooks.${request.event}: update command handler for ${request.hook_id}`],
+            };
+          })()
+        : withHandler(doc, request, handler);
 
     if (request.dry_run === true) {
       const synthetic: HookRow = {
