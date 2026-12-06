@@ -691,7 +691,8 @@ function renderCaseComparisons(exp, round, splitFilter) {
 }
 
 function table(head, rows) {
-  return `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${escape(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  const body = Array.isArray(rows) ? rows.join("") : String(rows ?? "");
+  return `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${escape(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function renderSplitPanel(exp) {
@@ -782,16 +783,15 @@ function renderSessionsView() {
       ${button("刷新会话", "refresh-state", { style: "primary" })}
     </article>`;
 
-  const rows = filtered
-    .map((sess) => {
-      const key = sessionRowKey(sess);
-      const checked = selectedSessionKeys.has(key);
-      const skills = (sess.active_skills ?? [])
-        .map((sk) => badge(skillNameOf(sk), "info"))
-        .join(" ");
-      const ws = sess.workspace ? escape(String(sess.workspace)) : "—";
-      const updated = sess.updated_at ? escape(String(sess.updated_at)) : "—";
-      return `<tr class="session-row" data-session-key="${escape(key)}">
+  const rows = filtered.map((sess) => {
+    const key = sessionRowKey(sess);
+    const checked = selectedSessionKeys.has(key);
+    const skills = (sess.active_skills ?? [])
+      .map((sk) => badge(skillNameOf(sk), "info"))
+      .join(" ");
+    const ws = sess.workspace ? escape(String(sess.workspace)) : "—";
+    const updated = sess.updated_at ? escape(String(sess.updated_at)) : "—";
+    return `<tr class="session-row" data-session-key="${escape(key)}">
         <td><input type="checkbox" data-session-check="${escape(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${escape(sess.session_id)}"/></td>
         <td><code title="${escape(sess.session_id)}">${escape(shortSessionId(sess.session_id))}</code></td>
         <td>${updated}</td>
@@ -800,8 +800,7 @@ function renderSessionsView() {
         <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${escape(sess.source_id)}" data-session-id="${escape(sess.session_id)}">查看详情</button></td>
       </tr>
       <tr class="session-detail-row" id="${escape(detailRowDomId(key))}" hidden><td colspan="6"><div class="muted">点击「查看详情」加载会话摘要…</div></td></tr>`;
-    })
-    .join("");
+  });
 
   const bodyHtml = sessionsError
     ? `<p class="callout error" role="alert">读取会话列表失败：${escape(sessionsError)}</p>`
@@ -809,7 +808,9 @@ function renderSessionsView() {
       ? emptyCard
       : table(
           ["", "Session", "更新于", "工作区", "Skills", ""],
-          rows || `<tr><td colspan="6"><p class="muted">无匹配会话。</p></td></tr>`,
+          rows.length
+            ? rows
+            : [`<tr><td colspan="6"><p class="muted">无匹配会话。</p></td></tr>`],
         );
 
   return `
