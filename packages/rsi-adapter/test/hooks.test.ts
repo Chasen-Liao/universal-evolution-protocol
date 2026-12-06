@@ -449,6 +449,20 @@ describe("Codex hook lifecycle", () => {
       expect(handler.commandWindows).toContain(`"--source-id" "${SOURCE}"`);
       expect(hasHookMarker(handler.commandWindows, "session-end", SOURCE)).toBe(true);
     });
+
+    it("prefixes ELECTRON_RUN_AS_NODE=1 when running through an Electron host binary", () => {
+      const handler = shimHandlerCommand({
+        nodePath: "D:\\APP\\PenguinHarness\\PenguinHarness.exe",
+        adapterPath: "C:\\rsi\\rsi-adapter-bin.js",
+        stateDir: "C:\\state\\dev",
+        hookId: "stop",
+        sourceId: SOURCE,
+        runAsNode: true,
+      });
+      expect(handler.command).toContain("ELECTRON_RUN_AS_NODE=1 ");
+      expect(handler.commandWindows).toContain("ELECTRON_RUN_AS_NODE=1");
+      expect(hasHookMarker(handler.command, "stop", SOURCE)).toBe(true);
+    });
   });
 
   describe("hasHookMarker", () => {

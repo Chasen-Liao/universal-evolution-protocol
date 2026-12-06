@@ -8,7 +8,12 @@ import { CodexAppServerClient } from "./app-server.js";
 import { CodexDriver } from "./driver.js";
 import { createEvalRunner, type EvalRunner } from "./eval-runner.js";
 import { dockerBackend, inspectIsolation, type IsolationReport } from "./eval.js";
-import { createCodexHooks, shimHandlerCommand, type CodexHooks } from "./hooks.js";
+import {
+  createCodexHooks,
+  resolveHookNodeExecutable,
+  shimHandlerCommand,
+  type CodexHooks,
+} from "./hooks.js";
 import type { AdapterConfig } from "../../config.js";
 import type { AdapterDatabase } from "../../db.js";
 
@@ -37,14 +42,17 @@ export function createCodexStack(
     sourceId: config.sourceId,
     stateDir: config.stateDir,
     codexHome: config.codexHome,
-    buildHandler: (hookId) =>
-      shimHandlerCommand({
-        nodePath: process.execPath,
+    buildHandler: (hookId) => {
+      const runtime = resolveHookNodeExecutable();
+      return shimHandlerCommand({
+        nodePath: runtime.nodePath,
+        runAsNode: runtime.runAsNode,
         adapterPath: options.adapterPath ?? process.argv[1] ?? "penguin-rsi-adapter",
         stateDir: config.stateDir,
         hookId,
         sourceId: config.sourceId,
-      }),
+      });
+    },
     appServer: async () => {
       const client = new CodexAppServerClient({
         env: { ...process.env, CODEX_HOME: config.codexHome },

@@ -13,6 +13,7 @@
  * `config.toml`. Status compares that hash with the live `hooks/list` hash, because the RPC caches
  * trust at app-server start and would otherwise report a stale verdict.
  */
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -48,6 +49,38 @@ function windowsQuote(value: string): string {
 }
 
 /**
+ * Resolves the Node executable written into `$CODEX_HOME/hooks.json`.
+ * When the adapter is spawned by an Electron host (e.g. PenguinHarness Desktop with
+ * `ELECTRON_RUN_AS_NODE=1`), `process.execPath` points at the Electron GUI binary. External
+ * hook callers (Codex CLI) do not set `ELECTRON_RUN_AS_NODE`, so we prefer a standalone `node`
+ * on PATH and fall back to setting `ELECTRON_RUN_AS_NODE=1` explicitly in the hook command.
+ */
+export function resolveHookNodeExecutable(
+  execPath: string = process.execPath,
+  isElectron: boolean = Boolean(process.versions.electron),
+  platform: NodeJS.Platform = process.platform,
+): { nodePath: string; runAsNode: boolean } {
+  if (!isElectron) return { nodePath: execPath, runAsNode: false };
+  try {
+    const cmd = platform === "win32" ? "where.exe" : "which";
+    const out = execFileSync(cmd, ["node"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const first = out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line !== "" && existsSync(line));
+    if (first) return { nodePath: first, runAsNode: false };
+  } catch {
+    // Fall back to the Electron host binary with ELECTRON_RUN_AS_NODE=1.
+  }
+  return { nodePath: execPath, runAsNode: true };
+}
+
+/**
  * The command the host runs for one hook: this adapter's entry point, the `hook` subcommand, the
  * hook id, the owning source id and the already-resolved state directory. The state directory is
  * passed expanded and without `--profile` on purpose: the shim must write to the same spool the
@@ -59,6 +92,7 @@ export function shimHandlerCommand(input: {
   stateDir: string;
   hookId: string;
   sourceId: string;
+  runAsNode?: boolean;
 }): HandlerCommand {
   const argv = [
     input.nodePath,
@@ -71,9 +105,17 @@ export function shimHandlerCommand(input: {
     "--state-dir",
     input.stateDir,
   ];
+  const posixCmd = argv.map(posixQuote).join(" ");
+  const winCmd = argv.map(windowsQuote).join(" ");
+  if (input.runAsNode) {
+    return {
+      command: `ELECTRON_RUN_AS_NODE=1 ${posixCmd}`,
+      commandWindows: `cmd /c "set ELECTRON_RUN_AS_NODE=1 && ${winCmd.replace(/"/g, '\\"')}"`,
+    };
+  }
   return {
-    command: argv.map(posixQuote).join(" "),
-    commandWindows: argv.map(windowsQuote).join(" "),
+    command: posixCmd,
+    commandWindows: winCmd,
   };
 }
 
