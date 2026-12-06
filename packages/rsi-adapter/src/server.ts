@@ -67,6 +67,15 @@ export async function startRsiAdapter(options: AdapterOptions = {}): Promise<Sta
   });
   try {
     await engine.reconcile();
+    // Restarting with updated credentials or L3 source capabilities should resume delivery
+    // instead of staying wedged on a prior auth/permission refusal.
+    const priorSourceState = db.queue.getSourceState(config.sourceId);
+    if (
+      priorSourceState?.pausedReason === "permission_denied" ||
+      priorSourceState?.pausedReason === "unauthorized"
+    ) {
+      db.queue.setSourcePaused(config.sourceId, null, new Date().toISOString());
+    }
     const listening = await listen(app, config.host, config.port);
     // Hook files wake the capture loop; the durable queue and delivery backoff own retries.
     const loop = startCaptureDeliveryLoop({

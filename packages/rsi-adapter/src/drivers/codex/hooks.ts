@@ -43,9 +43,9 @@ function posixQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Double-quotes one Windows argument, escaping embedded quotes for `cmd.exe`. */
-function windowsQuote(value: string): string {
-  return `"${value.replace(/"/g, '\\"')}"`;
+/** Single-quotes one PowerShell argument; an embedded single quote is doubled. */
+function powershellQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
 }
 
 /**
@@ -106,16 +106,16 @@ export function shimHandlerCommand(input: {
     input.stateDir,
   ];
   const posixCmd = argv.map(posixQuote).join(" ");
-  const winCmd = argv.map(windowsQuote).join(" ");
+  const psCmd = `& ${argv.map(powershellQuote).join(" ")}`;
   if (input.runAsNode) {
     return {
       command: `ELECTRON_RUN_AS_NODE=1 ${posixCmd}`,
-      commandWindows: `cmd /c "set ELECTRON_RUN_AS_NODE=1 && ${winCmd.replace(/"/g, '\\"')}"`,
+      commandWindows: `$env:ELECTRON_RUN_AS_NODE='1'; ${psCmd}`,
     };
   }
   return {
     command: posixCmd,
-    commandWindows: winCmd,
+    commandWindows: psCmd,
   };
 }
 

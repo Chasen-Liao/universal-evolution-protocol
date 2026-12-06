@@ -437,7 +437,7 @@ describe("Codex hook lifecycle", () => {
       expect(handler.command).toContain(`'/opt/it'\\''s/bin.js'`);
     });
 
-    it("quotes the Windows command and carries the owner marker", () => {
+    it("quotes the Windows command as a PowerShell call and carries the owner marker", () => {
       const handler = shimHandlerCommand({
         nodePath: "C:\\Program Files\\nodejs\\node.exe",
         adapterPath: "C:\\rsi\\bin.js",
@@ -445,8 +445,9 @@ describe("Codex hook lifecycle", () => {
         hookId: "session-end",
         sourceId: SOURCE,
       });
-      expect(handler.commandWindows).toContain(`"C:\\Program Files\\nodejs\\node.exe"`);
-      expect(handler.commandWindows).toContain(`"--source-id" "${SOURCE}"`);
+      expect(handler.commandWindows.startsWith("& ")).toBe(true);
+      expect(handler.commandWindows).toContain(`'C:\\Program Files\\nodejs\\node.exe'`);
+      expect(handler.commandWindows).toContain(`'--source-id' '${SOURCE}'`);
       expect(hasHookMarker(handler.commandWindows, "session-end", SOURCE)).toBe(true);
     });
 
@@ -460,8 +461,9 @@ describe("Codex hook lifecycle", () => {
         runAsNode: true,
       });
       expect(handler.command).toContain("ELECTRON_RUN_AS_NODE=1 ");
-      expect(handler.commandWindows).toContain("ELECTRON_RUN_AS_NODE=1");
+      expect(handler.commandWindows).toContain("$env:ELECTRON_RUN_AS_NODE='1'; & ");
       expect(hasHookMarker(handler.command, "stop", SOURCE)).toBe(true);
+      expect(hasHookMarker(handler.commandWindows, "stop", SOURCE)).toBe(true);
     });
   });
 

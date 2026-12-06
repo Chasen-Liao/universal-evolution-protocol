@@ -539,6 +539,63 @@ async function saveLocalCredentials(
   );
 }
 
+function defaultCapabilitiesForDriver(driver: "codex" | "penguin"): Record<string, unknown> {
+  return {
+    traces: {
+      list: true,
+      pull: true,
+      push: true,
+      source_replay: driver === "codex",
+    },
+    skills: {
+      pull: true,
+      push: true,
+      rollback: true,
+      needs_manual_approval: false,
+      scopes: [],
+      writable: true,
+    },
+    hooks:
+      driver === "codex"
+        ? { install: true, events: ["Stop", "SessionEnd"] }
+        : { install: false, events: [] },
+    eval: { run: false },
+  };
+}
+
+async function fetchAdapterInfo(
+  fx: RsiStackEffects,
+  l2Url: string,
+  controlToken: string,
+): Promise<{
+  capabilities?: unknown;
+  default_visibility?: unknown;
+  access_level?: string;
+  connection_modes?: string[];
+  harness_version?: string;
+} | null> {
+  try {
+    const res = await controlFetch(fx, `${l2Url}/v1/info`, controlToken, { method: "GET" });
+    if (!res.ok) return null;
+    const body = (await res.json()) as Record<string, unknown>;
+    return {
+      ...(body.capabilities !== undefined ? { capabilities: body.capabilities } : {}),
+      ...(body.default_visibility !== undefined
+        ? { default_visibility: body.default_visibility }
+        : {}),
+      ...(typeof body.access_level === "string" ? { access_level: body.access_level } : {}),
+      ...(Array.isArray(body.connection_modes)
+        ? { connection_modes: body.connection_modes.filter((m): m is string => typeof m === "string") }
+        : {}),
+      ...(typeof body.harness_version === "string"
+        ? { harness_version: body.harness_version }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function upsertSource(
   fx: RsiStackEffects,
   l3Url: string,
@@ -550,6 +607,11 @@ async function upsertSource(
     driver: "codex" | "penguin";
     l2Url: string;
     controlToken?: string;
+    capabilities?: unknown;
+    defaultVisibility?: unknown;
+    accessLevel?: string;
+    connectionModes?: string[];
+    harnessVersion?: string;
   },
 ): Promise<void> {
   const body: Record<string, unknown> = {
@@ -557,10 +619,17 @@ async function upsertSource(
     project_id: fields.projectId,
     agent_id: fields.agentId,
     harness_type: fields.driver,
-    access_level: "black_box",
-    connection_modes: ["push", "pull"],
+    access_level: fields.accessLevel ?? "black_box",
+    connection_modes: fields.connectionModes ?? ["push", "pull"],
+    capabilities: fields.capabilities ?? defaultCapabilitiesForDriver(fields.driver),
     endpoint_url: fields.l2Url,
   };
+  if (fields.defaultVisibility !== undefined) {
+    body.default_visibility = fields.defaultVisibility;
+  }
+  if (fields.harnessVersion !== undefined) {
+    body.harness_version = fields.harnessVersion;
+  }
   if (fields.controlToken !== undefined) {
     body.control_token = fields.controlToken;
   }
@@ -997,6 +1066,35 @@ export async function rsiUp(
       l2: { status: l2.status, healthy: false },
       detail: l2.detail,
     };
+  }
+
+  // Sync the running adapter's exact runtime capabilities (e.g. Docker eval availability) into L3
+  // so L3 ingest accepts the adapter's push connection summary without permission_denied.
+  const adapterInfo = await fetchAdapterInfo(effects, l2Url, controlToken);
+  if (adapterInfo !== null) {
+    try {
+      await upsertSource(effects, l3Url, adminToken, {
+        sourceId: resolved.sourceId,
+        projectId: resolved.projectId,
+        agentId: resolved.agentId,
+        driver: resolved.driver,
+        l2Url,
+        controlToken,
+        ...(adapterInfo.capabilities !== undefined ? { capabilities: adapterInfo.capabilities } : {}),
+        ...(adapterInfo.default_visibility !== undefined
+          ? { defaultVisibility: adapterInfo.default_visibility }
+          : {}),
+        ...(adapterInfo.access_level !== undefined ? { accessLevel: adapterInfo.access_level } : {}),
+        ...(adapterInfo.connection_modes !== undefined
+          ? { connectionModes: adapterInfo.connection_modes }
+          : {}),
+        ...(adapterInfo.harness_version !== undefined
+          ? { harnessVersion: adapterInfo.harness_version }
+          : {}),
+      });
+    } catch {
+      // Non-fatal: the pre-start upsert already granted the driver's baseline capabilities.
+    }
   }
 
   let hooks: RsiUpResult["hooks"];

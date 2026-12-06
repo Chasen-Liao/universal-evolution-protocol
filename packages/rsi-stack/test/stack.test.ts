@@ -905,6 +905,40 @@ describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtr
       expect(status.l2.healthy).toBe(true);
       expect(status.handoff.valid).toBe(true);
       expect(status.active_skills).toBe(1);
+
+      // Verify L3 registered the adapter's real capabilities (not all-false defaults)
+      // and that hooks.json uses valid PowerShell syntax on Windows.
+      const hooksDoc = JSON.parse(
+        fs.readFileSync(path.join(codexHome, "hooks.json"), "utf8"),
+      ) as { hooks: { Stop: Array<{ hooks: Array<{ commandWindows: string }> }> } };
+      expect(hooksDoc.hooks.Stop[0]!.hooks[0]!.commandWindows.startsWith("& ")).toBe(true);
+
+      const sourcesRes = await fetch(`http://127.0.0.1:${l3Port}/console/v1/sources`, {
+        headers: { Authorization: `Bearer ${handoff.console_token}` },
+      });
+      expect(sourcesRes.ok).toBe(true);
+      const sourcesBody = (await sourcesRes.json()) as {
+        sources: Array<{
+          source_id: string;
+          capabilities: {
+            traces: { list: boolean; pull: boolean; push: boolean };
+            skills: { pull: boolean; push: boolean; writable: boolean };
+            hooks: { install: boolean };
+          };
+        }>;
+      };
+      const registered = sourcesBody.sources.find((s) => s.source_id === "codex-real-test");
+      expect(registered?.capabilities.traces).toMatchObject({
+        list: true,
+        pull: true,
+        push: true,
+      });
+      expect(registered?.capabilities.skills).toMatchObject({
+        pull: true,
+        push: true,
+        writable: true,
+      });
+      expect(registered?.capabilities.hooks.install).toBe(true);
     } finally {
       const stopped = await rsiDown(opts, realEffects);
       expect(stopped.ok).toBe(true);

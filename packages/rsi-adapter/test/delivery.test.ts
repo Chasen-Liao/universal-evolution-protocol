@@ -22,6 +22,7 @@ import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { rolloutEntriesToAmsp } from "../src/drivers/codex/rollout.js";
 import { CaptureQueue } from "../src/queue/capture.js";
 import { deliverPendingRevisions, reconstructPushPayload } from "../src/queue/deliver.js";
+import { startRsiAdapter } from "../src/server.js";
 import { createScriptedFetch, rsiErrorStep } from "./helpers/fetch-fake.js";
 
 const SOURCE = "codex-del";
@@ -403,5 +404,39 @@ describe("Queue outbound delivery and recovery", () => {
     ]);
     expect(maxInFlight).toBe(1);
     expect(a.acked.length + b.acked.length).toBe(1);
+  });
+
+  it("clears stale permission_denied pause on adapter restart without clearing unknown_remote_revision", async () => {
+    db.queue.setSourcePaused(SOURCE, "permission_denied", "2026-12-01T00:01:00.000Z");
+    db.close();
+
+    const started = await startRsiAdapter({
+      driver: "codex",
+      host: "127.0.0.1",
+      port: 0,
+      stateDir,
+      sourceId: SOURCE,
+      codexHome: root,
+    });
+    await started.close();
+
+    db = openAdapterDatabase(stateDir);
+    expect(db.queue.getSourceState(SOURCE)?.pausedReason).toBeNull();
+
+    db.queue.setSourcePaused(SOURCE, "unknown_remote_revision", "2026-12-01T00:02:00.000Z");
+    db.close();
+
+    const restarted = await startRsiAdapter({
+      driver: "codex",
+      host: "127.0.0.1",
+      port: 0,
+      stateDir,
+      sourceId: SOURCE,
+      codexHome: root,
+    });
+    await restarted.close();
+
+    db = openAdapterDatabase(stateDir);
+    expect(db.queue.getSourceState(SOURCE)?.pausedReason).toBe("unknown_remote_revision");
   });
 });
