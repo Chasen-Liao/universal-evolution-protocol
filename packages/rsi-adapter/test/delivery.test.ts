@@ -417,6 +417,7 @@ describe("Queue outbound delivery and recovery", () => {
       stateDir,
       sourceId: SOURCE,
       codexHome: root,
+      isolation: { docker: false, bubblewrap: false, backend: null },
     });
     await started.close();
 
@@ -433,6 +434,7 @@ describe("Queue outbound delivery and recovery", () => {
       stateDir,
       sourceId: SOURCE,
       codexHome: root,
+      isolation: { docker: false, bubblewrap: false, backend: null },
     });
     await restarted.close();
 

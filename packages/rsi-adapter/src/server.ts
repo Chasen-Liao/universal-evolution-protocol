@@ -6,7 +6,7 @@ import type { Hono } from "hono";
 import { resolveConfig, type AdapterOptions } from "./config.js";
 import { openAdapterDatabase } from "./db.js";
 import { PenguinDriver } from "./drivers/penguin/driver.js";
-import { createCodexStack } from "./drivers/codex/setup.js";
+import { createCodexStack, type CodexStackOptions } from "./drivers/codex/setup.js";
 import type { HarnessDriver } from "./drivers/types.js";
 import { createAdapterApp } from "./http/app.js";
 import { controlCredential } from "./http/gate.js";
@@ -21,12 +21,18 @@ export interface StartedAdapter {
   close: () => Promise<void>;
 }
 
-export async function startRsiAdapter(options: AdapterOptions = {}): Promise<StartedAdapter> {
+export async function startRsiAdapter(
+  options: AdapterOptions & Pick<CodexStackOptions, "isolation"> = {},
+): Promise<StartedAdapter> {
   const config = resolveConfig(options);
   const db = openAdapterDatabase(config.stateDir);
   let driver: HarnessDriver;
   if (config.driver === "codex") {
-    const stack = createCodexStack(config, db);
+    const stack = createCodexStack(
+      config,
+      db,
+      options.isolation !== undefined ? { isolation: options.isolation } : {},
+    );
     // A job this process never finished cannot resume; report it instead of leaving it running.
     stack.evalRunner.recover();
     driver = stack.driver;
