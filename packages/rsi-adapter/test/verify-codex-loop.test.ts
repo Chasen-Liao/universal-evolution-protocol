@@ -510,7 +510,7 @@ function scenario(report: VerifyCodexLoopReport, n: number) {
 }
 
 const hostOffline = {
-  inspectIsolation: () => ({ docker: false, bubblewrap: false, backend: null as const }),
+  inspectIsolation: () => ({ docker: false, bubblewrap: false, backend: null }),
   codexVersion: () => "",
 };
 
