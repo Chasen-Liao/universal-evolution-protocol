@@ -509,6 +509,11 @@ function scenario(report: VerifyCodexLoopReport, n: number) {
   return row!;
 }
 
+const hostOffline = {
+  inspectIsolation: () => ({ docker: false, bubblewrap: false, backend: null as const }),
+  codexVersion: () => "",
+};
+
 describe("verify-codex-loop", () => {
   const stacks: Array<() => Promise<void>> = [];
 
@@ -556,7 +561,7 @@ describe("verify-codex-loop", () => {
     );
     stacks.push(stack.close);
     const flags = { ...baseFlags(stack), allowWriteback: false };
-    const report = await runVerifyCodexLoop(flags, { codexVersion: () => "" });
+    const report = await runVerifyCodexLoop(flags, hostOffline);
     expect(scenario(report, 3).outcome).toBe("fail");
   });
 
@@ -564,7 +569,7 @@ describe("verify-codex-loop", () => {
     const stack = await startStack({ evalRun: false, requireProofSignature: false });
     stacks.push(stack.close);
     const flags = { ...baseFlags(stack), allowWriteback: false };
-    const report = await runVerifyCodexLoop(flags, { codexVersion: () => "" });
+    const report = await runVerifyCodexLoop(flags, hostOffline);
     expect(scenario(report, 5).outcome).toBe("fail");
   });
 
@@ -580,7 +585,7 @@ describe("verify-codex-loop", () => {
       },
     });
     stacks.push(stack.close);
-    const report = await runVerifyCodexLoop(baseFlags(stack), { codexVersion: () => "" });
+    const report = await runVerifyCodexLoop(baseFlags(stack), hostOffline);
     const s6 = scenario(report, 6);
     expect(s6.outcome).toBe("skip");
     expect(s6.detail).toContain("capabilities.eval.run is false");
