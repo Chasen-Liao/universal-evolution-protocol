@@ -63,9 +63,33 @@ export interface IsolationProbes {
   image?: (image: string) => boolean;
 }
 
-function probeDocker(): boolean {
+function commandCandidates(name: string): string[] {
   try {
-    const result = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], {
+    const found = spawnSync(process.platform === "win32" ? "where" : "which", [name], {
+      encoding: "utf8",
+      timeout: 2_000,
+      windowsHide: true,
+    });
+    if (found.status !== 0 || typeof found.stdout !== "string") return [];
+    return found.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  } catch {
+    return [];
+  }
+}
+
+/** The Store alias at `WindowsApps\docker.exe` does not run Docker. Spawning it blocks. */
+function runnableDockerPath(candidates: readonly string[]): string | undefined {
+  return candidates.find((candidate) => !/[/\\]windowsapps[/\\]/i.test(candidate));
+}
+
+function probeDocker(): boolean {
+  const bin = runnableDockerPath(commandCandidates("docker"));
+  if (bin === undefined) return false;
+  try {
+    const result = spawnSync(bin, ["version", "--format", "{{.Server.Version}}"], {
       encoding: "utf8",
       timeout: 5_000,
       windowsHide: true,
@@ -77,8 +101,10 @@ function probeDocker(): boolean {
 }
 
 function probeImage(image: string): boolean {
+  const bin = runnableDockerPath(commandCandidates("docker"));
+  if (bin === undefined) return false;
   try {
-    const result = spawnSync("docker", ["image", "inspect", image], {
+    const result = spawnSync(bin, ["image", "inspect", image], {
       encoding: "utf8",
       timeout: 5_000,
       windowsHide: true,

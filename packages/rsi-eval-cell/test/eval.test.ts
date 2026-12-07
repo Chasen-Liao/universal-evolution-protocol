@@ -86,6 +86,22 @@ describe("isolation probing", () => {
     });
   });
 
+  it("ignores a Windows Store docker alias", () => {
+    if (process.platform !== "win32") return;
+    const aliasDir = path.join(scratch(), "WindowsApps");
+    mkdirSync(aliasDir);
+    writeFileSync(path.join(aliasDir, "docker.cmd"), "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n");
+    const previous = process.env.PATH;
+    process.env.PATH = `${aliasDir}${path.delimiter}${path.join(process.env.SystemRoot ?? "C:\\Windows", "System32")}`;
+    const started = Date.now();
+    try {
+      expect(inspectIsolation().docker).toBe(false);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      process.env.PATH = previous;
+    }
+  });
+
   it("does not offer Docker when the eval image is missing", () => {
     expect(inspectIsolation({ docker: () => true, image: () => false })).toEqual({
       docker: true,
