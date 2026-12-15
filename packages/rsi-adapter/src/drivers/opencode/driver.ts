@@ -255,7 +255,7 @@ export class OpenCodeDriver implements HarnessDriver {
  * the session is idle. `time_archived` is a listing flag, not a confirmed end state, so it
  * does not change this.
  */
-export function statusOf(row: OpenCodeSessionRow): SessionStatus {
+function statusOf(row: OpenCodeSessionRow): SessionStatus {
   if (row.timeBusy !== null && (row.timeIdle === null || row.timeBusy > row.timeIdle)) return "running";
   if (row.timeIdle !== null) return "idle";
   return "unknown";

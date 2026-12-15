@@ -68,7 +68,7 @@ export function openOpenCodeDb(dbPath: string | null): DatabaseSync | null {
   return db;
 }
 
-export function hasSessionTable(db: DatabaseSync): boolean {
+function hasSessionTable(db: DatabaseSync): boolean {
   const row = db
     .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'")
     .get() as { ok?: number } | undefined;
