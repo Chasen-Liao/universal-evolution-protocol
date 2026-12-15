@@ -73,6 +73,8 @@ export { resolveBundledBinary } from "./stack-service.js";
           },
           driver: {
             type: "enum",
+            // Written out because the host reads this contribution without running the package.
+            // plugin.test.ts checks these values against driverSettingOptions().
             options: [
               {
                 value: "auto",

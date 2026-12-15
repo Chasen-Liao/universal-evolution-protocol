@@ -13,6 +13,7 @@ import {
   type ProofPublicKeyInput,
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
+import { HARNESS_DRIVER_NAMES, isHarnessDriverName, type HarnessDriverName } from "./drivers/names.js";
 
 export const FULL_VISIBILITY: VisibilityMap = {
   messages: "available",
@@ -40,8 +41,8 @@ export interface ControlTokenInput {
 }
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const ADAPTER_DRIVERS = ["penguin", "codex"] as const;
-export type AdapterDriverKind = (typeof ADAPTER_DRIVERS)[number];
+/** Every registered harness name, including slots that are not implemented yet. */
+export type AdapterDriverKind = HarnessDriverName;
 
 export interface AdapterOptions {
   driver?: AdapterDriverKind;
@@ -70,6 +71,7 @@ export interface AdapterOptions {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
   codexEvalModel?: string;
 }
 
@@ -98,6 +100,7 @@ export interface AdapterConfig {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   evalImage?: string;
+  penguinEvalImage?: string;
   codexEvalModel?: string;
 }
 
@@ -178,6 +181,7 @@ export function resolveConfig(
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
+    penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
@@ -221,8 +225,10 @@ function parseConnectionModes(raw: string | undefined): readonly ConnectionMode[
 
 function parseDriverKind(raw: string | undefined): AdapterDriverKind {
   if (raw === undefined || raw === "") return "penguin";
-  if (raw === "penguin" || raw === "codex") return raw;
-  throw new Error(`RSI_ADAPTER_DRIVER must be "penguin" or "codex", got ${JSON.stringify(raw)}.`);
+  if (isHarnessDriverName(raw)) return raw;
+  throw new Error(
+    `RSI_ADAPTER_DRIVER must be one of ${HARNESS_DRIVER_NAMES.join(", ")}, got ${JSON.stringify(raw)}.`,
+  );
 }
 
 function validateProfile(profile: string | undefined): string | undefined {
