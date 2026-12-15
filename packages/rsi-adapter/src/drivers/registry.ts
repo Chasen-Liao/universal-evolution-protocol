@@ -1,6 +1,6 @@
 /**
  * Name-to-driver registry. Call sites ask this table instead of branching on penguin versus
- * codex. `claude_code` and `opencode` are slots: named, not constructed.
+ * codex. `claude_code` is a slot: named, not constructed.
  */
 import type { EvalBackend, EvalSubjectContext, IsolationReport } from "@prismshadow/rsi-eval-cell";
 import { HOOK_EVENTS, type EvalSubject, type HarnessCapabilities } from "@prismshadow/rsi-protocol";
@@ -12,6 +12,7 @@ import {
   type ImplementedDriverName,
   isImplementedDriverName,
 } from "./names.js";
+import { createOpenCodeStack } from "./opencode/setup.js";
 import { createPenguinStack } from "./penguin/setup.js";
 import type { HarnessDriver } from "./types.js";
 
@@ -93,11 +94,22 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
   },
   opencode: {
     name: "opencode",
-    implemented: false,
+    implemented: true,
     title: "OpenCode",
     titleZh: "OpenCode",
     supportsHooks: false,
     usesCodexHome: false,
+    dataDir: (config) => config.opencodeDataDir,
+    create: (ctx) => {
+      const stack = createOpenCodeStack(ctx.config, ctx.db, {
+        ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
+        ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),
+        ...(ctx.resolveSubjectContext !== undefined
+          ? { resolveSubjectContext: ctx.resolveSubjectContext }
+          : {}),
+      });
+      return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
   },
 };
 
