@@ -7,6 +7,7 @@ import type { EvalSubject } from "@prismshadow/rsi-protocol";
 import type { AdapterConfig } from "../../config.js";
 import type { AdapterDatabase } from "../../db.js";
 import { createEvalRunner, type EvalRunner } from "../codex/eval-runner.js";
+import { resolveHookNodeExecutable } from "../codex/hooks.js";
 import { ClaudeCodeDriver } from "./driver.js";
 import {
   claudeContainerUser,
@@ -16,7 +17,7 @@ import {
   parseClaudeFinalOutput,
   parseClaudeSessionId,
 } from "./eval.js";
-import { claudeHookHandler, createClaudeHooks, resolveClaudeHookRuntime, type ClaudeHooks } from "./hooks.js";
+import { claudeHookHandler, createClaudeHooks, type ClaudeHooks } from "./hooks.js";
 
 export interface ClaudeCodeStack {
   driver: ClaudeCodeDriver;
@@ -49,7 +50,7 @@ export function createClaudeCodeStack(
     stateDir: config.stateDir,
     configDir: config.claudeConfigDir,
     buildHandler: (hookId) => {
-      const runtime = resolveClaudeHookRuntime();
+      const runtime = resolveHookNodeExecutable();
       return claudeHookHandler({
         nodePath: runtime.nodePath,
         runAsNode: runtime.runAsNode,

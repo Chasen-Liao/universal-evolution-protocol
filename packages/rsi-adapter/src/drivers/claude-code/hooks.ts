@@ -381,10 +381,6 @@ export function createClaudeHooks(options: ClaudeHooksOptions): ClaudeHooks {
   return { install, status, remove };
 }
 
-export function resolveClaudeHookRuntime(): { nodePath: string; runAsNode: boolean } {
-  return resolveHookNodeExecutable();
-}
-
 function handlerEntry(handler: ClaudeHookHandler): Record<string, unknown> {
   return {
     type: "command",

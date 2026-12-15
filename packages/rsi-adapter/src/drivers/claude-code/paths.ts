@@ -24,10 +24,10 @@
 import path from "node:path";
 
 /** Documented cap before Claude Code appends a hash. The hash itself is unspecified. */
-export const CLAUDE_PROJECT_DIR_MAX = 200;
+const CLAUDE_PROJECT_DIR_MAX = 200;
 
-export const CLAUDE_SETTINGS_FILE = "settings.json";
-export const CLAUDE_CREDENTIALS_FILE = ".credentials.json";
+const CLAUDE_SETTINGS_FILE = "settings.json";
+const CLAUDE_CREDENTIALS_FILE = ".credentials.json";
 
 /** Non-alphanumeric characters become `-`. Returns null when the documented hash suffix would apply. */
 export function claudeProjectDirName(cwd: string): string | null {

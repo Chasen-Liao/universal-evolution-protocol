@@ -34,7 +34,6 @@ export interface BuiltHarness {
 }
 
 interface DriverSlot {
-  name: HarnessDriverName;
   implemented: boolean;
   title: string;
   titleZh: string;
@@ -46,7 +45,6 @@ interface DriverSlot {
 
 const SLOTS: Record<HarnessDriverName, DriverSlot> = {
   penguin: {
-    name: "penguin",
     implemented: true,
     title: "PenguinHarness",
     titleZh: "PenguinHarness",
@@ -65,7 +63,6 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     },
   },
   codex: {
-    name: "codex",
     implemented: true,
     title: "Codex CLI",
     titleZh: "Codex CLI",
@@ -85,7 +82,6 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     },
   },
   claude_code: {
-    name: "claude_code",
     implemented: true,
     title: "Claude Code",
     titleZh: "Claude Code",
@@ -105,7 +101,6 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     },
   },
   opencode: {
-    name: "opencode",
     implemented: false,
     title: "OpenCode",
     titleZh: "OpenCode",
