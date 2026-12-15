@@ -26,12 +26,12 @@ function parseDriver(
   if (raw === undefined) return undefined;
   const parsed = parseDriverPreference(raw);
   if (parsed === undefined) {
-    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, or penguin\n`);
+    ctx.stderr.write(`invalid --driver ${raw}; use auto, codex, penguin, or claude_code\n`);
     return null;
   }
   if (parsed !== "auto" && !isImplementedDriverName(parsed)) {
     ctx.stderr.write(
-      `driver ${parsed} is registered but not implemented; use auto, codex, or penguin\n`,
+      `driver ${parsed} is registered but not implemented; use auto, codex, penguin, or claude_code\n`,
     );
     return null;
   }

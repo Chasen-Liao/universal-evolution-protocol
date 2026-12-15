@@ -21,6 +21,8 @@ export type {
   RevisionAssigner,
   TargetRoots,
 } from "./drivers/types.js";
+export { ClaudeCodeDriver } from "./drivers/claude-code/driver.js";
+export type { ClaudeCodeDriverOptions } from "./drivers/claude-code/driver.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
 export {

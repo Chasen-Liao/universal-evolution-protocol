@@ -1,6 +1,6 @@
 /**
- * The name-to-driver registry: Codex and Penguin are implemented, Claude Code and OpenCode
- * are slots, and auto still prefers Codex when it is present.
+ * The name-to-driver registry: Codex, Penguin, and Claude Code are implemented, OpenCode
+ * is a slot, and auto still prefers Codex when it is present.
  */
 import { describe, expect, it } from "vitest";
 import { HARNESS_DRIVER_NAMES, resolveAutoDriver } from "../src/drivers/names.js";
@@ -12,20 +12,18 @@ import {
 } from "../src/drivers/registry.js";
 
 describe("driver registry", () => {
-  it("keeps slots for claude_code and opencode without constructing them", () => {
+  it("implements claude_code and keeps opencode as a slot", () => {
     expect(HARNESS_DRIVER_NAMES).toEqual(["penguin", "codex", "claude_code", "opencode"]);
     expect(driverSettingOptions().map((option) => option.value)).toEqual([
       "auto",
       "codex",
       "penguin",
+      "claude_code",
     ]);
     expect(driverSupportsHooks("codex")).toBe(true);
     expect(driverSupportsHooks("penguin")).toBe(false);
-    expect(driverSupportsHooks("claude_code")).toBe(false);
+    expect(driverSupportsHooks("claude_code")).toBe(true);
     expect(driverSupportsHooks("opencode")).toBe(false);
-    expect(() => createHarnessDriver("claude_code", {} as DriverBuildContext)).toThrow(
-      /not implemented/,
-    );
     expect(() => createHarnessDriver("opencode", {} as DriverBuildContext)).toThrow(
       /not implemented/,
     );

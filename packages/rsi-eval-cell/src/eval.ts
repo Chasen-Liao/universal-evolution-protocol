@@ -323,6 +323,8 @@ export interface RunEvaluationInput {
   copyCredentials?: (home: string) => void;
   /** Session id parser. Defaults to Codex `thread.started` JSONL. */
   parseSessionId?: (stdout: string) => string | null;
+  /** Final answer parser. Defaults to Codex `agent_message` events. */
+  parseFinalOutput?: (stdout: string) => string | null;
   /** Baseline asset and operation spec when `request.subject` is present. */
   subjectContext?: EvalSubjectContext;
   /** Model calls must not persist grading inputs or responses in eval archives. */
@@ -945,7 +947,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
 
     const durationMs = Math.max(0, Math.round(clock() - started));
     const threadId = (input.parseSessionId ?? parseThreadId)(stdout);
-    const finalOutput = parseFinalOutput(stdout);
+    const finalOutput = (input.parseFinalOutput ?? parseFinalOutput)(stdout);
     const artifacts = collectArtifacts(paths.work);
     const workspace_diff = collectWorkspaceDiff(
       paths.work,
