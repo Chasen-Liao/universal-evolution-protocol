@@ -31,11 +31,15 @@ const skillOk = hasNeedle(process.env.MOCK_PENGUIN_SKILL_REL, process.env.MOCK_P
 const credOk = hasNeedle(process.env.MOCK_PENGUIN_CRED_REL, process.env.MOCK_PENGUIN_CRED_NEEDLE);
 writeFileSync(path.join(work, "seen.txt"), `skill=${skillOk} cred=${credOk}\n`);
 
-process.stdout.write(
+const output = Buffer.from(
   `${JSON.stringify({
     sessionId: process.env.MOCK_PENGUIN_SESSION ?? "ses_mock_penguin",
     status: "completed",
-    text: "mock penguin answer",
+    text: "企鹅回答",
   })}\n`,
 );
-process.exit(0);
+// Exercise a pipe boundary inside the first multibyte character.
+const split = output.indexOf("企") + 1;
+process.stdout.write(output.subarray(0, split));
+await new Promise((resolve) => setTimeout(resolve, 20));
+process.stdout.write(output.subarray(split));

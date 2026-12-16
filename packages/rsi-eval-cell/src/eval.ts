@@ -323,6 +323,8 @@ export interface RunEvaluationInput {
   copyCredentials?: (home: string) => void;
   /** Session id parser. Defaults to Codex `thread.started` JSONL. */
   parseSessionId?: (stdout: string) => string | null;
+  /** Extract the final answer for the selected session. Defaults to Codex events. */
+  parseFinalOutput?: (stdout: string, sessionId: string) => string | null;
   /** Baseline asset and operation spec when `request.subject` is present. */
   subjectContext?: EvalSubjectContext;
   /** Model calls must not persist grading inputs or responses in eval archives. */
@@ -913,7 +915,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
       detached: process.platform !== "win32",
     });
 
-    let stdout = "";
+    const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = "";
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -922,7 +924,7 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
         stdoutBytes + chunk.length <= MAX_STDOUT_BYTES
           ? chunk
           : chunk.subarray(0, MAX_STDOUT_BYTES - stdoutBytes);
-      stdout += slice.toString("utf8");
+      stdoutChunks.push(slice);
       stdoutBytes += slice.length;
     });
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -944,8 +946,11 @@ export async function runEvaluation(input: RunEvaluationInput): Promise<EvalRunR
     if (timedOut) await waitForClose(child, KILL_GRACE_MS);
 
     const durationMs = Math.max(0, Math.round(clock() - started));
+    // A pipe chunk can end in the middle of a UTF-8 character.
+    const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
     const threadId = (input.parseSessionId ?? parseThreadId)(stdout);
-    const finalOutput = parseFinalOutput(stdout);
+    const finalOutput =
+      threadId === null ? null : (input.parseFinalOutput ?? parseFinalOutput)(stdout, threadId);
     const artifacts = collectArtifacts(paths.work);
     const workspace_diff = collectWorkspaceDiff(
       paths.work,
