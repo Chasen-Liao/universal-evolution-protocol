@@ -1,9 +1,25 @@
-// The Astra diagram renders the current selection. Execution stays in the workbench.
+// The host may give a desktop workbench a portrait-shaped iframe.
+function diagramFrame(width, height, touchPortrait) {
+  const boardWidth = touchPortrait ? 420 : 1360;
+  const boardHeight = touchPortrait ? 800 : 576;
+  const gutter = touchPortrait ? 8 : width < 1100 ? 24 : 44;
+  const scale = Math.min(
+    touchPortrait ? 1.12 : 1.24,
+    Math.max(touchPortrait ? 0 : 0.45, (width - gutter) / boardWidth),
+    Math.max(touchPortrait ? 0.83 : 0.55, (height - 123) / boardHeight),
+  );
+  return {
+    scale,
+    x: Math.max(4, (width - boardWidth * scale) / 2),
+    y: Math.max(touchPortrait ? 56 : 66, (height - boardHeight * scale) / 2),
+  };
+}
+
 function createDiagram(navigate) {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const narrow = matchMedia("(max-width:590px), (max-width:920px) and (orientation:portrait)");
+  const narrow = matchMedia("(max-width: 590px) and (pointer: coarse) and (orientation: portrait)");
   const paths = {
     arrow: "M4 12h16m-6-6 6 6-6 6",
     back: "M20 12H4m6-6-6 6 6 6",
@@ -19,13 +35,10 @@ function createDiagram(navigate) {
     pointer: "M4 3l16 8-7 2-2 7z",
     fit: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
     play: "M6 4v16l14-8z",
-
     Skill: "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5m-9 5v10M8 4l9 5",
     Prompt: "M3 4h18v13H9l-6 4ZM8 9h9M8 13h5",
     Loop: "M3 11V7h17l-3-3m3 3-3 3m4 3v4H4l3-3m-3 3 3 3",
     terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
-    doc: "M5 3h10l4 4v14H5zM9 11h6m-6 4h6",
-    lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   };
   const icon = (id) =>
     '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" d="' +
@@ -63,7 +76,6 @@ function createDiagram(navigate) {
     receipt: ["adapter", "harness", "harness"],
   };
   function wiring(states, label) {
-    // Paths run between the edges of adjacent devices. Labels stay clickable.
     const lines = narrow.matches
       ? {
           source: ["M193 83H244", 218, 83, 0],
@@ -122,7 +134,6 @@ function createDiagram(navigate) {
    <title>${d}</title><path class="wire ${states[id] ? "live" : "waiting"}" d="${path}"/>
    <path class="tipArrow" transform="translate(${x} ${y}) rotate(${angle})" d="M-4 -5L2 0L-4 5"/>
    <path class="hit" d="${path}"/>${text ? `<text class="tag" x="${tx}" y="${ty}" text-anchor="middle">${esc(text)}</text>` : ""}</g>`;
-      // Resolve end points from SVG geometry after mounting.
       ports += ["from", "to"]
         .map(
           (side) =>
@@ -186,15 +197,11 @@ function createDiagram(navigate) {
       h = $("viewport").clientHeight,
       m = narrow.matches;
     if (!w) return;
-    baseScale = Math.min(
-      m ? 1.12 : 1.24,
-      (w - (m ? 8 : 44)) / (m ? 420 : 1360),
-      Math.max(m ? 0.83 : 0.74, (h - 123) / (m ? 800 : 576)),
-    );
-    if (!m && w < 950) baseScale = Math.max(0.69, baseScale);
-    zoom = baseScale;
-    panX = Math.max(4, (w - (m ? 420 : 1360) * zoom) / 2);
-    panY = Math.max(m ? 56 : 72, (h - (m ? 800 : 576) * zoom) / 2);
+    const frame = diagramFrame(w, h, m);
+    zoom = baseScale = frame.scale;
+    panX = frame.x;
+    panY = frame.y;
+    $("board").classList.toggle("compact", !m && zoom < 0.8);
     place();
   }
   function scaleBy(factor, x = $("viewport").clientWidth / 2, y = $("viewport").clientHeight / 2) {
@@ -235,7 +242,7 @@ function createDiagram(navigate) {
       .filter(([, pair]) => pair[from] === edges[port.dataset.port][from])
       .map(([id, pair]) => [id, pair[1 - from]]);
     drag.compatible.forEach(([, to]) =>
-      document.querySelector('[data-node="' + to + '"]').classList.add("dest"),
+      document.querySelector('[data-node="' + to + '"]')?.classList.add("dest"),
     );
   };
   window.addEventListener("pointermove", (e) => {
@@ -303,8 +310,8 @@ function createDiagram(navigate) {
     if (intake >= 0) {
       const core = document.querySelector('[data-node="core"]');
       const delay = times[intake] * 1000;
-      setTimeout(() => core.classList.add("receiving"), delay + 260);
-      setTimeout(() => core.classList.remove("receiving"), delay + 1640);
+      setTimeout(() => core?.classList.add("receiving"), delay + 260);
+      setTimeout(() => core?.classList.remove("receiving"), delay + 1640);
     }
     svg.setCurrentTime(0);
     $("packets").innerHTML = ids
@@ -329,11 +336,30 @@ function createDiagram(navigate) {
       })
       .join("");
   }
-  // Paths run in data order. Marks and packets use the same palette on both views.
   const lanes = [
-    ["target", "目标", -157, -85, "M-136 -85H-119Q-111 -85 -105 -79L-85 -59Q-79 -53 -71 -53H-50"],
-    ["bench", "题库", -157, 10, "M-136 10H-119Q-111 10 -105 4L-85 -16Q-79 -22 -71 -22H-50"],
-    ["candidate", "候选", 157, -38, "M49 -38H136"],
+    [
+      "target",
+      "目标",
+      -157,
+      -85,
+      "M-136 -85H-119Q-111 -85 -105 -79L-85 -59Q-79 -53 -71 -53H-50",
+      [
+        [0.04, 0.69],
+        [1.94, 2.57],
+      ],
+    ],
+    [
+      "bench",
+      "题库",
+      -157,
+      10,
+      "M-136 10H-119Q-111 10 -105 4L-85 -16Q-79 -22 -71 -22H-50",
+      [
+        [0.27, 0.9],
+        [2.98, 3.54],
+      ],
+    ],
+    ["candidate", "候选", 157, -38, "M49 -38H136", [[2.57, 3.09]]],
   ];
   function ports() {
     return lanes
@@ -415,28 +441,20 @@ function createDiagram(navigate) {
     const t = Math.max(0, Math.min(1, x));
     return t * t * (3 - 2 * t);
   };
-  // Meter the two inputs independently. Only send a candidate after assembly.
   function animateChannels(svg, time) {
-    const windows = [
-      [
-        [0.04, 0.69],
-        [1.94, 2.57],
-      ],
-      [
-        [0.27, 0.9],
-        [2.98, 3.54],
-      ],
-      [[2.57, 3.09]],
-    ];
     svg.querySelectorAll(".channel").forEach((group, index) => {
-      const [begin, end] = windows[index].find(([, b]) => time <= b) || windows[index].at(-1);
+      const [kind, , , , , windows] = lanes[index];
+      const isCandidate = kind === "candidate";
+      const [begin, end] = windows.find(([, b]) => time <= b) || windows.at(-1);
       const progress = smooth((time - begin) / (end - begin));
       const pulse = Math.sin(progress * Math.PI);
-      const glow = index === 2 ? smooth((time - 2.82) * 4.5) : pulse;
+      const glow = isCandidate ? smooth((time - 2.82) * 4.5) : pulse;
       group.querySelector(".portHalo").style.opacity = glow * 0.18;
       const face = group.querySelector(".object");
-      if (index === 2) face.style.opacity = 0.48 + 0.52 * glow;
-      const scale = index === 2 ? 1 + 0.17 * Math.exp(-(((time - 3) / 0.12) ** 2)) : 1 + 0.08 * pulse;
+      if (isCandidate) face.style.opacity = 0.48 + 0.52 * glow;
+      const scale = isCandidate
+        ? 1 + 0.17 * Math.exp(-(((time - 3) / 0.12) ** 2))
+        : 1 + 0.08 * pulse;
       face.style.transform = "scale(" + scale + ")";
       const line = group.querySelector(".feed"),
         dot = group.querySelector(".spark");
@@ -475,7 +493,6 @@ function createDiagram(navigate) {
       dot.style.opacity = Math.sin(phase * Math.PI);
       translate(dot, 0, -phase * (14 + lift * 17));
     });
-    // Fade through the same projected surface so marks never pop on a stage boundary.
     const intro = smooth(time * 6) * smooth((4 - time) * 6);
     el(".logo").style.opacity = 1 - intro;
     const glyphs = svg.querySelectorAll(".phase");
@@ -510,7 +527,6 @@ function createDiagram(navigate) {
     if (!svg || step < 0) return;
     svg.dataset.step = String(step + 1);
     svg.closest(".node")?.classList.add("working");
-    // Loop only the motion inside the current phase. Time never advances a real stage.
     function pulse(now) {
       if (!svg.isConnected || svg.closest("[hidden]")) return;
       animateMotor(svg, step, 0.5 - 0.32 * Math.cos(now / 760));

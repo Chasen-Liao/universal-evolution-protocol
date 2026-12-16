@@ -1039,8 +1039,6 @@ export class ExperimentEngine {
     return { etag: computeEtag(overview), overview };
   }
 
-  // A round can span several manual runs and retries. Keep the replay separate
-  // from the polled overview and never copy raw driver errors or private cases.
   getRoundTimeline(auth: ConsoleAuthContext, expId: string, round: number) {
     const row = this.assertExperimentOwned(auth, expId);
     if (!this.stateOf(row).rounds[String(round)]) {
