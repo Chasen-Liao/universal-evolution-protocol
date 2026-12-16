@@ -27,7 +27,9 @@ describe("console source health and write bounds", () => {
   });
 
   it("reports active Skills for pull sources and sync state for push sources", async () => {
-    let mode: "ok" | "info-fail" | "skills-fail" = "ok";
+    let skillProbes = 0;
+    let mode: "ok" | "trace-only" | "info-fail" | "skills-fail" = "ok";
+    let discovery: Record<string, unknown> = {};
     const adapter = createServer((req, res) => {
       if (req.url === "/v1/info") {
         if (mode === "info-fail") {
@@ -36,10 +38,15 @@ describe("console source health and write bounds", () => {
           return;
         }
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ source_id: "src-pull" }));
+        res.end(JSON.stringify({
+          source_id: "src-pull",
+          capabilities: mode === "trace-only" ? { skills: { pull: false } } : undefined,
+          ...discovery,
+        }));
         return;
       }
       if (req.url === "/v1/skills/pull") {
+        skillProbes += 1;
         if (mode === "skills-fail") {
           res.writeHead(401, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: { code: "unauthorized", message: "bad token" } }));
@@ -122,6 +129,29 @@ describe("console source health and write bounds", () => {
         mode: "pull",
         error: { code: "source_unavailable" },
       });
+
+      mode = "trace-only";
+      discovery = { extensions: { binding: { project_id: "p1", agent_id: "default_agent" } } };
+      const traceOnly = await health("src-pull");
+      expect(traceOnly).toMatchObject({ ok: true, info: { source_id: "src-pull" } });
+      expect(traceOnly).not.toHaveProperty("active_skills");
+      expect(skillProbes).toBe(1);
+
+      mode = "ok";
+      for (discovery of [
+        { source_id: "other" },
+        { protocol_version: "v2" },
+        { harness_type: "penguin" },
+        { extensions: { binding: { project_id: "other", agent_id: null } } },
+        { extensions: { binding: { project_id: "p1", agent_id: "other" } } },
+      ]) {
+        expect(await health("src-pull")).toMatchObject({
+          ok: false,
+          error: { code: "source_unavailable" },
+        });
+      }
+      discovery = {};
+      expect(skillProbes).toBe(1);
 
       mode = "info-fail";
       expect(await health("src-pull")).toMatchObject({
