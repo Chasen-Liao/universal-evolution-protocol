@@ -1,25 +1,31 @@
 import { randomBytes } from "node:crypto";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
   RsiError,
   TARGET_KINDS,
   TARGET_OPERATION_TYPES,
+  computeSessionContentSha256,
+  computeSessionMetadataSha256,
+  validateAndDecodeSkillBundle,
   type BindingVersion,
   type EvalEnvironment,
   type GatePolicy,
   type ProofRuntime,
+  type SkillBundle,
+  type SnapshotHeader,
   type TargetKind,
   type TargetOperationType,
 } from "@prismshadow/rsi-protocol";
+import type { AmspRecord } from "@prismshadow/amsp/records";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
-import { formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
+import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
 import { issuePublishGrant } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
@@ -55,7 +61,7 @@ import {
 
 export interface ConsoleDeps {
   repo: RsiRepo;
-  ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs">;
+  ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;
   adapterClient: AdapterClient;
   benchmarks: BenchmarkStore;
   experiments: ExperimentEngine;
@@ -137,6 +143,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       features: {
         experiment_stages: deps.experiments.stageAvailability(),
         experiment_algorithms: deps.experiments.listAlgorithms(),
+        experiment_runtime: deps.experiments.runtimeProfile(),
       },
     });
   });
@@ -861,6 +868,93 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     return c.json({ sessions: page.items.map(sessionView), total: page.total, limit, offset });
   });
 
+  app.post(
+    "/sessions/import",
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }),
+    bodyLimit({
+      maxSize: 16 * 1024 * 1024,
+      onError: () => {
+        throw new ConsoleError(
+          413,
+          "payload_too_large",
+          "The request body must not exceed 16 MiB.",
+        );
+      },
+    }),
+    async (c) => {
+      const auth = c.get("consoleAuth");
+      const body = await readJsonObject(c, fail);
+      const sourceId = sourceIdValue(requireString(body, "source_id", fail, 128), fail);
+      const source = repo.getSource(sourceId);
+      assertConsoleSourceAccess(auth, source);
+      let pushPayload: unknown = body;
+      if (body.mode === undefined && Array.isArray(body.records)) {
+        const sessionId =
+          typeof body.session_id === "string" && body.session_id.trim() !== ""
+            ? requireString(body, "session_id", fail, 256)
+            : `ses_${randomBytes(8).toString("hex")}`;
+        const records = body.records as AmspRecord[];
+        const nowIso = deps.now().toISOString();
+        const existing = repo.getSession(source.sourceId, sessionId);
+        const revision =
+          typeof body.revision === "number" && Number.isInteger(body.revision) && body.revision >= 1
+            ? body.revision
+            : (existing?.storedRevision ?? 0) + 1;
+        const startedAt =
+          typeof body.started_at === "string" && body.started_at !== "" ? body.started_at : nowIso;
+        const updatedAt =
+          typeof body.updated_at === "string" && body.updated_at !== "" ? body.updated_at : nowIso;
+        const status =
+          typeof body.status === "string" && body.status !== "" ? body.status : "completed";
+        const baseHeader = {
+          session_id: sessionId,
+          source_id: source.sourceId,
+          harness_type: source.harnessType,
+          normalization: "normalized" as const,
+          started_at: startedAt,
+          started_at_source: "inferred" as const,
+          updated_at: updatedAt,
+          status: status as SnapshotHeader["status"],
+          revision,
+          visibility: source.defaultVisibility,
+          ...(typeof body.workspace === "string" ? { workspace: body.workspace } : {}),
+          ...(typeof body.summary === "object" && body.summary !== null ? { summary: body.summary as SnapshotHeader["summary"] } : {}),
+          ...(Array.isArray(body.active_skills) ? { active_skills: body.active_skills as string[] } : {}),
+        };
+        const contentSha256 = computeSessionContentSha256(records);
+        const metadataSha256 = computeSessionMetadataSha256({
+          ...baseHeader,
+          content_sha256: contentSha256,
+          metadata_sha256: "0".repeat(64),
+        });
+        pushPayload = {
+          protocol_version: "v1",
+          mode: "snapshot",
+          source_id: source.sourceId,
+          snapshot: {
+            ...baseHeader,
+            content_sha256: contentSha256,
+            metadata_sha256: metadataSha256,
+            records,
+          },
+        };
+      }
+      const ack = await deps.ingest.ingestPush(source, pushPayload);
+      recordAudit(repo, deps.now, {
+        projectId: auth.projectId,
+        sourceId: source.sourceId,
+        actor: auth.actor,
+        tokenId: auth.token.tokenId,
+        action: "session.import",
+        proofSha256: null,
+        backupId: null,
+        result: ack.accepted,
+        details: { session_id: ack.session_id, stored_revision: ack.stored_revision },
+      });
+      return c.json(ack, 201);
+    },
+  );
+
   app.get(
     "/sessions/:sourceId/:sessionId",
     requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
@@ -1072,6 +1166,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (algorithm !== undefined && !isAlgorithmName(algorithm)) {
         fail(400, "invalid_request", "algorithm must be a name of at most 64 characters.");
       }
+      let skillBundle: SkillBundle | undefined;
+      if (body.skill_bundle !== undefined) {
+        const checked = validateAndDecodeSkillBundle(body.skill_bundle);
+        if (!checked.ok) {
+          fail(
+            checked.kind === "skill_too_large" ? 413 : 422,
+            checked.kind,
+            `Invalid skill_bundle (${checked.reason}${checked.rel_path ? `: ${checked.rel_path}` : ""}).`,
+          );
+        }
+        if (skillName !== undefined && checked.name !== skillName) {
+          fail(400, "invalid_request", "skill_bundle.name must match skill_name.");
+        }
+        skillBundle = body.skill_bundle as SkillBundle;
+      }
+      const seedSessionIds =
+        body.seed_session_ids === undefined
+          ? undefined
+          : parseShortStrings(
+              body.seed_session_ids,
+              "seed_session_ids",
+              (message) => new ConsoleError(400, "invalid_request", message),
+            );
       const created = await deps.experiments.createExperiment(auth, {
         source_id: sourceId,
         benchmark_id: benchmarkId,
@@ -1086,6 +1203,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(runsPerCase !== undefined ? { runs_per_case: runsPerCase } : {}),
         ...(runtime !== undefined ? { runtime } : {}),
         ...(algorithm !== undefined ? { algorithm } : {}),
+        ...(skillBundle !== undefined ? { skill_bundle: skillBundle } : {}),
+        ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       });
       return c.json({ experiment: created }, 201);
     },
@@ -1182,63 +1301,71 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.get(
-    "/runs/:runId/events",
-    requireConsoleAuth(gateDeps, { scope: "experiment:read" }),
-    (c) => {
-      const auth = c.get("consoleAuth");
-      const runId = c.req.param("runId") ?? "";
-      const { run, events } = deps.experiments.getRunForSubscriber(auth, runId);
-      const lastHeader = c.req.header("last-event-id");
-      const afterSeq =
-        lastHeader !== undefined && /^\d+$/.test(lastHeader.trim()) ? Number(lastHeader.trim()) : 0;
-
-      const encoder = new TextEncoder();
-      let unsubscribe: (() => void) | undefined;
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          let closed = false;
-          const safeClose = () => {
-            if (closed) return;
-            closed = true;
-            try {
-              controller.close();
-            } catch {
-              // Stream already closed by client.
-            }
-          };
-          unsubscribe = deps.eventBus.subscribe({
-            runId,
-            initialEvents: events as readonly RunEventRecord[],
-            alreadyTerminal: run.status === "completed" || run.status === "failed",
-            afterSeq,
-            onEvent: (ev) => {
-              if (closed) return;
-              try {
-                controller.enqueue(encoder.encode(formatSseEvent(ev)));
-              } catch {
-                closed = true;
-                unsubscribe?.();
+  const subscribe = (format: (ev: RunEventRecord) => string) => (c: Context<ConsoleEnv>) => {
+    const auth = c.get("consoleAuth");
+    const runId = c.req.param("runId") ?? "";
+    const { run, events } = deps.experiments.getRunForSubscriber(auth, runId);
+    const last = c.req.header("last-event-id")?.trim() ?? "";
+    const encoder = new TextEncoder();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let closed = false;
+    function dispose() {
+      closed = true;
+      clearInterval(timer);
+      unsubscribe?.();
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const close = () => {
+          if (closed) return;
+          dispose();
+          try { controller.close(); } catch { /* Client already disconnected. */ }
+        };
+        const send = (event?: RunEventRecord) => {
+          if (closed) return;
+          try {
+            // Initial replay is synchronous with request authentication. Recheck live subscribers.
+            if (unsubscribe) {
+              const token = repo.getToken(auth.token.tokenId);
+              if (!token || token.revokedAt || (token.expiresAt && Date.parse(token.expiresAt) <= deps.now().getTime())) {
+                return close();
               }
-            },
-            onClose: safeClose,
-          });
-        },
-        cancel() {
-          unsubscribe?.();
-        },
-      });
+            }
+            if (!event && (controller.desiredSize ?? 0) <= 0) return;
+            const frame = event ? format(event) : ": keepalive\n\n";
+            if (frame) controller.enqueue(encoder.encode(frame));
+          } catch {
+            // Subscriber failures must never interrupt the experiment or other observers.
+            close();
+          }
+        };
+        unsubscribe = deps.eventBus.subscribe({
+          runId,
+          initialEvents: events,
+          alreadyTerminal: run.status === "completed" || run.status === "failed",
+          afterSeq: /^\d+$/.test(last) ? Number(last) : 0,
+          onEvent: send,
+          onClose: close,
+        });
+        // A terminal replay can close synchronously during subscribe.
+        if (closed) return unsubscribe();
+        timer = setInterval(send, 20_000);
+        timer.unref();
+      },
+      cancel: dispose,
+    });
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      },
+    });
+  };
 
-      return new Response(stream, {
-        status: 200,
-        headers: {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache",
-          connection: "keep-alive",
-        },
-      });
-    },
-  );
+  app.get("/runs/:runId/events", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), subscribe(formatSseEvent));
+  app.get("/runs/:runId/progress", requireConsoleAuth(gateDeps, { scope: "experiment:observe" }), subscribe(formatProgressEvent));
 
   app.post(
     "/experiments/:expId/rounds/:round/deploy",
