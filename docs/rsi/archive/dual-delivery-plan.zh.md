@@ -1,13 +1,15 @@
 # UEP 独立协议栈与 PenguinHarness 插件实施方案
 
-基线为 UEP `8c81f86` 和 PenguinHarness `d81c37cd9`。本方案覆盖[审查报告](./dual-delivery-review.zh.md)中的全部建议。下列接口、批次和验收条件均为提案，尚未实现。
+> **历史归档**　以下批次按当时的实施顺序编排。实例绑定检查、只读 Adapter SDK 和进度观察已有实现。其余验收条件仍需逐项核实，详见[当前协议栈与扩展边界](../protocol-stack.zh.md)。
+
+基线为 UEP `8c81f86` 和 PenguinHarness `d81c37cd9`。本方案覆盖[审查报告](./dual-delivery-review.zh.md)中的全部建议。下列接口、批次和验收条件记录的是制定方案时的提案。
 
 ## 交付边界
 
 - UEP 维护协议、独立 CLI、L2/L3、评测、证据与插件包。纯协议消费者不依赖 Penguin 服务或数据库。独立安装使用同一套评测、审批和校验逻辑。
 - PenguinHarness 负责可信身份、项目与 Agent 授权、运行时实际加载及隔离副本。插件适配宿主、连接或管理本地实例，呈现 UEP 实验工作台。服务端保存凭据。
 - Penguin 自进化工作台管理题库入口与成绩索引。UEP 保存冻结题库、实验、证据和回执。双向跳转携带稳定 ID，目标端重新授权，禁止通过 URL 传令牌。
-- 当前分支 `feat/uep-dual-delivery` 为 UEP 集成分支。以下每批独立评审。已有 `feat/penguin-workbench` 的规划与第 03、05、06、08、11 批重叠，复用同一份实现，先合入对应基础能力，再接工作台。宿主若需改动，在 PenguinHarness 另开配套分支，独立测试与发版。
+- 当时的分支 `feat/uep-dual-delivery` 为 UEP 集成分支。以下每批独立评审。已有 `feat/penguin-workbench` 的规划与第 03、05、06、08、11 批重叠，复用同一份实现，先合入对应基础能力，再接工作台。宿主若需改动，在 PenguinHarness 另开配套分支，独立测试与发版。
 
 ## 执行顺序与验收
 

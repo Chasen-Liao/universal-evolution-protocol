@@ -1,5 +1,7 @@
 # RSI API 独立进程与 A 方案架构设计
 
+> **历史归档**　本文保留从 PenguinHarness 拆分时的目录、端口和迁移计划。现有 UEP 含五个运行时相关包，内置 Codex 和 Penguin 驱动。安装与运行见 [CLI 指南](../cli.md)，接口见 [PRFC-0028](../../PRFC-0028-rsi-api.zh.md)。
+
 > 状态：已实施（2026-12-01）。本文档锁定架构、存储边界、接口契约与重构顺序；代码迁移已随 PR [#1985](https://github.com/Prism-Shadow/penguin-harness/pull/1985) 落地——`c092c6a1f` 将 RSI 拆为独立 `packages/rsi-server` 与 `packages/rsi-adapter`，`95baec322` 同步落地页、changelog 与本文档，`packages/server` 已恢复为相对 main 零改动。
 
 ## 1. 背景与目标
@@ -239,7 +241,7 @@ packages/rsi-adapter/
 
 ## 6. M3 工作台零侵入对接与企业安全边界（2026-12-02 修订）
 
-> 修订说明：原设计拟让内置 `@penguinharness/rsi-workbench` 的 Node 处理函数直读 `~/.penguin/rsi-server/admin-token` 调 `/admin/v1/*`。经安全复核，**该方案已废除**——Penguin 中已安装的工作台副本位于 Agent 可写目录 `agent_state/workbenches/`，且 handler 以非沙箱 Node 代码运行在主服务进程内，把全局 `admin-token` 交给工作台等价于向被测 Agent 暴露跨 Project 根凭据。详细融合规范见 [M2/M3 企业级融合规范](rsi-api-m3-fusion-spec.md)。
+> 修订说明：原设计拟让内置 `@penguinharness/rsi-workbench` 的 Node 处理函数直读 `~/.penguin/rsi-server/admin-token` 调 `/admin/v1/*`。经安全复核，**该方案已废除**——Penguin 中已安装的工作台副本位于 Agent 可写目录 `agent_state/workbenches/`，且 handler 以非沙箱 Node 代码运行在主服务进程内，把全局 `admin-token` 交给工作台等价于向被测 Agent 暴露跨 Project 根凭据。原文引用的 M2/M3 融合规范未随仓库迁移。当前工作台连接方式见[插件说明](../../../plugins/rsi-experiment-workbench/README.zh.md)。
 
 M3 对接确立以下零侵入边界：
 
