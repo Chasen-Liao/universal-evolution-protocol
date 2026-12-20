@@ -1,5 +1,7 @@
 # RSI API v1 独立运行指南
 
+> **历史归档**　本文保留 v1 阶段的构建与升级示例。当前启动、连接和 Harbor 导入参数见 [CLI 指南](../cli.md)。外部 Harness、只读观察与部署权限见[协议栈说明](../protocol-stack.zh.md)。
+
 本指南面向直接运行 UEP 或对接 L2/L3 的开发者。无需安装 PenguinHarness，也无需启动任何工作台。以下命令在仓库根目录执行，使用 Node.js 24 和 pnpm 9.15.0。
 
 ## 构建与验证
@@ -45,7 +47,7 @@ node packages/rsi-stack/dist/bin.js down --driver penguin --json
 
 ### 隔离的 Harbor 运行器
 
-可通过 `RSI_EXPERIMENT_ENV_FILE` 显式选用一份 OpenAI 兼容配置。L3 使用 Chat Completions 做诊断和提案，Harbor 在 Docker 中通过 Codex CLI 调用 Responses。服务需要同时支持两种接口。文件只在服务启动时读取，格式、镜像构建和隔离边界见 [Docker 使用说明](../../docker/rsi-codex-cell/README.md#isolated-harbor-jobs)。使用全新来源目录，里面只放实验所需的 Skills。任务容器能接触实验凭证，须使用单独的低权限密钥与可信任务。
+可通过 `RSI_EXPERIMENT_ENV_FILE` 显式选用一份 OpenAI 兼容配置。L3 使用 Chat Completions 做诊断和提案，Harbor 在 Docker 中通过 Codex CLI 调用 Responses。服务需要同时支持两种接口。文件只在服务启动时读取，格式、镜像构建和隔离边界见 [Docker 使用说明](../../../docker/rsi-codex-cell/README.md#isolated-harbor-jobs)。使用全新来源目录，里面只放实验所需的 Skills。任务容器能接触实验凭证，须使用单独的低权限密钥与可信任务。
 
 此模式只接受 Harbor 题库、Codex 来源和 Skill 的 `bind_artifact`。新实验记录运行器绑定，重启缺少配置、模型或固定版本不匹配时拒绝继续。留出集在候选冻结后并行运行两侧，每侧各自使用 `RSI_HARBOR_CONCURRENCY` 限额。旧版未绑定的实验用原配置继续。
 
@@ -60,4 +62,4 @@ node packages/rsi-stack/dist/bin.js down --driver penguin --json
 - 重跑上游阶段会撤销下游结果的当前有效性。旧候选保存在实验状态的 superseded 中。已部署轮次须另开一轮。新候选必须重新评测，才能导出当前证明或申请覆盖。
 - L3 对新签发的 Skill 和 Target 证明执行更严格的检查。空题集、覆盖不完整和两侧观测不对称均阻止签发，人工覆盖也适用。已有 v1 证明的序列化及验签规则保持不变。
 
-更多参数见 [CLI 参考](../cli.md)。[PRFC-0028](../../PRFC-0028-rsi-api.zh.md) 保留原提案的历史路由表，独立部署请使用上面的 /v1 绑定。
+更多参数见 [CLI 参考](../cli.md)。[PRFC-0028](../../PRFC-0028-rsi-api.zh.md) 已同步独立服务的 `/v1` 路由与权限。

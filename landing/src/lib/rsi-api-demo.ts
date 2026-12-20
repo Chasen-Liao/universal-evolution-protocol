@@ -1,7 +1,7 @@
 /**
  * Scripted runs for the `/rsi-api` hero player and access-level profiles for the architecture
  * diagram. Every field name, route, status code, visibility rule, and verification step matches
- * `rfcs/PRFC-0028-rsi-api.md`.
+ * `docs/PRFC-0028-rsi-api.md`.
  */
 import type {
   AccessLevel,
@@ -238,8 +238,8 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
         session_id: "ses_20261127_codex_01",
         accepted: "stored",
         stored_revision: 12,
-        content_sha256: "a3f19c8e",
-        metadata_sha256: "7b204d1f",
+        content_sha256: "6061a95b",
+        metadata_sha256: "878f7ad3",
         sync_state: "synced",
         visibility: WHITE_BOX_VISIBILITY,
         omitted_fields: [],
@@ -295,7 +295,7 @@ const VERIFIED_PUSH_STEPS = timed("2026-11-27T10:15:00.000Z", [
       gate_policy: "score_strict",
       gate_decision: "approved",
       candidate_hash: "47699a76",
-      proof_sha256: "85a28ed4",
+      proof_sha256: "d1efe408",
       baseline_tokens: { input: 18000, output: 4200 },
       candidate_tokens: { input: 17200, output: 3900 },
       coverage_sessions: 8,

@@ -1,5 +1,7 @@
 # UEP 独立协议栈与 PenguinHarness 插件审查
 
+> **历史归档**　风险判断针对下列提交。复核当前的来源绑定、权限和服务生命周期时，请参阅 [CLI 指南](../cli.md)与[工作台指南](../../../plugins/rsi-experiment-workbench/README.zh.md)。
+
 2026-12-12 · UEP `8c81f86` · PenguinHarness `d81c37cd9` · 审查建议，未修改运行逻辑
 
 **建议保留一个 UEP 仓库，两条发布线。** 独立用户应能安装协议库、运行服务、执行实验并验证证据。Penguin 用户通过插件进入同一套运行时，由宿主负责身份、授权和 Agent 实际加载。当前首要问题是同一台机器上谁能控制哪套服务，以及证明里的候选是否真的在指定环境跑过。
@@ -85,7 +87,7 @@ Linux、Node 24.24.0、pnpm 9.15.0。冻结锁文件安装，依次通过 build�
 
 ### 对外契约和包发布
 
-[PRFC-0028](../../PRFC-0028-rsi-api.md) 第 102 行仍描述 /api/rsi/v1 和 11 个方法。[实际 L2 路由](../../../packages/rsi-adapter/src/http/routes.ts) 使用 /v1 并包含 targets 与异步任务。第三方实现需要知道哪些能力是必选的、哪些能按版本协商。建议保留 PRFC 的决策历史，增加独立发行规范与绑定表，明确旧前缀适用环境。分别描述 L2 控制、L3 接收、L3 Console/Admin 和 Penguin 私有桥接。独立 Adapter 无须实现宿主或整个控制台。
+[PRFC-0028](../../PRFC-0028-rsi-api.md) 在审查时仍描述 `/api/rsi/v1` 和 11 个方法，现已同步为 `/v1` 的 16 个操作。[实际 L2 路由](../../../packages/rsi-adapter/src/http/routes.ts) 使用 /v1 并包含 targets 与异步任务。第三方实现需要知道哪些能力是必选的、哪些能按版本协商。建议保留 PRFC 的决策历史，增加独立发行规范与绑定表，明确旧前缀适用环境。分别描述 L2 控制、L3 接收、L3 Console/Admin 和 Penguin 私有桥接。独立 Adapter 无须实现宿主或整个控制台。
 
 1. 发布机器可读 schema、HTTP 操作清单、错误码、能力协商与签名输入字节。先覆盖 info、快照、增量、证明、Target 授权、回滚。用真实路由跑样例，避免只有 TypeScript 类型可参考。
 2. 发布无需 Penguin 的一致性测试工具。固定向量覆盖 JCS、Gap、乱序、丢 ACK、重复写回、签名与密钥轮换。加入一个不引用 TS 实现的独立验证器，检查不同语言对摘要的理解。

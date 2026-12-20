@@ -100,6 +100,11 @@ const METHOD_FAMILY: Record<RsiMethodId, RsiDomainFamily> = {
   "skills.push": "skills",
   "skills.rollback": "skills",
   "eval.run": "extension",
+  "targets.list": "extension",
+  "targets.pull": "extension",
+  "targets.push": "extension",
+  "targets.rollback": "extension",
+  "eval.jobs.get": "extension",
 };
 
 export function familyOfMethod(method: RsiMethodId): RsiDomainFamily {

@@ -37,7 +37,7 @@ node skills/uep/scripts/uep.mjs start EXP_ID 1
 
 ### 直接调用 Console API
 
-以下请求使用 `/console/v1` 前缀和 Bearer 鉴权。默认连接文件含高权限令牌，不要转发给外部服务。独立观察客户端只需 `experiment:read`。
+以下请求使用 `/console/v1` 前缀和 Bearer 鉴权。默认连接文件含高权限令牌，不要转发给外部服务。列出实验、读取详情和订阅完整事件流需要 `experiment:read`。若已知 `run_id` 且只需跟踪进度，可用 `experiment:observe` 订阅 `GET /runs/{run_id}/progress`。
 
 1. 查看 `GET /session` 和 `GET /experiments`。列表里的 `active_run_id` 指向正在排队或运行的任务。`GET /experiments/{exp_id}` 返回实验的 `active_run` 和当前轮次的 `latest_run`，后者包括已完成或失败的运行。
 2. 首次启动使用 `POST /experiments/{exp_id}/rounds/{round}/start`。仅允许当前未启动的轮次。内置驱动在入队前检查已知的能力和环境限制。并发冲突或响应丢失时重读详情，复用原 `run_id`。旧版 L3 缺少该接口时先升级。原 `/stages/auto/run` 支持手动重跑，不能作为自动重试的后备接口。

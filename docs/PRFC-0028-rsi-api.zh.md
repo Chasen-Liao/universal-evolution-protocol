@@ -4,15 +4,14 @@
 
 - Feature Name: `rsi-api`
 - Start Date: 2026-11-27
-- PRFC PR: none yet (native to this repository)
-- Implementation PR: —（协议展示页承载于 `feat/rsi-api-landing`；运行时实现按 M1–M3 分阶段落地）
+- 实现：[协议库](../packages/rsi-protocol/) · [独立服务与 CLI](rsi/cli.md)
 
-> 独立服务使用 `/v1`。本文中的 `/api/rsi/v1` 是历史前缀。当前 [HTTP 操作与权限表](../packages/rsi-protocol/http-v1.json) 包含 targets/1 和异步评测查询。调用前须以 `GET /v1/info` 返回的能力为准。
+> 独立服务使用 `/v1`。调用前对照 [HTTP 操作与权限表](../packages/rsi-protocol/http-v1.json)，并用 `GET /v1/info` 确认来源能力。
 
 ## Summary
 [summary]: #summary
 
-RSI API（Recursive Self-Improvement API，路由前缀 `/api/rsi/v1`）定义了一套跨 Harness 的统一自进化协议，用于连接外部编码 Agent（Codex CLI、Claude Code、OpenCode 及自定义 HTTP Adapter）与 PenguinHarness 内部自进化平台。协议不让 Agent 直接盲改自身 Skill，而是固化「四阶段、六步闭环」：通过基于 AMSP 记录（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）的双路径版本化 `SessionSnapshot` 采集（`traces.pull` + `traces.push`）将真实交互沉淀至物理隔离的 `rsi_*` 存储；将快照冻结并 pin 为可复现 Benchmark；在隔离环境中基于基线 `v0` 离线迭代候选 Skill 包 `v1`；仅当密码学签名的 `VerificationProof` 通过 8 步确定性校验闸门后，才允许通过 `skills.push` 备份并原子写回（异常时由 `skills.rollback` 原子恢复）。面对不同外部系统的信息边界，协议通过五域四态可见性、显式 `gaps`、拆分 `SyncState` 与 `DeliveryStatus`，以及三层 `SkillEvidence` 把「看到了什么、缺了什么」作为一等公民纳入契约。
+RSI API（Recursive Self-Improvement API，路由前缀 `/v1`）连接外部 Agent Harness 与独立的 RSI 服务。协议不让 Agent 直接盲改自身 Skill，而是固化「四阶段、六步闭环」：通过基于 AMSP 记录（[PRFC-0018](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0018-amsp.zh.md)）的双路径版本化 `SessionSnapshot` 采集（`traces.pull` + `traces.push`）将真实交互沉淀至物理隔离的 `rsi_*` 存储；将快照冻结并 pin 为可复现 Benchmark；在隔离环境中基于基线 `v0` 离线迭代候选 Skill 包 `v1`；仅当密码学签名的 `VerificationProof` 通过 8 步确定性校验闸门后，才允许通过 `skills.push` 备份并原子写回（异常时由 `skills.rollback` 原子恢复）。面对不同外部系统的信息边界，协议通过五域四态可见性、显式 `gaps`、拆分 `SyncState` 与 `DeliveryStatus`，以及三层 `SkillEvidence` 把「看到了什么、缺了什么」作为一等公民纳入契约。
 
 ## Motivation
 [motivation]: #motivation
@@ -26,7 +25,7 @@ RSI API（Recursive Self-Improvement API，路由前缀 `/api/rsi/v1`）定义�
 
 ### 跨 Harness 的统一薄适配边界
 
-PenguinHarness 已经通过 AMSP（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）定义了统一的会话记录信封，并通过 RSI Toolkits（[PRFC-0019](./PRFC-0019-rsi-toolkits.zh.md#评测契约)）定义了优化算法与评测契约。系统缺少的是连接外部运行环境与内部平台之间的标准协议边界：既能让各类外部 Harness 以极低成本接入同一套离线自进化闭环，又能守住「不阻塞宿主运行、不伪造缺失数据、未经验证不写回线上目录」的工程底线。
+PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0018-amsp.zh.md)）定义了统一的会话记录信封，并通过 RSI Toolkits（[PRFC-0019](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0019-rsi-toolkits.zh.md)）定义了优化算法与评测契约。系统缺少的是连接外部运行环境与内部平台之间的标准协议边界：既能让各类外部 Harness 以极低成本接入同一套离线自进化闭环，又能守住「不阻塞宿主运行、不伪造缺失数据、未经验证不写回线上目录」的工程底线。
 
 ## Guide-level explanation
 [guide-level-explanation]: #guide-level-explanation
@@ -36,17 +35,17 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）�
 系统按职责划分为三层：
 
 1. **L1 外部 Harness** — 照常运行（Codex CLI、Claude Code、OpenCode、Penguin 原生或自定义 Agent）。可选的观察型 Hook 必须保持空 `stdout` 并返回 `exit 0`，绝不阻塞主流程或干预 Agent 行为。
-2. **L2 薄 Adapter 边界** — 运行在外部 Harness 所在的来源机器上。除 `traces.push` 由 RSI 接收端暴露外，Adapter 提供其余 `/api/rsi/v1` 接口，负责将原生日志或 RPC 流归一化为 `SessionSnapshot`、维护本地持久队列、为每个 `(source_id, session_id)` 单调分配 `revision`，并在写回前执行确定性校验。
+2. **L2 薄 Adapter 边界** — 运行在外部 Harness 所在的来源机器上。除 `traces.push` 由 RSI 接收端暴露外，Adapter 提供其余 `/v1` 接口，负责将原生日志或 RPC 流归一化为 `SessionSnapshot`、维护本地持久队列、为每个 `(source_id, session_id)` 单调分配 `revision`，并在写回前执行确定性校验。
 3. **L3 RSI 内部平台** — 包括 RSI 接收端、物理隔离的 `rsi_*` 表空间（`rsi_sources`、`rsi_sessions`、`rsi_revisions`）、Benchmark 冻结与 pin 管理、离线优化器、`VerificationProof` 闸门以及工作台。
 
 全流程围绕四个阶段顺时针串联 1 至 6 步闭环：
 
 | 闭环阶段 | 协议步骤（1–6） | 解决的核心工程问题 | 关键产出 | 对应工作台位置 |
 |---|---|---|---|---|
-| **1. 本地数据沉淀** | 1. `harness.info` 探测能力<br>2. `traces.list` + `traces.pull` 读取历史<br>3. `hooks.*` + `traces.push` 增量推送 | 非阻塞采集真实交互，断网本地缓冲不丢数据，显式记录可见性与缺口 | 隔离表空间 `rsi_*`、`visibility`、`gaps` | 平台前置（接入与采集） |
-| **2. 生成量化基准集** | 4. 清洗聚类并按 `(source_id, session_id, revision, content_sha256)` 冻结 pin | 锁定评测尺子，外部继续对话或清理历史不影响已冻结 Benchmark | Benchmark 包与冻结快照 pin | 「出题」+「评估」标签 |
-| **3. Skill 离线优化** | 5. `skills.pull` 拉取完整包锁定 `v0`，在隔离 Runner 中基于 Benchmark 迭代 `v1` | 物理隔离实验区与线上目录，防止边改边测污染生产环境 | 候选 `SkillBundle` `v1` 与多维指标 | 「优化」标签 |
-| **4. 验证写回与回滚** | 6. 签发 `VerificationProof`；`skills.push` 校验凭证与 `base_hashes` 后备份替换；异常调 `skills.rollback` | 落地先验后写硬闸门，拦截并发外部改动，支持一键原子回滚 | `VerificationProof`、`backup_id`、`trust_state` | 「优化」标签（上线收尾） |
+| **1. 本地数据沉淀** | 1. `harness.info` 探测能力<br>2. `traces.list` + `traces.pull` 读取历史<br>3. `hooks.*` + `traces.push` 增量推送 | 非阻塞采集真实交互，断网本地缓冲不丢数据，显式记录可见性与缺口 | 隔离表空间 `rsi_*`、`visibility`、`gaps` | Harness / Traces |
+| **2. 生成量化基准集** | 4. 清洗聚类并按 `(source_id, session_id, revision, content_sha256)` 冻结 pin | 锁定评测尺子，外部继续对话或清理历史不影响已冻结 Benchmark | Benchmark 包与冻结快照 pin | Benchmark |
+| **3. Skill 离线优化** | 5. `skills.pull` 拉取完整包锁定 `v0`，在隔离 Runner 中基于 Benchmark 迭代 `v1` | 物理隔离实验区与线上目录，防止边改边测污染生产环境 | 候选 `SkillBundle` `v1` 与多维指标 | Targets / RSI 进化引擎 |
+| **4. 验证写回与回滚** | 6. 签发 `VerificationProof`；`skills.push` 校验凭证与 `base_hashes` 后备份替换；异常调 `skills.rollback` | 落地先验后写硬闸门，拦截并发外部改动，支持一键原子回滚 | `VerificationProof`、`backup_id`、`trust_state` | 验证与交付 |
 
 **双路径采集统一性（`pull` + `push`）。** `traces.pull`（平台按 ID 读取历史）与 `traces.push`（Adapter 运行中主动推送）共用同一读取器、`AmspRecord` 归一化逻辑与 `revision` 分配规则。Adapter 侧的 `traces.pull` 严格只读；平台拉回快照后在进程内交由 RSI 接收端走内部导入路径，直接复用 `traces.push` 的合并仲裁与事务提交逻辑，避免形成两套互相覆盖的历史。
 
@@ -90,9 +89,9 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）�
 
 若外部 Harness 清理了本地历史，后续 `traces.pull` 返回 `404 session_not_found`，而 RSI 平台保留已入库快照并标注「截至 `revision N`」。
 
-### 工作台三标签映射与六类异常恢复
+### 工作台流程与六类异常恢复
 
-接入与历史/增量采集置于平台前置流程，工作台（`@penguinharness/rsi-workbench`）以「**出题 + 评估**」（阶段 2：冻结 Benchmark、基线 `v0` 评测、显示覆盖度不可比警告并禁止将不同覆盖度的数据点连成同一趋势线）与「**优化**」（阶段 3–4：离线迭代 `v1`、审阅帕累托图与逐题回归、确认推送或一键回滚）承接后续闭环。
+[RSI Workbench](../plugins/rsi-experiment-workbench/README.zh.md)（`@penguinharness/rsi-experiment-workbench`）通过 L3 的 `/console/v1` 操作实验。在系统图选择来源和目标，导入题库或从会话提题。实验可暂停、继续和按轮回放。门禁通过后仍需单独批准写回。
 
 所有 `RsiError` 按 `code`、`phase`、`retryable` 与脱敏 `repair_hint` 收敛为**六类确定性恢复动作**：**补拉**（`source_unavailable`、`not_synced_yet`）、**重推/重建**（`revision_gap`）、**重新授权**（`unauthorized`、`permission_denied`）、**人工处置**（`hook_trust_pending`、`verification_gate_failed`、`revision_pinned`、`rollback_failed`）、**接受降级**（`unsupported_capability`、`hook_write_denied`、`target_write_denied`）以及**人工合并**（`revision_conflict`、`skill_conflict_detected`、`request_id_conflict`）。
 
@@ -101,29 +100,35 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）�
 
 ### 标准方法、HTTP 路由与鉴权约定
 
-协议 `v1` 定义 11 个 `<domain>.<action>` 标准方法（9 个核心 + 2 个可选扩展），路由统一挂在 `/api/rsi/v1` 下，字段与错误码采用 `snake_case`，时间采用 UTC ISO 8601。除 `traces.push` 由 **RSI 接收端**暴露外，其余 10 个方法均由 **Adapter** 提供：
+当前 `/v1` 有 16 个 HTTP 操作。L3 接收 `traces.push`，L2 提供其余 15 项。表中路径相对 `/v1`，多个权限满足其一即可。字段使用 `snake_case`，时间采用 UTC ISO 8601。
 
-| 类别 | 标准方法 | 提供方 | HTTP 路由（`/api/rsi/v1`） | 幂等性 | 凭据要求 | 核心职责 |
+| 类别 | 标准方法 | 提供方 | HTTP 路由（`/v1`） | 幂等性 | 凭据要求 | 核心职责 |
 |---|---|---|---|---|---|---|
 | 能力发现 | `harness.info` | Adapter | `GET /info` | 幂等 | `control:read` | 返回 `source_id`、`harness_type`、方向、`access_level`、能力位与默认可见性 |
-| Hook 管理 | `hooks.install` | Adapter | `POST /hooks` | 按 `hook_id` | `control` + `hooks:manage` | 备份原配置后增量安装非阻塞观察型 Hook |
-| Hook 管理 | `hooks.status` | Adapter | `GET /hooks/status` | 幂等 | `control` + `hooks:read` | 返回四态 `status`、原生 `trust_status`、`DeliveryStatus` 与 `action_required` |
-| Hook 管理 | `hooks.uninstall` | Adapter | `DELETE /hooks/:hook_id` | 幂等 | `control` + `hooks:manage` | 按 `hook_id` 摘除并恢复配置；默认保留本地缓冲，显式 `purge_buffer: true` 才清空 |
+| Hook 管理 | `hooks.install` | Adapter | `POST /hooks` | 按 `hook_id` | `hooks:manage` | 备份原配置后增量安装非阻塞观察型 Hook |
+| Hook 管理 | `hooks.status` | Adapter | `GET /hooks/status` | 幂等 | `hooks:read` | 返回四态 `status`、原生 `trust_status`、`DeliveryStatus` 与 `action_required` |
+| Hook 管理 | `hooks.uninstall` | Adapter | `DELETE /hooks/{hook_id}` | 幂等 | `hooks:manage` | 按 `hook_id` 摘除并恢复配置；默认保留本地缓冲，显式 `purge_buffer: true` 才清空 |
 | 轨迹发现 | `traces.list` | Adapter | `POST /traces/list` | 幂等 | `control:read` | 按 `(source_updated_at DESC, source_id ASC, session_id ASC)` 页码分页（无公开 cursor） |
 | 轨迹读取 | `traces.pull` | Adapter | `POST /traces/pull` | 幂等 | `control:read` | 按 `{session_id}` 纯读返回完整 `SessionSnapshot` |
-| 轨迹写入 | `traces.push` | **RSI 接收端** | `POST /traces/push` | `revision` + 双摘要 | `ingest` token（绑定 `source_id`） | 接收 `delta` 或 `snapshot`，事务提交后返回 ack |
+| 轨迹写入 | `traces.push` | **RSI 接收端** | `POST /traces/push` | `revision` + 双摘要 | `traces:push` | 接收 `delta` 或 `snapshot`，事务提交后返回 ack |
 | Skill 拉取 | `skills.pull` | Adapter | `POST /skills/pull` | 幂等 | `control:read` | 拉取完整目录包 `SkillBundle[]` 锁定基线 `v0` |
-| Skill 推送 | `skills.push` | Adapter | `POST /skills/push` | 按 `request_id` | `control` + `skills:write` | 校验 `VerificationProof` 与 `base_hashes` 后备份并原子替换目录 |
-| 可选扩展 | `skills.rollback` | Adapter | `POST /skills/rollback` | 按 `backup_id` | `control` + `skills:write` | 校验 `expected_current_hashes` 后按备份原子恢复 |
-| 可选扩展 | `eval.run` | Adapter | `POST /eval/run` | 非幂等 | `control` + `eval:run` | 在隔离真机环境运行单个用例并返回 `session_id` 供 `traces.pull` 读取 |
+| Skill 推送 | `skills.push` | Adapter | `POST /skills/push` | 按 `request_id` | `skills:write` | 校验 `VerificationProof` 与 `base_hashes` 后备份并原子替换目录 |
+| 可选扩展 | `skills.rollback` | Adapter | `POST /skills/rollback` | 按 `backup_id` | `skills:write` | 校验 `expected_current_hashes` 后按备份原子恢复 |
+| 可选扩展 | `eval.run` | Adapter | `POST /eval/run` | `run_id` 可选 | `eval:run` | 同步执行单题或提交异步任务 |
+| 可选扩展 | `eval.jobs.get` | Adapter | `GET /eval/jobs/{job_id}` | 幂等 | `eval:run` | 查询任务状态、结果或错误 |
+| 可选扩展 | `targets.list` | Adapter | `POST /targets/list` | 幂等 | `targets:read` / `control:read` | 分页发现目标和操作能力 |
+| 可选扩展 | `targets.pull` | Adapter | `POST /targets/pull` | 幂等 | `targets:read` / `control:read` | 读取目标、资产和绑定版本 |
+| 可选扩展 | `targets.push` | Adapter | `POST /targets/push` | `request_id` | `targets:write` / `skills:write` | 验证候选和凭证，返回写入回执 |
+| 可选扩展 | `targets.rollback` | Adapter | `POST /targets/rollback` | `request_id` | `targets:write` / `skills:write` | 核对当前绑定并恢复备份 |
 
-**鉴权与拦截规则。** 服务端通信仅使用 `Bearer` Token + JSON（不接受 Cookie，不开通配 CORS）。缺少 scope 返回 `403 permission_denied`，调用未声明能力返回 `501 unsupported_capability`，`protocol_version` 非 `"v1"` 返回 `400 protocol_version_unsupported`。工作台列出「已入库会话」直接查询 RSI 内部存储，不走 Adapter 的 `traces.list`。目标态安全模型按连接级 `ingest` token 与 `control` token 分权隔离（标 `v1-draft`）；当前代码实现为管理员 token + 每 Agent API key，细粒度签发与轮换在 M1 落地。
+**鉴权与拦截规则。** 服务端通信仅使用 `Bearer` Token + JSON（不接受 Cookie，不开通配 CORS）。缺少 scope 返回 `403 permission_denied`，调用未声明能力返回 `501 unsupported_capability`，`protocol_version` 非 `"v1"` 返回 `400 protocol_version_unsupported`。工作台列出「已入库会话」直接查询 RSI 内部存储，不走 Adapter 的 `traces.list`。L3 使用绑定来源的 `ingest` 令牌接收推送，L2 使用 `control` 令牌鉴权。工作台使用独立的 `console` 令牌。
 
 ### 能力发现与 Hook 生命周期（`HarnessInfo` 与 `HookStatus`）
 
 `HarnessInfo` 是连接能力的唯一事实来源：
 
 - 必填字段：`protocol_version: "v1"`、`source_id`（机器 + Harness home + profile 的稳定标识，跨重启不变，严禁使用 `cwd`）、`harness_type`（`"codex" | "claude_code" | "opencode" | "penguin" | "custom"`）、`connection_modes`（`Array<"push" | "pull">`）、`access_level`（`"white_box" | "gray_box" | "black_box"`）、`capabilities`（含 `traces.{list,pull,push,source_replay}`、`skills.{pull,push,rollback,needs_manual_approval,scopes,writable}`、`hooks.{install,events}`、`eval.run`）以及 `default_visibility`。可选：`harness_version`。
+- 可选的 `extensions` 包含实现标识 `adapter`、本地绑定 `binding`、评测环境 `codex_cell` 和目标能力 `targets`。未知扩展可忽略。
 - 连接在平台侧直接绑定 Project（及可选 Workspace/Agent），协议不设 `supported_scopes`；仅出站（`["push"]`）模式首次推送须在 `traces.push` 中携带 `connection` 能力摘要。
 - 当 `traces.source_replay === false` 时，`hooks.install` 传 `delivery.mode: "native_log"` 返回 `400 invalid_request`，强制使用 `"local_buffer"`。
 
@@ -174,8 +179,10 @@ Benchmark 摘要:    hex(SHA-256("rsi-benchmark-v1\0" || concat_sorted_by_utf8(r
 评测记录指纹:      hex(SHA-256("rsi-eval-v1\0" || benchmark_content_sha256 || "\0" ||
                      (bundle_sha256 or "absent") || "\0" || agent_state_version || "\0" ||
                      ASCII(runs_per_case) || "\0" || JCS(metrics)))
-Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_sha256)))
+Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_sha256_and_signature)))
 ```
+
+配置受信公钥后，Adapter 默认要求 Ed25519 签名。签名输入为 `"rsi-proof-sig-v1\0" || proof_sha256` 的 UTF-8 字节，摘要使用小写十六进制。下方未签名向量用于验证摘要。
 
 `metadata_subset` 固定包含 `session_id`、`source_id`、`harness_type`、`harness_version`、`normalization`、`workspace`、`parent_session_id`、`forked_from_id`、`child_sessions`（按 `session_id` 排序）、`started_at`、`started_at_source`、`ended_at`、`status`、`visibility`、`gaps`（按 `domain`/`reason` 排序）与 `raw_path`，明确排除 `revision`、`content_sha256`、`metadata_sha256`、`records`、`contexts`、`tasks`、`summary`、`integrity`、`active_skills`、`skill_evidence`、`sync` 与 `updated_at`，保证重试时 `metadata_sha256` 稳定不变。
 
@@ -255,7 +262,7 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 **Adapter 8 步确定性校验清单**（任一步失败返回 `422 verification_gate_failed`，Adapter 不重跑评测）：
 
 1. **版本兼容**：校验 `proof_version === "1"` 且结构受当前 Adapter 支持。
-2. **整块防篡改**：剔除 `proof_sha256` 后按 RFC 8785 JCS 规范化重算并比对摘要。
+2. **整块防篡改**：剔除 `proof_sha256` 和 `signature` 后按 RFC 8785 JCS 规范化重算并比对摘要。
 3. **尺子锁定**：确认 `benchmark_status === "published"`，且两侧 `benchmark_content_sha256` 与顶层一致。
 4. **门禁达标**：`score_strict` 要求 `delta.score > 0` 且 `regressions == []`；`pareto` 要求 `pareto_improved === true`（所有可比非空维度不退化且至少一维严格更好）且 `regressions == []`；或 `gate_decision === "override_by_user"` 且 `override` 字段齐全（`approved_by`、`approved_at`、`reason`、`acknowledged_regressions`）。
 5. **覆盖与对称**：自动放行 `approved` 须满足 `excluded_sessions === 0`、`messages` 与 `tool_calls` 全量 `available`（`available === sessions`），以及所有用例对称的 `runs_per_case >= 2`。
@@ -263,9 +270,15 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 7. **资产对齐**：`candidate_hashes` 与请求 `skills[]` 名称及重算摘要匹配，每个名称均在 `base_hashes` 中，且与 `baseline`/`candidate` 两侧 `bundle_sha256` 配对。
 8. **结果自洽**：重算并核对 `baseline.evaluation_id` 与 `candidate.evaluation_id`。
 
+### 目标扩展（`targets/1`）
+
+当 `extensions.targets.version === "1"` 时，先查 `kinds`、`scopes` 和 `eval_bindings`，再按目标能力操作。`targets.pull` 返回的 `binding_version` 包含 `binding_id`、`digest` 和 `generation`。发布时提交 `request_id`、`candidate` 和签名证明 `verification`（`ProofRef`）。按策略附上独立签发的 `grant_ref`（`PublishGrant`）。回滚时提交 `request_id`、`binding_id`、`expected_current`、`restore_ref` 和 `reason`。详见[请求与回执类型](../packages/rsi-protocol/src/types.ts)。
+
 ### 真机评测扩展（`eval.run`）与统一错误信封（`RsiError`）
 
-当 `capabilities.eval.run === true` 时，`POST /eval/run` 接收 `{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?}`，在隔离真机环境执行后返回 `{status: "completed" | "failed" | "timeout", session_id, duration_ms, cost_usd?}`，完整轨迹仍通过 `traces.pull(session_id)` 读取。
+当 `capabilities.eval.run === true` 时，`POST /eval/run` 接收`{case_id, prompt, workspace_files?, candidate_skills?, timeout_s?, subject?, run_id?, async?}`。
+
+同步结果包含 `status`、`session_id`、`duration_ms`、`artifacts` 和 `candidate_hashes`。支持去重的驱动按 `run_id` 复用相同请求。异步受理（`async: true`）返回 HTTP 202、`job_id` 和 `state`。使用 `GET /eval/jobs/{job_id}` 查询，直到状态为 `completed`、`failed` 或 `timeout`，检查 `result` 或 `error`。
 
 所有错误统一返回 `{error: {code, message, phase, retryable, repair_hint, details}}`，其中 `phase` 取值闭合为 `discovery`、`pull_traces`、`push_traces`、`hook`、`skills`、`push`、`rollback`、`eval`、`internal`。`details` 与 `repair_hint` 严禁包含 Benchmark 私有评分细则：
 
@@ -285,17 +298,17 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 
 ### 多系统 Adapter 边界、部署拓扑与首轮验证契约
 
-**多系统适配总表：**
+内置驱动为 Codex CLI 和 Penguin。Claude Code 和 OpenCode 是适配设计示例。自定义来源可用[只读 SDK](../examples/trace-adapter/) 实现会话发现和读取。下表中的 Codex 版本对应首轮验证。
 
 | 外部 Harness | Hook 流派 | 会话读取路径 | 核心适配约束 |
 |---|---|---|---|
 | **Codex CLI**（`0.172.0`） | Command（`hooks.json`） | 优先 App Server JSON-RPC（`thread/read`、`thread/turns/list` 设 `itemsView: "full"` 与 `sortDirection: "asc"`、`sourceKinds`）；transcript 回退 | 19 种 `ThreadItem` 逐项映射 AMSP 或记入 `omitted_items` 诊断日志；新改 Hook 进 `pending_trust` 须 `/hooks` 放行；`Stop` 为 turn 级而 `SessionEnd` 仅主线程 |
 | **Claude Code** | Command（`settings.json`） | 原生 transcript / 会话存储 | 严禁返回 `exit 2`（阻断执行）；企业 `allowManagedHooksOnly` 返回 `403 hook_write_denied` |
 | **OpenCode** | 进程内 JS/TS 插件 | 插件事件流写入本地缓冲 | 无子进程开销；保持空 `stdout` 且不改变 Agent 行为 |
-| **通用 HTTP Adapter** | 按 `capabilities` 可选 | 实现 `/api/rsi/v1` | 必须保证稳定 `source_id`、五域可见性与幂等语义 |
-| **Penguin（原生）** | 原生 AMSP | 直读原生 AMSP 记录 | `normalization: "native"`、`harness_type: "penguin"`，不伪造 `pending_trust` |
+| **通用 HTTP Adapter** | 按 `capabilities` 可选 | 实现 `/v1` | 必须保证稳定 `source_id`、五域可见性与幂等语义 |
+| **Penguin（原生）** | 无 Hook | 直读原生 AMSP 记录 | `normalization: "native"`、`harness_type: "penguin"`，不伪造 `pending_trust` |
 
-**部署拓扑：** RSI 默认运行在本机或容器内（Compose 仅监听 `127.0.0.1:7364`，严禁裸露公网；跨机通信须走 TLS 反代或 SSH 隧道）。**双向可达（`push` + `pull`）**日常增量走 `traces.push`，补拉历史、拉写 Skill 与 `eval.run` 走平台入站调用；**仅出站（`["push"]`，collection-only）**穿透 NAT 持续推送并在首次 push 携带 `connection` 摘要，平台主动拉取与自动写回按钮在工作台保持隐藏。
+**部署拓扑**：默认回环地址为 L3 `127.0.0.1:7373` 和 L2 `127.0.0.1:7374`，跨机通信使用 TLS 反代或 SSH 隧道。**双向可达（`push` + `pull`）**日常增量走 `traces.push`，补拉历史、拉写 Skill 与 `eval.run` 走平台入站调用；**仅出站（`["push"]`，collection-only）**穿透 NAT 持续推送并在首次 push 携带 `connection` 摘要，平台主动拉取与自动写回按钮在工作台保持隐藏。
 
 **首轮 Codex CLI 0.172.0 验证契约：** 在隔离工作区完成预置失败 TypeScript 测试修复任务，以合成 `review-helper` Skill 为目标，在 `6–8` 个 Benchmark 用例（`3 dev + 3 held-out + 2 negative`，对称 `runs_per_case >= 2`，启动优化前冻结盲测集与阈值）上完成六大验证场景：（1）按 ID 发现与纯读 `traces.pull`；（2）App Server 通知流（B1）与 command Hook + `/hooks` 信任流转（B2）；（3）幂等重发、`409 revision_conflict`、`stale_ignored`、`409 revision_gap` 与已 pin 版本读取；（4）`partial`/`unknown` 缺口不补 `0`、不可读 `ChildRef` 与父子 token 去重；（5）`skills.pull`、`skills.push` 凭证与基线冲突校验、`skills.rollback` 与 `trust_state`；（6）同一 Benchmark 下 `v0`/`v1` 计分板、覆盖度与 `VerificationProof` 三者一致。
 
@@ -351,18 +364,16 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 ## Prior art
 [prior-art]: #prior-art
 
-- **AMSP（[PRFC-0018](./PRFC-0018-amsp.zh.md#amsp)）与 MMSP**：提供标准化的会话事件信封（`session_meta`、`model_msg`、`event_msg`），`SessionSnapshot` 直接复用其作为跨 Harness 轨迹载荷模型。
-- **RSI Toolkits（[PRFC-0019](./PRFC-0019-rsi-toolkits.zh.md#评测契约)）**：确立了 `scoreboard.yaml`、`benchmark_config.toml` 与各优化算法的隔离评测契约，本协议通过 `VerificationProof` 将该契约延伸至外部 Harness。
+- **AMSP（[PRFC-0018](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0018-amsp.zh.md)）与 MMSP**：提供标准化的会话事件信封（`session_meta`、`model_msg`、`event_msg`），`SessionSnapshot` 直接复用其作为跨 Harness 轨迹载荷模型。
+- **RSI Toolkits（[PRFC-0019](https://github.com/Prism-Shadow/penguin-harness/blob/main/rfcs/PRFC-0019-rsi-toolkits.zh.md)）**：确立了 `scoreboard.yaml`、`benchmark_config.toml` 与各优化算法的隔离评测契约，本协议通过 `VerificationProof` 将该契约延伸至外部 Harness。
 - **乐观并发控制（`ETag` / CAS）与暂存原子替换**：主流包管理器与配置系统普遍采用前置摘要锁（`base_hashes`）配合 staging 目录原子 `rename`，以实现崩溃安全更新与回滚。
 
 ## Unresolved questions
 [unresolved-questions]: #unresolved-questions
 
-- **AMCP 映射（M0 阻塞输入）**：外部 AMCP 样例到 `AmspRecord` 的字段映射尚未最终确认，确认后可能影响核心记录归一化细节。
-- **标准一致性测试向量**：`benchmark_content_sha256`、`SessionSnapshot` 双摘要与 `SkillBundle` 的完整 fixture 向量需在 M1 补齐至一致性测试套件。
+- **AMCP 映射**：外部 AMCP 样例到 `AmspRecord` 的字段映射尚未最终确认，确认后可能影响核心记录归一化细节。
+- **一致性覆盖**：扩展跨实现测试时，沿用[现有 JCS 与哈希测试向量](../packages/rsi-protocol/test/jcs-and-hash.test.ts)。
 - **保留期与数据治理细则**：非 pin 历史 `revision` 的可配置 TTL（默认 30 天）、显式 purge 流程及跨 Project 治理策略尚待在生产上线前指派责任人并定稿。
-- **连接级 Token Scope 平滑迁移**：从现有管理员 token + 每 Agent API key 向细粒度 `ingest` / `control` 分权模型（`v1-draft`）迁移的签发与轮换在 M1 落地。
-- **工作台包导出对齐**：`@penguinharness/rsi-workbench` 的精确导出路径与界面细节需在 M3 联调前对照工作台包核实。
 
 ## Future possibilities
 [future-possibilities]: #future-possibilities
@@ -375,6 +386,10 @@ Proof 完整性摘要:  hex(SHA-256("rsi-proof-v1\0" || JCS(proof_without_proof_
 ---
 
 ## Changes
+
+### v1 文档同步
+
+- 补齐独立路由、权限、目标扩展和异步评测查询。保留原始哈希向量。
 
 ### v1.0.0
 

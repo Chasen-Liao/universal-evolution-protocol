@@ -14,11 +14,13 @@
 
 ## 本机栈
 
+以下示例在 UEP 仓库根目录运行。
+
 ```bash
 penguin rsi up          # 启动或附着（遵循设置页默认值）
 penguin rsi status
-penguin rsi down
-penguin rsi benchmark import ./path/to/official-benchmark
+penguin rsi benchmark import benchmarks/public/demo-codex-skill
+penguin rsi down        # 用完后再停止
 ```
 
 设置 → 插件 → **RSI 实验工作台** 可配置自动启动、驱动、端口、默认 Project，并提供**启动 / 停止 / 刷新**操作。
@@ -31,11 +33,13 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 2. 工作台从 `workbench-handoff.json`（由 `penguin rsi up` 写入）或 Agent 工作台 state 中已保存的 `l3-config.json` 读取配置 — **凭据仅留在服务端**，iframe 不接触 Token。
 3. 非本机 L3 地址须使用 `https://`。
 
+工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。关闭自动启动后，最后一个客户端释放租约或租约到期时，插件会等待 5 秒再检查。若仍有实验运行，会推迟停栈。
+
 ## 从系统图运行实验
 
-1. 在 **Harness** 选中已连接的 Codex。在 **Benchmark** 导入题库或选择已有题库。题库至少需要两题，分别用于诊断和盲测。
+1. 在 **Harness** 选中已连接的来源。在 **Benchmark** 导入题库或选择已有题库。题库至少需要两题，分别用于诊断和盲测。
 2. 在 **Targets** 选择 Skill，核对题库、每题运行次数和评测环境，再创建实验。默认环境由服务端选择。
-3. 在 **RSI 进化引擎** 运行完整实验或逐阶段执行。运行可能产生模型费用。单击轨迹事件可以检查中间结果，选择 **回到当前步骤** 恢复跟随。查看历史事件时实验会继续执行。
+3. 在 **RSI 进化引擎** 运行完整实验或逐阶段执行。运行可能产生模型费用。点击 **暂停运行** 后，等待状态变为 **已暂停**。已完成阶段的结果会保留，点击 **继续** 执行当前阶段。单击轨迹事件可以检查中间结果，选择 **回到当前步骤** 恢复跟随。查看历史事件时实验会继续执行。
 4. 在 **验证与交付** 比较诊断集和盲测集的百分制均分，查看回归和凭证。写回需要单独审核。可在 **RSI 进化引擎** 中调整尚未锁定的分组，在 **验证与交付** 中导出证明包或回滚已写回的版本。
 
 **运行记录** 支持按实验和轮次回看。实时事件来自 `/console/v1/runs/:runId/events`，历史事件来自 `/console/v1/experiments/:expId/rounds/:round/timeline`。连接缺少历史接口的旧版 L3 时，工作台会标明历史事件不可用，保留已有的阶段和验证结果。

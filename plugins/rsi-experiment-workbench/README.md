@@ -14,11 +14,13 @@ Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`
 
 ## Local stack
 
+Run this example from the UEP repository root.
+
 ```bash
 penguin rsi up          # start / attach (uses Settings defaults)
 penguin rsi status
-penguin rsi down
-penguin rsi benchmark import ./path/to/official-benchmark
+penguin rsi benchmark import benchmarks/public/demo-codex-skill
+penguin rsi down        # stop when finished
 ```
 
 Settings → Plugins → **RSI Experiment Workbench** controls the same stack (auto-start, driver, ports, project id) and offers **Start / Stop / Refresh** actions.
@@ -31,11 +33,13 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 2. The workbench reads `workbench-handoff.json` (from `penguin rsi up`) or saved `l3-config.json` in the Agent workbench state — **credentials stay server-side**; the iframe never receives tokens.
 3. Non-loopback L3 URLs require `https://`.
 
+The workbench renews its lease via `POST /api/rsi-workbench/stack/heartbeat` and releases it via `POST /api/rsi-workbench/stack/release`. With auto-start off, the plugin checks for idle shutdown five seconds after the last lease is released or detected as expired. It defers shutdown while an experiment is running.
+
 ## Run an experiment from the system diagram
 
-1. Select a connected Codex source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.
+1. Select a connected source in **Harness**. Import or select a **Benchmark** with at least two cases for the diagnostic and holdout splits.
 2. Choose a Skill in **Targets**, check the benchmark, repeat count and evaluation environment, then create the experiment. The server chooses the default environment.
-3. Open the **RSI engine** and run the entire round or one stage at a time. Runs can incur model charges. Inspecting an earlier event leaves the experiment running. Return to the current step to resume following it.
+3. Open the **RSI engine** and run the entire round or one stage at a time. Runs can incur model charges. Choose **暂停运行** (Pause) and wait for **已暂停** (Paused). Completed stages retain their results. Choose **继续** (Continue) to resume the current stage. Inspecting an earlier event leaves the experiment running. Return to the current step to resume following it.
 4. Compare the diagnostic and holdout means on a 100-point scale and review regressions and proof in the verification view. Writeback requires separate approval. Edit unlocked splits in the RSI engine. Export proof bundles and roll back deployed versions in the verification view.
 
 Run history groups events by experiment and round. Live events come from `/console/v1/runs/:runId/events`. History comes from `/console/v1/experiments/:expId/rounds/:round/timeline`. When an older L3 lacks the history route, the workbench flags the missing events and retains available stage and verification results.
