@@ -121,10 +121,11 @@ function createWorkbench() {
     shellAnim.closeTimer = setTimeout(() => closeHoverShell(false), 160);
   }
 
-  function computeShellRect(id, rect, width, height) {
+  function computeShellRect(id, rect, width, naturalHeight) {
     const margin = 14;
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 760;
+    const height = Math.min(naturalHeight, vh - 2 * margin);
     let left, top;
     if (id === "bench") {
       if (rect.right + 12 + width < vw - margin) {
@@ -150,7 +151,8 @@ function createWorkbench() {
         top = Math.max(54, rect.bottom - height + 2);
       }
     }
-    return { left: Math.round(left), top: Math.round(top) };
+    top = Math.max(margin, Math.min(vh - height - margin, top));
+    return { left: Math.round(left), top: Math.round(top), height };
   }
 
   // ── L3 Interruptible Shared-Surface Spring Transition ──
@@ -700,12 +702,13 @@ function createWorkbench() {
     const prevH = shellEl.style.height;
     shellEl.style.width = targetW + "px";
     shellEl.style.height = "auto";
-    const measured = shellEl.firstElementChild?.getBoundingClientRect?.().height;
-    const targetH = Math.ceil(measured || 250);
+    // offsetHeight includes the border and ignores the previous animation's scale.
+    const naturalHeight = shellEl.offsetHeight;
+    const pos = computeShellRect(id, rect, targetW, naturalHeight);
+    shellEl.classList.toggle("constrained", pos.height < naturalHeight);
     shellEl.style.width = prevW;
     shellEl.style.height = prevH;
 
-    const pos = computeShellRect(id, rect, targetW, targetH);
     if (!wasOpen) {
       shellAnim.x.snap(rect.left);
       shellAnim.y.snap(rect.top);
@@ -722,7 +725,7 @@ function createWorkbench() {
     shellAnim.x.set(pos.left, { stiffness: 320, damping: 23 });
     shellAnim.y.set(pos.top, { stiffness: 320, damping: 23 });
     shellAnim.w.set(targetW, { stiffness: 340, damping: 24 });
-    shellAnim.h.set(targetH, { stiffness: 310, damping: 21 });
+    shellAnim.h.set(pos.height, { stiffness: 310, damping: 21 });
     shellAnim.scale.set(1, { stiffness: 400, damping: 20 });
     shellAnim.opacity.set(1, { stiffness: 380, damping: 28 });
     wakeLoop(stepShell);

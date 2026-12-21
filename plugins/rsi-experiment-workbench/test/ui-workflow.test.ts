@@ -550,8 +550,34 @@ describe("UI assets contract", () => {
     };
     const refreshSelection = () => vm.runInNewContext("refresh(true, true)", sandbox);
     const onboarding = () => vm.runInNewContext("buildAgentOnboardingPrompt({ sourceId: 'src-1' })", sandbox) as string;
-    return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding };
+    return { elements, makeEl, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding };
   }
+
+  it.each([
+    ["core", 760, 318],
+    ["bench", 280, 252],
+  ] as const)("fits the %s hover card using its unscaled border box at viewport height %i", async (id, innerHeight, height) => {
+    const { elements, makeEl, makeState, reply } = openWorkbench("", {
+      matchMedia: (query: string) => ({ matches: query.includes("prefers-reduced-motion") }),
+      window: { innerHeight, addEventListener: () => {} },
+      setTimeout: (fn: () => void) => queueMicrotask(fn),
+    });
+    const node = makeEl();
+    node.dataset.node = id;
+    node.getBoundingClientRect = () => ({ x: 350, y: 180, left: 350, top: 180, right: 610, bottom: 320, width: 260, height: 140 });
+    Object.assign(elements.get("nodes")!, { querySelectorAll: () => [node] });
+    const shell = makeEl();
+    shell.offsetHeight = 318;
+    Object.assign(shell, { firstElementChild: { getBoundingClientRect: () => ({ height: 294 }) } });
+    elements.set("hover-shell", shell);
+    await reply(makeState("demo"));
+    node.dispatchEvent({ type: "pointerenter" });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(shell.innerHTML).toContain("hs-foot");
+    expect(shell.style).toMatchObject({ height: height.toFixed(1) + "px" });
+    if (height < shell.offsetHeight) expect(shell.style.transform).toContain(", 14.00px,");
+  });
 
   it("offers preparation help without starting an assistant session or replacing the draft", async () => {
     const { elements, makeState, reply, requests, click } = openWorkbench("");
