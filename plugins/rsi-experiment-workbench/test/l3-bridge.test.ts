@@ -893,6 +893,24 @@ describe("Penguin text assistant", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it("passes only a complete Penguin model reference and keeps general tools denied in agent mode", async () => {
+    const { post, createSession, run } = chatHost();
+    for (const model of [{ provider: "p" }, { provider: " ", modelId: "m" }, "m", null]) {
+      expect((await post("send", { text: "ready?", agent: true, model })).status).toBe(400);
+    }
+    expect(createSession).not.toHaveBeenCalled();
+    const model = { provider: "project", modelId: "model-a" };
+    const res = await post("send", {
+      text: "创建实验", agent: true, model: { ...model, label: "ui only" }, approvalMode: "allow-all",
+    });
+    expect(res.status).toBe(202);
+    expect(createSession).toHaveBeenCalledWith({ approvalMode: "deny-all", model });
+    expect(run).toHaveBeenCalledWith("host-only", [{ text: expect.stringContaining('"workbench":"create"') }]);
+    await post("send", { ...res.body as object, text: "继续", agent: true });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenLastCalledWith("host-only", [{ text: "继续" }]);
+  });
+
   it("rejects invalid prompts and arbitrary session IDs before contacting the model", async () => {
     const { post, createSession, run, sessionResult } = chatHost();
     for (const text of [" ", null, "x".repeat(8001)]) {

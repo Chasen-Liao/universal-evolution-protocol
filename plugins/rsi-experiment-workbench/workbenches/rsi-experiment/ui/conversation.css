@@ -2,7 +2,8 @@
   #shortcuts {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(64px, 1fr) auto;
+    overflow: auto;
     gap: 14px;
     padding: 16px;
     width: min(410px, calc(100vw - 2 * var(--inset)));
@@ -20,9 +21,53 @@
     align-content: start;
     gap: 14px;
   }
-  #chat-intro h2 {
-    margin-bottom: 6px;
+  #chat-brief {
+    background: var(--back);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    align-self: start;
   }
+  #chat-brief summary {
+    padding: 11px 13px;
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  #chat-brief summary::marker { color: var(--hot); }
+  #chat-brief summary:focus-visible, .briefCase:focus-visible { outline-offset: -3px; }
+  #brief-heading.warning { color: var(--danger); }
+  #brief-content { padding: 0 13px 6px; gap: 10px; }
+  .briefEvidence {
+    max-height: clamp(110px, 46dvh - 140px, 238px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    gap: 8px;
+  }
+  #brief-progress:empty, #brief-cases:empty { display: none; }
+  #suggestion { white-space: pre-line; font-variant-numeric: tabular-nums; }
+  #brief-cases { gap: 4px; }
+  .briefCase {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: var(--surface);
+    text-align: left;
+  }
+  .briefCase:hover { background: var(--tint); }
+  .briefCase span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .briefCase .mono { color: var(--danger); }
+  .briefTools {
+    padding-top: 5px;
+    border-top: 1px solid var(--line);
+    gap: 4px;
+  }
+  .briefTools .flat { padding: 6px 8px; font-size: 12px; }
+  #brief-insert { color: var(--hot); }
+  #quick, #chat-links { flex-wrap: wrap; gap: 8px; }
+  #quick button { flex: 1; }
   #chat-prompts {
     gap: 8px;
     margin-bottom: 8px;
@@ -55,9 +100,6 @@
     margin-top: 14px;
     font-size: 13px;
   }
-  #quick {
-    gap: 8px;
-  }
   #chat-form {
     border-radius: 14px;
     border: 1px solid var(--stroke);
@@ -69,6 +111,32 @@
     border-color: var(--signal);
     box-shadow: 0 0 0 3px var(--apricot);
   }
+  .agentControls {
+    gap: 10px;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .agentControls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  #chat-model {
+    display: block;
+    margin-left: auto;
+    color: var(--sub);
+    padding: 5px 7px;
+    font-size: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  #chat-model::after { content: " ⌄"; }
+  #chat-log .agentNote {
+    font-size: 12px;
+    margin: 9px 0;
+    padding: 6px 10px;
+    background: var(--back);
+    border-radius: 8px;
+    color: var(--graphite);
+  }
+  #agent-review-summary { white-space: pre-line; overflow-wrap: anywhere; }
   #chat-input {
     border: 0;
     box-shadow: none;
@@ -324,12 +392,9 @@
       margin: auto;
       width: 100%;
     }
-    #chat-intro h2 {
-      font-size: 24px;
-    }
-    #quick {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+    #brief-content { padding-inline: 18px; }
+    #chat-brief summary { padding-inline: 18px; }
+    #quick button { flex: initial; }
     #chat-form {
       padding: 16px;
       box-shadow: var(--shade);
@@ -342,7 +407,9 @@
     }
   }
   @media (max-width: 700px) {
-    #chat-expand, #chat-prompts, #chat-start > small, #chat-intro h2 {
+    #suggestion { line-height: 1.5; }
+    #brief-content { gap: 7px; }
+    #chat-expand {
       display: none;
     }
     &.chatExpanded {
@@ -351,9 +418,6 @@
       }
       #shortcuts {
         padding: 12px;
-      }
-      #quick {
-        grid-template-columns: 1fr;
       }
       #chat-keys {
         display: none;

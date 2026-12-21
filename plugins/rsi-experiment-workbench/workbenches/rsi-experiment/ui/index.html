@@ -13,6 +13,7 @@
     <script defer src="./trajectory.js"></script>
     <script defer src="./targets.js"></script>
     <script defer src="./workbench.js"></script>
+    <script defer src="./agent.js"></script>
     <script defer src="./conversation.js"></script>
     <script defer src="./app.js"></script>
   </head>
@@ -218,24 +219,44 @@
             <button class="tool" data-workbench-action="assistant" aria-label="收起助手"><i data-icon="minus"></i></button>
           </div>
         </div>
+        <details id="chat-brief" open>
+          <summary><span id="brief-heading"></span></summary>
+          <div id="brief-content" class="stack">
+            <div class="stack briefEvidence">
+              <div id="brief-progress"></div>
+              <p id="suggestion"></p>
+              <div id="brief-cases" class="stack"></div>
+            </div>
+            <div id="quick" class="row"></div>
+            <div class="between briefTools">
+              <small>仅本地生成</small>
+              <button class="flat push" id="brief-copy">复制简报</button>
+              <button class="flat" id="brief-insert">插入提问</button>
+            </div>
+          </div>
+        </details>
         <div id="chat-start" class="stack">
-          <div id="chat-intro">
-            <h2>想了解哪一步？</h2>
-            <p id="suggestion"></p>
-          </div>
+          <small>建议提问</small>
           <div id="chat-prompts" class="stack">
-            <button class="btn">如何从会话里提取评测题？</button>
-            <button class="btn">诊断分提高了，为什么盲测没通过？</button>
-            <button class="btn">写回候选版本前需要检查什么？</button>
+            <button class="btn" id="brief-prompt"></button>
+            <button class="btn">帮我选择目标和题库，创建一个实验</button>
+            <button class="btn">运行当前实验的完整评测，分析得分和退步题</button>
           </div>
-          <small>工作台快捷操作</small>
-          <div id="quick" class="stack"></div>
+          <small>更多操作</small>
+          <div class="row" id="chat-links">
+            <button class="btn" data-workbench-action="history">运行记录</button>
+            <button class="btn" data-action="open-agent-onboard">生成 Agent 接入提示词</button>
+          </div>
         </div>
         <div id="chat-log" role="log" aria-label="助手对话" tabindex="0" hidden></div>
         <form id="chat-form">
-          <textarea id="chat-input" maxlength="8000" rows="2" aria-label="向助手提问" placeholder="询问如何配置实验、解读分数…"></textarea>
+          <div class="row agentControls">
+            <label><input type="checkbox" id="chat-agent" checked /> Agent</label>
+            <button type="button" class="flat" id="chat-model" aria-label="选择 Penguin 模型" title="选择 Penguin 模型">项目默认模型</button>
+          </div>
+          <textarea id="chat-input" maxlength="8000" rows="2" aria-label="向助手提问" placeholder="创建实验、运行评测或分析结果…"></textarea>
           <div class="between">
-            <small>项目默认模型 · 仅对话，可能产生费用</small>
+            <small id="agent-hint">可读实验、发起评测 · 可能收费 · 写回需确认</small>
             <span class="push" id="chat-keys">Enter 发送 · Shift + Enter 换行</span>
             <button class="primary" id="chat-send" type="submit" aria-label="发送消息" title="发送 (Enter)，换行 (Shift + Enter)" disabled><i data-icon="arrow"></i></button>
           </div>
@@ -583,6 +604,22 @@
           </button>
         </div>
       </div>
+    </dialog>
+
+    <dialog id="agent-review" class="config-dialog" aria-labelledby="agent-review-title">
+      <div class="drawer-header"><h2 id="agent-review-title"></h2></div>
+      <form method="dialog" class="config-form">
+        <fieldset>
+          <p id="agent-review-summary" class="callout warn"></p>
+          <label class="label" hidden>覆盖理由（必填，写入审计日志）
+            <textarea id="agent-reason" maxlength="1000"></textarea>
+          </label>
+          <div class="config-footer">
+            <button class="btn" value="cancel" formnovalidate autofocus>取消</button>
+            <button class="btn danger" id="agent-approve" value="approve"></button>
+          </div>
+        </fieldset>
+      </form>
     </dialog>
 
     <dialog id="override-dialog" class="config-dialog" aria-labelledby="override-title">

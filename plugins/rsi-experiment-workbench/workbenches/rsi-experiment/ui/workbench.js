@@ -2048,6 +2048,12 @@ function createWorkbench() {
     });
   }
 
+  function displayedRound(exp) {
+    const isLab = view === "core" || view === "gate";
+    const number = roundNumber ?? (isLab && trail?.pin ? trail.round : exp?.active_run?.round);
+    return exp?.rounds?.find((r) => r.round === number) ?? activeRound(exp);
+  }
+
   function render() {
     if (!state || waiting) return;
     const exp = state.active_experiment;
@@ -2065,8 +2071,7 @@ function createWorkbench() {
       trail = null;
     }
     const isLab = view === "core" || view === "gate";
-    const displayedRound = roundNumber ?? (isLab && trail?.pin ? trail.round : exp?.active_run?.round);
-    const round = exp?.rounds?.find((r) => r.round === displayedRound) ?? activeRound(exp);
+    const round = displayedRound(exp);
     if (trail?.round !== round?.round) trail = null;
     if (round && (isLab || exp.active_run)) syncTrail(exp, round);
     $("rsi-workbench").classList.toggle("rejected", round?.gate_status === "rejected");
@@ -2077,7 +2082,7 @@ function createWorkbench() {
       $("canvas").hidden = view !== "map";
       $("page").hidden = view === "map";
     }
-    if (!$("shortcuts").hidden) shortcuts();
+    if (!$("shortcuts").hidden) shortcuts(round, p);
     if (view === "map") return drawMap(exp, round, p);
     if (view === "history") return historyPage();
     if (!isLab) return resources();
@@ -2278,12 +2283,40 @@ function createWorkbench() {
     navigate(to);
   }
 
-  function shortcuts() {
-    $("suggestion").textContent = "可以问我实验流程和评分规则。提问时请提供必要信息，避免粘贴密钥。";
-    $("quick").innerHTML =
-      primary(...next()) +
-      btn("运行记录", "history", "history") +
-      command("生成 Agent 接入提示词", "open-agent-onboard");
+  let briefCases = "";
+  let briefActions = "";
+
+  function shortcuts(round, progress) {
+    $("brief-content").hidden = $("brief-prompt").hidden = waiting;
+    if (waiting) {
+      $("brief-heading").textContent = "连接中断 · 暂无最新简报";
+      return;
+    }
+    const exp = state.active_experiment;
+    const brief = round
+      ? roundBrief(exp, round, progress, gateLabel(round), canRun(), stageFeaturesFor(exp)[STAGES[progress.step]?.key])
+      : preparationBrief(!!state.session, !!source(), targets().length, readyBenches().length);
+    const warning = progress?.failed || (round?.gate_status === "rejected" && !round.deployed);
+    $("brief-heading").textContent = (brief.label ?? "实验准备") + " · " + brief.title;
+    $("brief-heading").classList.toggle("warning", !!warning);
+    $("brief-progress").innerHTML = round ? buildStageMiniBar(round, progress) : "";
+    $("suggestion").textContent = [...(brief.scores ?? [brief.counts]), brief.detail].join("\n");
+    $("brief-prompt").textContent = brief.prompt;
+    $("brief-copy").onclick = () => copyText(brief.text);
+    $("brief-insert").value = brief.text;
+
+    // Preserve keyboard focus across polling when the available actions stay the same.
+    const cases = (brief.losses ?? []).slice(0, 3).map(({ id, base, score }) =>
+      `<button class="briefCase" data-case="${esc(id)}" data-round="${esc(round.round)}" data-side="candidate" data-split="holdout">
+        <span>${esc(id)}</span><span class="mono">${scoreText(base)} → ${scoreText(score)}</span>查看题目</button>`
+    ).join("");
+    const review = progress?.done && round.status !== "no_change";
+    const actions = round
+      ? (review ? primary("验证与交付", "gate") + btn("查看轨迹", "core", "history")
+        : primary("查看轨迹", "core", "history") + btn("刷新状态", "refresh"))
+      : primary(...next()) + (source() ? btn("从会话提题", "trace") : btn("查看 Adapter", "adapter"));
+    if (briefCases !== cases) $("brief-cases").innerHTML = briefCases = cases;
+    if (briefActions !== actions) $("quick").innerHTML = briefActions = actions;
   }
 
   const chatExpanded = () => $("rsi-workbench").classList.contains("chatExpanded");
@@ -2310,7 +2343,9 @@ function createWorkbench() {
       $("orb").focus({ preventScroll: true });
       return;
     }
-    shortcuts();
+    const exp = state.active_experiment;
+    const round = displayedRound(exp);
+    shortcuts(round, round && trajectory.progress(exp, round, trail?.events || []));
     $("chat-input").focus({ preventScroll: true });
     if (!diagram.reduced.matches) {
       $("shortcuts").animate(
@@ -2374,6 +2409,9 @@ function createWorkbench() {
     }
   });
   return {
+    assistantRound() {
+      return waiting ? undefined : displayedRound(state?.active_experiment);
+    },
     reviewingHistory() {
       return (view === "core" || view === "gate") && (roundNumber !== null || !!trail?.pin);
     },
@@ -2415,6 +2453,7 @@ function createWorkbench() {
     },
     unavailable() {
       waiting = true;
+      if (!$("shortcuts").hidden) shortcuts();
       $("canvas").hidden = true;
       $("page").hidden = false;
       delete $("page").dataset.renderedHtml;
