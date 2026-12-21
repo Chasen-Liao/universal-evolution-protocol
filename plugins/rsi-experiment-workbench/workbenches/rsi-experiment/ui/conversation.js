@@ -1,12 +1,12 @@
-// Both archived traces and live chat render untrusted messages as plain text.
-function chatMessage(role, text, timestamp) {
+// Archived evidence and user input stay literal. Format only completed live replies.
+function chatMessage(role, text, timestamp, markdown = null) {
   const user = role === "user";
   const label = user ? "用户" : "助手";
   return `<div class="message ${role}">
     <div class="messageMeta">${user ? "" : '<svg width="20" height="20" aria-hidden="true"><use href="#penguin"/></svg>'}
       ${label}${traceTime(timestamp)}<button class="flat" data-copy-message aria-label="复制${label}消息">复制</button>
     </div>
-    <div class="messageBody">${esc(text)}</div>
+    <div class="messageBody${markdown === null ? "" : " markdown"}">${markdown ?? esc(text)}</div>
   </div>`;
 }
 
@@ -225,10 +225,15 @@ function roundBrief(exp, round, progress, gate, canRun, enabled) {
 }
 
 function setupConversation() {
+  const originals = new WeakMap();
   document.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-copy-message]");
+    const button = event.target.closest("[data-copy-message], [data-copy-code]");
     if (!button) return;
-    const copied = await copyText(button.closest(".message").querySelector(".messageBody").textContent);
+    const message = button.closest(".message");
+    const text = button.hasAttribute("data-copy-code")
+      ? button.closest(".mdCode").querySelector("code").textContent
+      : originals.get(message) ?? message.querySelector(".messageBody").textContent;
+    const copied = await copyText(text);
     if (copied) {
       button.textContent = "已复制";
       setTimeout(() => { button.textContent = "复制"; }, 1800);
@@ -375,7 +380,8 @@ function setupConversation() {
         const call = turn.agent && parseAgentCall(result.text);
         if (!call) {
           const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-          status.outerHTML = chatMessage("assistant", result.text);
+          status.outerHTML = chatMessage("assistant", result.text, undefined, renderMarkdown(result.text));
+          originals.set(log.lastElementChild, result.text);
           if (follow) log.lastElementChild.scrollIntoView({ block: "nearest" });
           return;
         }

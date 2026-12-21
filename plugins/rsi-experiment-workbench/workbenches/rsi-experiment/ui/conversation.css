@@ -305,6 +305,60 @@
     overflow-wrap: anywhere;
     user-select: text;
   }
+  .messageBody.markdown {
+    white-space: normal;
+    > * { margin: 0; }
+    > * + * { margin-top: 0.7em; }
+    p { color: inherit; }
+    :is(h1, h2, h3, h4, h5, h6) {
+      font-size: 1.04em;
+      line-height: 1.45;
+      letter-spacing: normal;
+    }
+    :is(h1, h2) { font-size: 1.15em; }
+    :is(ul, ol) { padding-left: 1.6em; }
+    li + li { margin-top: 0.18em; }
+    blockquote {
+      border-left: 3px solid var(--line);
+      padding-left: 0.8em;
+      color: var(--sub);
+    }
+    hr { border: 0; border-top: 1px solid var(--line); }
+    a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--hot); }
+    code { background: var(--back); border-radius: 4px; padding: 0.1em 0.3em; }
+    .mdCode, .mdTable {
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      overflow-x: auto;
+    }
+    .mdCode .between {
+      padding: 3px 6px 3px 12px;
+      background: var(--back);
+      font: 12px var(--mono);
+      color: var(--sub);
+    }
+    .mdCode .flat { font-size: 12px; padding: 4px 7px; }
+    pre {
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      white-space: pre;
+      line-height: 1.55;
+    }
+    pre code { font: inherit; background: transparent; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.94em;
+      font-variant-numeric: tabular-nums;
+      text-align: left;
+    }
+    th, td { padding: 5px 9px; white-space: nowrap; }
+    th { background: var(--back); font-weight: 600; }
+    td { border-top: 1px solid var(--line); }
+  }
   .message.user {
     justify-self: end;
     width: fit-content;
