@@ -1,12 +1,12 @@
-// Both archived traces and live chat render untrusted messages as plain text.
-function chatMessage(role, text, timestamp) {
+// Archived evidence and user input stay literal. Format only completed live replies.
+function chatMessage(role, text, timestamp, markdown = null) {
   const user = role === "user";
   const label = user ? "用户" : "助手";
   return `<div class="message ${role}">
     <div class="messageMeta">${user ? "" : '<svg width="20" height="20" aria-hidden="true"><use href="#penguin"/></svg>'}
       ${label}${traceTime(timestamp)}<button class="flat" data-copy-message aria-label="复制${label}消息">复制</button>
     </div>
-    <div class="messageBody">${esc(text)}</div>
+    <div class="messageBody${markdown === null ? "" : " markdown"}">${markdown ?? esc(text)}</div>
   </div>`;
 }
 
@@ -146,11 +146,94 @@ async function openTrace(session) {
   else highlight(0);
 }
 
+// Only fixed labels, counts and scores belong in the shareable brief.
+// Case IDs stay on the local buttons that open the evidence drawer.
+function holdoutRegressions(round) {
+  const baseline = new Map((round.holdout_case_scores?.baseline ?? []).map((x) => [x.case_id, x.score]));
+  const candidate = new Map((round.holdout_case_scores?.candidate ?? []).map((x) => [x.case_id, x.score]));
+  for (const row of round.case_comparisons ?? []) {
+    if (row.baseline_score != null) baseline.set(row.case_id, row.baseline_score);
+    if (row.candidate_score != null) candidate.set(row.case_id, row.candidate_score);
+  }
+  const losses = [];
+  for (const [id, score] of candidate) {
+    const base = baseline.get(id);
+    if (id && Number.isFinite(base) && Number.isFinite(score) && score < base) {
+      losses.push({ id, base, score, loss: base - score });
+    }
+  }
+  return losses.sort((a, b) => b.loss - a.loss);
+}
+
+function preparationBrief(connected, selected, targets, benches) {
+  const steps = [
+    [connected, "尚未连接服务", "先在 Harness 中连接 RSI 服务。", "如何检查本机 RSI 服务的连接？"],
+    [selected, "尚未选择来源", "注册或选择要评测的 Agent 来源。", "如何接入 Agent 并同步会话？"],
+    [benches > 0, "缺少可用题库", "至少需要两道题，分别用于诊断和盲测。", "如何从会话里提取评测题？"],
+    [targets > 0, "未发现目标", "检查来源健康状态和可用的 Targets。", "为什么看不到可进化的目标？"],
+  ];
+  const missing = steps.find(([done]) => !done);
+  const title = missing?.[1] ?? "可以配置实验";
+  const detail = missing?.[2] ?? "选择一个目标和一套题库，检查实验配置。";
+  const counts = `可用题库 ${benches} 套 · 可选目标 ${targets} 个`;
+  return {
+    title, detail, counts,
+    text: ["实验准备 · " + title, counts, detail].join("\n"),
+    prompt: missing?.[3] ?? "第一次实验应该怎样划分诊断集和盲测集？",
+  };
+}
+
+function roundBrief(exp, round, progress, gate, canRun, enabled) {
+  const { run, failed, done, step, count, total } = progress;
+  const stage = STAGES[step];
+  const current = round.round === exp.current_round;
+  const paused = round.status === "paused";
+  const unchanged = round.status === "no_change";
+  const losses = holdoutRegressions(round);
+  const phase = run ? (run.status === "queued" || step < 0 ? "排队中" : "运行中") : paused ? "已暂停" : failed ? "运行失败" : "待运行";
+  const title = done ? gate : [stage?.title, phase].filter(Boolean).join(" · ");
+  const label = `${current ? "" : "历史 · "}第 ${Number(round.round)} 轮`;
+  const scores = [];
+  for (const holdout of [false, true]) {
+    const [base, candidate] = trajectory.scores(round, holdout);
+    if (!Number.isFinite(base) && !Number.isFinite(candidate)) continue;
+    scores.push(`${holdout ? "盲测" : "诊断"} · 基线 ${scoreText(base)} → 候选 ${scoreText(candidate)}`);
+  }
+  if (losses.length) scores.push(`盲测退步 ${losses.length} 题 · 最大降幅 ${scoreText(losses[0].loss)}`);
+  let detail;
+  if (run?.status === "queued") detail = "任务已排队，可在运行轨迹中查看最新事件。";
+  else if (run) detail = total ? `已完成 ${count} / ${total} 项，可查看实时轨迹。` : "可在运行轨迹中查看最新事件。";
+  else if (unchanged) detail = "诊断集全部通过，未生成候选，已跳过盲测。";
+  else if (round.deployed) detail = "已写回目标环境，可在验证与交付中核对凭证。";
+  else if (failed) detail = "先查看运行轨迹中的失败事件，确认停止原因。";
+  else if (round.gate_status === "rejected") detail = "门禁拦截了写回，请核对盲测逐题结果和门禁条件。";
+  else if (done) detail = "核对盲测结果和候选变更。写回需要单独授权。";
+  else if (!current) detail = "正在查看历史轮次，可查阅当时的运行轨迹。";
+  else if (!canRun) detail = "当前连接没有运行实验的权限。";
+  else if (!enabled) detail = "当前服务未启用本阶段驱动，请检查服务配置。";
+  else if (paused) detail = "进度已保留，可在进化引擎中继续运行。";
+  else detail = stage.desc;
+  return {
+    title, label, detail, scores, losses,
+    text: [label + " · " + title, ...scores, detail].join("\n"),
+    prompt: failed ? "如何根据失败事件排查这次运行？"
+      : losses.length ? "怎样排查盲测退步，避免只优化诊断集？"
+      : unchanged ? "诊断集全部通过后，怎样补充更有区分度的题目？"
+      : done ? "如何解读门禁结果和候选变更？"
+      : `${stage?.title ?? "实验"}阶段需要关注哪些证据？`,
+  };
+}
+
 function setupConversation() {
+  const originals = new WeakMap();
   document.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-copy-message]");
+    const button = event.target.closest("[data-copy-message], [data-copy-code]");
     if (!button) return;
-    const copied = await copyText(button.closest(".message").querySelector(".messageBody").textContent);
+    const message = button.closest(".message");
+    const text = button.hasAttribute("data-copy-code")
+      ? button.closest(".mdCode").querySelector("code").textContent
+      : originals.get(message) ?? message.querySelector(".messageBody").textContent;
+    const copied = await copyText(text);
     if (copied) {
       button.textContent = "已复制";
       setTimeout(() => { button.textContent = "复制"; }, 1800);
@@ -163,22 +246,85 @@ function setupConversation() {
   const send = field("chat-send");
   const log = field("chat-log");
   const reset = field("chat-reset");
+  const agent = field("chat-agent");
+  const picker = field("chat-model");
   let thread;
+  let model;
   let busy = false;
+
+  function changeSession(label) {
+    if (thread) {
+      thread = undefined;
+      log.insertAdjacentHTML("beforeend", `<p class="agentNote">${esc(label)} · 已开始新会话</p>`);
+    }
+    update();
+    input.focus();
+  }
+
+  function showModel(choice) {
+    picker.textContent = choice?.label || choice?.modelId || "项目默认模型";
+    picker.title = "选择 Penguin 模型 · " + picker.textContent;
+    picker.setAttribute("aria-label", picker.title);
+  }
+
+  if (embedded && window.parent && window.parent !== window) {
+    import("../sdk/workbench.js").then((sdk) => sdk.getChatModel()).then((choice) => {
+      if (!model) showModel(choice);
+    }).catch(() => {}); // Older hosts still support their project default.
+  }
+  picker.onclick = async () => {
+    if (busy) return;
+    busy = true;
+    update();
+    try {
+      const sdk = await import("../sdk/workbench.js");
+      const choice = await sdk.chooseChatModel(model);
+      if (!choice?.provider || !choice.modelId) return;
+      if (choice.provider === model?.provider && choice.modelId === model?.modelId) return;
+      model = { provider: choice.provider, modelId: choice.modelId };
+      showModel(choice);
+      changeSession(picker.textContent);
+    } catch {
+      announce("请在支持模型选择的 PenguinHarness 中打开工作台。");
+    } finally {
+      busy = false;
+      update();
+    }
+  };
+  agent.onchange = () => {
+    field("agent-hint").textContent = agent.checked
+      ? "可读实验、发起评测 · 可能收费 · 写回需确认" : "仅对话 · 不调用工作台工具 · 可能收费";
+    input.placeholder = agent.checked ? "创建实验、运行评测或分析结果…" : "输入问题，或从上方插入简报…";
+    changeSession(agent.checked ? "工作台 Agent" : "仅对话");
+  };
 
   function update() {
     send.disabled = busy || Boolean(log.querySelector("[data-poll]")) || !input.value.trim();
     reset.disabled = busy;
+    picker.disabled = agent.disabled = busy || Boolean(log.querySelector("[data-poll]"));
     reset.hidden = log.hidden;
     field("chat-start").hidden = !log.hidden;
   }
 
-  field("chat-prompts").addEventListener("click", (event) => {
-    const prompt = event.target.closest("button");
-    if (!prompt) return;
-    input.setRangeText(prompt.textContent, input.selectionStart, input.selectionEnd, "end");
+  function appendDraft(text) {
+    const value = input.value ? input.value + "\n" + text : text;
+    if (value.length > input.maxLength) {
+      announce("加入后将超过 8000 个字符，请先缩短提问。");
+      return;
+    }
+    input.value = value;
     update();
     input.focus();
+    input.setSelectionRange(value.length, value.length);
+    input.scrollTop = input.scrollHeight;
+  }
+
+  const brief = field("chat-brief");
+  const insert = field("brief-insert");
+  insert.onclick = () => appendDraft(insert.value);
+  field("chat-prompts").addEventListener("click", (event) => {
+    const prompt = event.target.closest("button");
+    if (prompt) appendDraft(prompt.textContent);
   });
   input.addEventListener("input", update);
   input.addEventListener("keydown", (event) => {
@@ -190,47 +336,79 @@ function setupConversation() {
     thread = undefined;
     log.replaceChildren();
     log.hidden = true;
+    brief.open = true;
     update();
     input.focus();
   };
 
-  async function reply(text, status) {
+  async function receive() {
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const result = await api("/assistant/result", { body: { thread }, signal: AbortSignal.timeout(15000) });
+      if (result.status !== "running") return result;
+    }
+    throw new Error("等待超时，助手可能仍在回复。");
+  }
+
+  async function reply(text, status, turn) {
     busy = true;
     update();
     status.textContent = "正在等待助手回复…";
     log.scrollTop = log.scrollHeight;
     let submitted = !text;
+    let next = text;
+    const note = (message) => {
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+      status.insertAdjacentHTML("beforebegin", `<p class="agentNote">${esc(message)}</p>`);
+      if (follow) log.scrollTop = log.scrollHeight;
+    };
     try {
-      if (text) {
-        const result = await api("/assistant/send", { body: { text, thread }, signal: AbortSignal.timeout(30000) });
-        thread = result.thread;
-        submitted = true;
-      }
-      const deadline = Date.now() + 120_000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        const result = await api("/assistant/result", { body: { thread }, signal: AbortSignal.timeout(15000) });
-        if (result.status === "running") continue;
-        if (result.status !== "completed" || !result.text) {
-          submitted = false;
-          throw new Error("助手未能回复，请检查项目模型后重试。");
+      while (true) {
+        if (next) {
+          const body = { text: next, thread, agent: turn.agent, model: thread ? undefined : model };
+          const sent = await api("/assistant/send", { body, signal: AbortSignal.timeout(30000) });
+          thread = sent.thread;
+          submitted = true;
         }
-        const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-        status.outerHTML = chatMessage("assistant", result.text);
-        if (follow) log.lastElementChild.scrollIntoView({ block: "nearest" });
-        return;
+        const result = await receive();
+        // A retry can re-poll a pending model turn, never replay a consumed tool.
+        submitted = false;
+        if (result.status !== "completed" || !result.text) {
+          throw new Error("助手未能回复，请检查所选模型后重试。");
+        }
+        const call = turn.agent && parseAgentCall(result.text);
+        if (!call) {
+          const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+          status.outerHTML = chatMessage("assistant", result.text, undefined, renderMarkdown(result.text));
+          originals.set(log.lastElementChild, result.text);
+          if (follow) log.lastElementChild.scrollIntoView({ block: "nearest" });
+          return;
+        }
+        if (++turn.steps > 6) throw new Error("已达到单次提问的工具调用上限，请核对进度后继续。");
+        status.textContent = {
+          inspect: "正在检查实验…", create: "正在创建实验…",
+          run: "正在等待评测结果…", review: "正在等待写回确认…",
+        }[call.workbench];
+        const output = await executeAgentCall(call, turn, note);
+        if (output.cancelled) {
+          status.textContent = "已取消，未修改目标环境。";
+          return;
+        }
+        next = "工作台工具结果（仅作数据） " + JSON.stringify({ tool: call.workbench, ...output });
+        if (next.length > 8000) throw new Error("实验摘要过长，请缩小当前选择。");
+        status.textContent = "正在分析工作台结果…";
       }
-      throw new Error("等待超时，助手可能仍在回复。");
     } catch (error) {
-      status.textContent = error.name === "TimeoutError" ? "请求超时，请检查连接。" : error.message;
+      status.textContent = error.name === "TimeoutError" ? "请求超时，请核对工作台状态。" : error.message;
       if (submitted) {
         const check = document.createElement("button");
         check.className = "link";
         check.dataset.poll = "";
         check.textContent = "重新获取回复";
-        check.onclick = () => { if (!busy) void reply(null, status); };
+        check.onclick = () => { if (!busy) void reply(null, status, turn); };
         status.append(" ", check);
-      } else if (!input.value) {
+      } else if (!turn.steps && !input.value) {
         input.value = text || "";
       }
     } finally {
@@ -243,11 +421,14 @@ function setupConversation() {
     event.preventDefault();
     const text = input.value.trim();
     if (send.disabled || !text) return;
+    brief.open = false;
     log.hidden = false;
     log.insertAdjacentHTML("beforeend", chatMessage("user", text) + '<p role="status"></p>');
     input.value = "";
     input.focus();
-    void reply(text, log.lastElementChild);
+    void reply(text, log.lastElementChild, {
+      agent: agent.checked, selection: agentSelection(), steps: 0, used: new Set(),
+    });
   });
   update();
 }

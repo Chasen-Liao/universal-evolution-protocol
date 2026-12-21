@@ -1528,6 +1528,52 @@ async function openTargetDrawer(targetId, scope) {
   }
 }
 
+async function rollbackExperiment(exp, round, restoreRef) {
+  if (
+    round?.write_receipt?.applied_version ||
+    (exp.target_kind && exp.target_kind !== "skill") ||
+    (exp.operation && exp.operation !== "bind_artifact")
+  ) {
+    const applied = round.write_receipt?.applied_version || {
+      binding_id: exp.binding_id || exp.skill_name,
+      digest: round.candidate_hash,
+      generation: (round.base_binding?.generation ?? 0) + 1,
+    };
+    await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
+      method: "POST",
+      body: {
+        binding_id: applied.binding_id,
+        restore_ref: restoreRef,
+        expected_current: applied,
+        reason: "workbench_rollback",
+      },
+    });
+  } else {
+    await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
+      method: "POST",
+      body: {
+        backup_id: restoreRef,
+        expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
+      },
+    });
+  }
+}
+
+async function createExperiment(body) {
+  const result = await api("/experiments", { body });
+  const expId = result?.experiment?.exp_id;
+  if (!expId) throw new Error("没有收到实验 ID，请在运行记录中核对创建结果。");
+  await api("/selection", { body: { selected_exp_id: expId } });
+  return expId;
+}
+
+function runExperimentStage(exp, stage) {
+  return api(
+    `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stage)}/run`,
+    { method: "POST", body: {} },
+  );
+}
+
 expForm?.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   field("exp-fields").disabled = true;
@@ -1536,22 +1582,16 @@ expForm?.addEventListener("submit", async (ev) => {
     const targetPayload = resolvedExpTargetPayload();
     const useSeedSessions =
       field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
-    const res = await api("/experiments", {
-      body: {
-        source_id: field("exp-source").value,
-        benchmark_id: field("exp-benchmark").value,
-        ...targetPayload,
-        eval_environment: field("exp-env").value || undefined,
-        gate_policy: field("exp-gate").value,
-        runs_per_case: Number(field("exp-runs").value || 2),
-        algorithm: field("exp-algorithm")?.value || "default",
-        ...(useSeedSessions ? { seed_session_ids: pendingSeedSessionIds } : {}),
-      },
+    const expId = await createExperiment({
+      source_id: field("exp-source").value,
+      benchmark_id: field("exp-benchmark").value,
+      ...targetPayload,
+      eval_environment: field("exp-env").value || undefined,
+      gate_policy: field("exp-gate").value,
+      runs_per_case: Number(field("exp-runs").value || 2),
+      algorithm: field("exp-algorithm")?.value || "default",
+      ...(useSeedSessions ? { seed_session_ids: pendingSeedSessionIds } : {}),
     });
-    const expId = res?.experiment?.exp_id;
-    if (expId) {
-      await api("/selection", { body: { selected_exp_id: expId } });
-    }
     expDialog.close();
     announce(`已创建实验 ${expId || ""}`);
     signature = "";
@@ -1955,10 +1995,7 @@ if (isBrowser) {
         stageKey = STAGES[nextAction.recommendedStageIdx]?.key ?? "diagnose_eval";
       }
       return void runAction(async () => {
-        await api(
-          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
-          { method: "POST", body: {} },
-        );
+        await runExperimentStage(exp, stageKey);
         notice.hidden = true;
       });
     }
@@ -2025,34 +2062,7 @@ if (isBrowser) {
       if (!exp || !restoreRef || !round?.candidate_hash) return;
       if (!confirm("确定将当前 Target 或 Skill 回滚到写回前版本？")) return;
       return void runAction(async () => {
-        if (
-          round?.write_receipt?.applied_version ||
-          (exp.target_kind && exp.target_kind !== "skill") ||
-          (exp.operation && exp.operation !== "bind_artifact")
-        ) {
-          const applied = round.write_receipt?.applied_version || {
-            binding_id: exp.binding_id || exp.skill_name,
-            digest: round.candidate_hash,
-            generation: (round.base_binding?.generation ?? 0) + 1,
-          };
-          await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
-            method: "POST",
-            body: {
-              binding_id: applied.binding_id,
-              restore_ref: restoreRef,
-              expected_current: applied,
-              reason: "workbench_rollback",
-            },
-          });
-        } else {
-          await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
-            method: "POST",
-            body: {
-              backup_id: restoreRef,
-              expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
-            },
-          });
-        }
+        await rollbackExperiment(exp, round, restoreRef);
         announce("已完成回滚");
       });
     }

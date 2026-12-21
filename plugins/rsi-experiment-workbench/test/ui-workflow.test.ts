@@ -355,6 +355,8 @@ describe("UI assets contract", () => {
     const code = [
       readFileSync(path.join(uiDir, "diagram.js"), "utf8"),
       readFileSync(path.join(uiDir, "trajectory.js"), "utf8"),
+      readFileSync(path.join(uiDir, "agent.js"), "utf8"),
+      readFileSync(path.join(uiDir, "markdown.js"), "utf8"),
       readFileSync(path.join(uiDir, "conversation.js"), "utf8"),
       readFileSync(path.join(uiDir, "targets.js"), "utf8"),
       readFileSync(path.join(uiDir, "workbench.js"), "utf8"),
@@ -368,6 +370,12 @@ describe("UI assets contract", () => {
         textContent: "",
         hidden: false,
         scrollTop: 0,
+        value: "",
+        maxLength: 8000,
+        focus: () => {},
+        setSelectionRange: () => {},
+        appendChild: () => {},
+        onclick: null as (() => void) | null,
         clientWidth: 0,
         clientHeight: 200,
         offsetHeight: 40,
@@ -418,6 +426,24 @@ describe("UI assets contract", () => {
       "shortcuts",
       "suggestion",
       "quick",
+      "chat-form",
+      "chat-model",
+      "chat-agent",
+      "agent-hint",
+      "chat-input",
+      "chat-reset",
+      "chat-log",
+      "chat-send",
+      "chat-prompts",
+      "chat-start",
+      "chat-brief",
+      "brief-heading",
+      "brief-prompt",
+      "brief-progress",
+      "brief-content",
+      "brief-cases",
+      "brief-insert",
+      "brief-copy",
       "orb",
       "theme",
       "notice",
@@ -526,6 +552,64 @@ describe("UI assets contract", () => {
     const onboarding = () => vm.runInNewContext("buildAgentOnboardingPrompt({ sourceId: 'src-1' })", sandbox) as string;
     return { elements, doc, body, listeners, pollCallbacks, makeState, pendingFetches, requests, reply, click, refreshSelection, onboarding };
   }
+
+  it("offers preparation help without starting an assistant session or replacing the draft", async () => {
+    const { elements, makeState, reply, requests, click } = openWorkbench("");
+    await reply(makeState("s"));
+    click("assistant");
+    expect(elements.get("brief-heading")!.textContent).toContain("缺少可用题库");
+    expect(elements.get("quick")!.innerHTML).toContain('data-workbench-action="bench"');
+    const input = elements.get("chat-input")!;
+    input.value = "怎么开始？";
+    elements.get("brief-insert")!.onclick!();
+    expect(input.value).toMatch(/^怎么开始？\n实验准备/);
+    expect(input.value).not.toContain("127.0.0.1");
+    input.value = "a".repeat(7999);
+    elements.get("brief-insert")!.onclick!();
+    expect(input.value).toHaveLength(7999);
+    expect(elements.get("notice")!.textContent).toContain("超过 8000");
+    expect(requests.some((r) => r.url.includes("/assistant/"))).toBe(false);
+  });
+
+  it("links to the worst holdout regressions on the displayed round and shares only aggregate data", async () => {
+    const { elements, makeState, reply, requests, click, listeners } = openWorkbench("#core/1");
+    const stages = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const round = {
+      round: 1, stages, gate_status: "rejected", candidate_hash: "private-hash",
+      diagnostic_baseline_score: 80, diagnostic_candidate_score: 90,
+      holdout_baseline_score: 60, holdout_candidate_score: 50,
+      case_comparisons: [
+        { case_id: "small", baseline_score: 50, candidate_score: 49 },
+        { case_id: "missing", baseline_score: 80, candidate_score: null },
+        { case_id: "improved", baseline_score: 60, candidate_score: 90 },
+      ],
+      holdout_case_scores: {
+        baseline: [{ case_id: '<private>"', score: 70 }],
+        candidate: [{ case_id: '<private>"', score: 0 }],
+      },
+    };
+    const exp = { exp_id: "private-exp", current_round: 2, rounds: [round, { round: 2, stages, gate_status: "approved" }] };
+    await reply({ ...makeState("s"), active_experiment: exp });
+    click("assistant");
+    const cases = elements.get("brief-cases")!.innerHTML;
+    expect(cases).toMatch(/&lt;private&gt;&quot;[\s\S]+small/);
+    expect(cases).not.toMatch(/missing|improved|<private>/);
+    expect(cases).toContain('data-round="1" data-side="candidate" data-split="holdout"');
+    expect(elements.get("quick")!.innerHTML).not.toContain("deploy-round");
+    elements.get("brief-insert")!.onclick!();
+    const draft = elements.get("chat-input")!.value;
+    expect(draft).toContain("历史 · 第 1 轮 · 未通过验证");
+    expect(draft).toContain("诊断 · 基线 80 分 → 候选 90 分");
+    expect(draft).toContain("盲测退步 2 题 · 最大降幅 70 分");
+    expect(draft).not.toMatch(/private|small|127\.0\.0\.1/);
+    for (const listener of listeners.get("change") ?? []) {
+      listener({ target: { id: "round-select", value: "2", closest: () => null, matches: () => false } });
+    }
+    expect(elements.get("brief-heading")!.textContent).toContain("第 2 轮 · 验证通过");
+    expect(elements.get("brief-cases")!.innerHTML).toBe("");
+    expect(elements.get("chat-input")!.value).toBe(draft);
+    expect(requests.some((r) => r.url.includes("/assistant/"))).toBe(false);
+  });
 
   it("offers supported onboarding commands and stops at experiment creation", () => {
     const prompt = openWorkbench().onboarding();
@@ -812,6 +896,7 @@ describe("UI assets contract", () => {
     await reply({ attempts: [] });
     click("event/0");
     click("gate");
+    click("assistant");
     pollCallbacks[0]!();
     await reply({
       ...state,
@@ -821,12 +906,14 @@ describe("UI assets contract", () => {
     });
     const page = elements.get("page")!;
     expect(page.innerHTML).not.toContain("export-proof-bundle");
+    expect(elements.get("brief-content")!.hidden).toBe(true);
     pollCallbacks[0]!();
     expect(requests.at(-1)!.url).toContain("/state?exp_id=exp");
     await reply({ ...state, active_experiment: {
       ...exp, current_round: 2, rounds: [round, { ...round, round: 2, proof_sha256: "proof-two" }],
     } });
     expect(page.innerHTML).toContain("proof-one");
+    expect(elements.get("brief-content")!.hidden).toBe(false);
     const shown = page.innerHTML.match(/data-action="export-proof-bundle" data-round="(\d+)"/)?.[1];
     expect(shown).toBe("1");
     const closest = (selector: string) => selector === "button[data-action]"
