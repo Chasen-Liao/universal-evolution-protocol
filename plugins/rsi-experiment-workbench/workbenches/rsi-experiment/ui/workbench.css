@@ -1009,6 +1009,15 @@
     flex-direction: column;
     width: 100%;
   }
+  #hover-shell.constrained .hs-measure {
+    max-height: 100%;
+  }
+  #hover-shell.constrained :is(.hs-head, .hs-foot) {
+    flex: none;
+  }
+  #hover-shell.constrained .hs-body {
+    overflow-y: auto;
+  }
   .hs-head {
     padding: 10px 12px 9px 13px;
     display: flex;
