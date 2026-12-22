@@ -51,6 +51,7 @@ export interface CodexDriverOptions {
 
 export class CodexDriver implements HarnessDriver {
   readonly harnessType: HarnessType = "codex";
+  readonly backgroundDiscovery = true;
   private readonly capture: CaptureQueue;
 
   readonly supportsAgentsFile = true;

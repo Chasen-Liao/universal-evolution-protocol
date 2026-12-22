@@ -21,7 +21,7 @@ import { startRsiAdapter } from "./server.js";
 const USAGE = `penguin-rsi-adapter <serve|push-once|status|hook|spool-once|install-hooks|uninstall-hooks> [options]
 
 Options:
-  --driver                   Harness driver (penguin|codex|opencode, default penguin; claude_code is reserved)
+  --driver                   Harness driver (penguin|codex|claude_code|opencode, default penguin)
   --opencode-data-dir        OpenCode data directory (default ~/.local/share/opencode)
   --opencode-config-dir      OpenCode config directory (default ~/.config/opencode)
   --opencode-db              OpenCode database file (default <data>/opencode.db, or OPENCODE_DB)
@@ -29,6 +29,8 @@ Options:
   --penguin-eval-image       Penguin isolation image (default hiyouga/penguinharness:latest)
   --profile                  Profile subdirectory for state isolation
   --codex-home               Codex CLI home directory (default ~/.codex)
+  --claude-config-dir        Claude Code config directory (default $CLAUDE_CONFIG_DIR or ~/.claude)
+  --claude-eval-image        Docker image that contains claude; eval.run stays off without one
   --eval-image               Isolated eval cell image (default: the built-in cell image)
   --host                     Listen address (default 127.0.0.1)
   --port                     Listen port (default 7374)
@@ -361,6 +363,8 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags.driver !== undefined ? { driver: flags.driver as AdapterDriverKind } : {}),
     ...(flags.profile !== undefined ? { profile: flags.profile } : {}),
     ...(flags["codex-home"] !== undefined ? { codexHome: flags["codex-home"] } : {}),
+    ...(flags["claude-config-dir"] !== undefined ? { claudeConfigDir: flags["claude-config-dir"] } : {}),
+    ...(flags["claude-eval-image"] !== undefined ? { claudeEvalImage: flags["claude-eval-image"] } : {}),
     ...(flags["eval-image"] !== undefined ? { evalImage: flags["eval-image"] } : {}),
     ...(flags["penguin-eval-image"] !== undefined
       ? { penguinEvalImage: flags["penguin-eval-image"] }

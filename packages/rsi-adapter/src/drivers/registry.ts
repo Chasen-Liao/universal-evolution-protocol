@@ -1,11 +1,11 @@
 /**
- * Name-to-driver registry. Call sites ask this table instead of branching on penguin versus
- * codex. `claude_code` is a slot: named, not constructed.
+ * Name-to-driver registry for the adapter, stack and Workbench.
  */
 import type { EvalBackend, EvalSubjectContext, IsolationReport } from "@prismshadow/rsi-eval-cell";
 import { HOOK_EVENTS, type EvalSubject, type HarnessCapabilities } from "@prismshadow/rsi-protocol";
 import type { AdapterConfig } from "../config.js";
 import type { AdapterDatabase } from "../db.js";
+import { createClaudeCodeStack } from "./claude-code/setup.js";
 import { createCodexStack } from "./codex/setup.js";
 import {
   type HarnessDriverName,
@@ -82,11 +82,23 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     },
   },
   claude_code: {
-    implemented: false,
+    implemented: true,
     title: "Claude Code",
     titleZh: "Claude Code",
-    supportsHooks: false,
+    supportsHooks: true,
     usesCodexHome: false,
+    dataDir: (config) => config.claudeConfigDir,
+    create: (ctx) => {
+      const stack = createClaudeCodeStack(ctx.config, ctx.db, {
+        ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),
+        ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
+        ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),
+        ...(ctx.resolveSubjectContext !== undefined
+          ? { resolveSubjectContext: ctx.resolveSubjectContext }
+          : {}),
+      });
+      return { driver: stack.driver, recover: () => stack.evalRunner.recover() };
+    },
   },
   opencode: {
     implemented: true,
@@ -161,7 +173,7 @@ export function staticCapabilities(driver: ImplementedDriverName): HarnessCapabi
       list: true,
       pull: true,
       push: true,
-      source_replay: driver === "codex",
+      source_replay: driver === "codex" || driver === "claude_code",
     },
     skills: {
       pull: true,

@@ -75,11 +75,14 @@ export interface AdapterOptions {
   strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
+  claudeEvalImage?: string;
   codexEvalModel?: string;
   opencodeDataDir?: string;
   opencodeConfigDir?: string;
   opencodeDbPath?: string;
   opencodeEvalImage?: string;
+  /** Claude Code config directory. Defaults to `CLAUDE_CONFIG_DIR` or `~/.claude`. */
+  claudeConfigDir?: string;
 }
 
 export interface AdapterConfig {
@@ -110,6 +113,7 @@ export interface AdapterConfig {
   strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
+  claudeEvalImage?: string;
   codexEvalModel?: string;
   opencodeDataDir: string;
   opencodeConfigDir: string;
@@ -117,6 +121,7 @@ export interface AdapterConfig {
   opencodeDbPath: string | null;
   opencodeSkillsDir: string;
   opencodeEvalImage?: string;
+  claudeConfigDir: string;
 }
 
 export function resolveConfig(
@@ -152,6 +157,12 @@ export function resolveConfig(
     dbPath: blankToUndefined(options.opencodeDbPath),
     env,
   });
+  const claudeConfigDir = path.resolve(
+    blankToUndefined(options.claudeConfigDir) ??
+      blankToUndefined(env.RSI_ADAPTER_CLAUDE_CONFIG_DIR) ??
+      blankToUndefined(env.CLAUDE_CONFIG_DIR) ??
+      defaultClaudeConfigDir(),
+  );
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
   const controlTokens =
     options.controlTokens ??
@@ -181,12 +192,15 @@ export function resolveConfig(
       ? defaultCodexSourceId(codexHome, profile)
       : driver === "opencode"
         ? defaultOpenCodeSourceId(opencode.dataDir, profile)
-        : defaultSourceId(penguinDataDir, profile);
+        : driver === "claude_code"
+          ? defaultClaudeSourceId(claudeConfigDir, profile)
+          : defaultSourceId(penguinDataDir, profile);
   return {
     driver,
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
     ...(driver === "codex" ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
+    claudeConfigDir,
     host,
     port,
     stateDir,
@@ -210,6 +224,7 @@ export function resolveConfig(
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
     penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
+    claudeEvalImage: blankToUndefined(options.claudeEvalImage ?? env.RSI_CLAUDE_EVAL_IMAGE),
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
@@ -246,6 +261,17 @@ function defaultOpenCodeSourceId(dataDir: string, profile?: string): string {
     .update(`opencode\0${os.hostname()}\0${normalizePathForHash(dataDir)}\0${profile ?? ""}`)
     .digest("hex");
   return `opencode-${digest.slice(0, 16)}`;
+}
+
+function defaultClaudeConfigDir(): string {
+  return path.join(os.homedir(), ".claude");
+}
+
+function defaultClaudeSourceId(configDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`claude_code\0${os.hostname()}\0${normalizePathForHash(configDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `claude-${digest.slice(0, 16)}`;
 }
 
 function defaultCodexSourceId(codexHome: string, profile?: string): string {

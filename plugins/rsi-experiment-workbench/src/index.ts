@@ -83,6 +83,7 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
               },
               { value: "codex", title: "Codex CLI", titleZh: "Codex CLI" },
               { value: "penguin", title: "PenguinHarness", titleZh: "PenguinHarness" },
+              { value: "claude_code", title: "Claude Code", titleZh: "Claude Code" },
               { value: "opencode", title: "OpenCode", titleZh: "OpenCode" },
             ],
             title: "Harness driver",
