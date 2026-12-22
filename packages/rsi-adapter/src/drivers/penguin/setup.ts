@@ -17,6 +17,7 @@ import { PenguinDriver } from "./driver.js";
 import {
   DEFAULT_PENGUIN_EVAL_IMAGE,
   copyPenguinProjectConfig,
+  parsePenguinFinalOutput,
   parsePenguinSessionId,
   penguinContainerUser,
   penguinDockerBackend,
@@ -63,6 +64,7 @@ export function createPenguinStack(
         ...input,
         homeLayout: penguinHomeLayout(projectId, agentId),
         parseSessionId: parsePenguinSessionId,
+        parseFinalOutput: parsePenguinFinalOutput,
         copyCredentials: (home) =>
           copyPenguinProjectConfig({
             penguinDataDir: config.penguinDataDir,

@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import {
   dockerBackend,
+  hostCodexBackend,
   inspectIsolation,
   matchedCodexBackend,
   sweepEvalCells,
@@ -16,8 +17,10 @@ import { resolveConfig, type RsiServerConfig, type RsiServerOptions } from "./co
 import { openRsiDatabase, type SqliteDatabase } from "./db.js";
 import { ExperimentEngine, type ExperimentDrivers } from "./experiments/engine.js";
 import { RunEventBus } from "./experiments/events.js";
-import { loadExperimentDrivers } from "./experiments/drivers/loader.js";
+import { loadNamedExperimentDrivers } from "./experiments/drivers/loader.js";
+import { createBuiltinExperimentAlgorithms } from "./experiments/drivers/builtin-algorithms.js";
 import { createHarborExperimentDrivers } from "./experiments/drivers/harbor.js";
+import { sweepHarborHomes } from "./experiments/drivers/harbor-profile.js";
 import { createReferenceExperimentDrivers } from "./experiments/drivers/reference.js";
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
@@ -39,6 +42,7 @@ import { RsiRepo } from "./store/repo.js";
 export interface StartRsiServerOptions extends RsiServerOptions {
   now?: () => Date;
   experimentDrivers?: Partial<ExperimentDrivers>;
+  experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
   experimentEvalIsolation?: IsolationReport;
 }
 
@@ -82,6 +86,9 @@ function listen(server: ListeningServer): Promise<void> {
 
 export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<RunningRsiServer> {
   const config = resolveConfig(opts);
+  if (config.harborProfile && opts.experimentDrivers) {
+    throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
+  }
   mkdirSync(config.dataDir, { recursive: true });
   mkdirSync(path.join(config.dataDir, "blobs"), { recursive: true });
   acquireServerLock(config.dataDir, { host: config.host, port: config.port });
@@ -91,6 +98,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
   let eventBus: RunEventBus | undefined;
   let experiments: ExperimentEngine | undefined;
   try {
+    sweepHarborHomes(config.dataDir);
     db = openRsiDatabase(path.join(config.dataDir, "rsi.db"));
     const adminToken = loadOrCreateAdminToken(config.dataDir, config.adminToken);
     const masterKey = loadOrCreateMasterKey(config.dataDir, config.masterKey);
@@ -115,22 +123,34 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       blobs: new RsiBlobStore(config.dataDir),
       now,
     });
-    const experimentDrivers =
-      opts.experimentDrivers ??
-      (config.experimentDriversModule !== undefined
-        ? await loadExperimentDrivers(config.experimentDriversModule, {
-            dataDir: config.dataDir,
-            repo,
-            benchmarks,
-            adapterClient,
-            proofKeys,
-            now,
-          })
-        : createDefaultExperimentDrivers(
-            config,
-            { adapterClient, benchmarks, ingest, now },
-            opts.experimentEvalIsolation,
-          ));
+    const algorithms: Record<string, Partial<ExperimentDrivers>> = {
+      ...(opts.experimentAlgorithms ?? {}),
+    };
+    let experimentDrivers = opts.experimentDrivers;
+    if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
+      const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
+        dataDir: config.dataDir,
+        repo,
+        benchmarks,
+        adapterClient,
+        proofKeys,
+        now,
+      });
+      experimentDrivers = named.drivers;
+      if (algorithms[named.name] === undefined) algorithms[named.name] = named.drivers;
+    } else if (experimentDrivers === undefined) {
+      const defaults = createDefaultExperimentDrivers(
+        config,
+        { adapterClient, benchmarks, ingest, now },
+        opts.experimentEvalIsolation,
+      );
+      experimentDrivers = defaults?.drivers;
+      if (defaults?.algorithms) {
+        for (const [name, algoDrivers] of Object.entries(defaults.algorithms)) {
+          if (algorithms[name] === undefined) algorithms[name] = algoDrivers;
+        }
+      }
+    }
     await backfillExperimentSplits(repo, benchmarks, now().toISOString());
     recoverInterruptedRuns(
       repo,
@@ -141,16 +161,24 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const codexModel = config.experimentModelDriver === "codex-cli" ? config.experimentModel : undefined;
     experiments = new ExperimentEngine({
       repo,
+      ingest,
       benchmarks,
       proofKeys,
       adapterClient,
       eventBus,
       now,
       drivers: experimentDrivers,
+      algorithms,
       codexModel,
+      isolatedHarbor: config.harborProfile && {
+        model: config.harborProfile.model,
+        codexVersion: config.harborProfile.codexVersion,
+      },
+      diagnosticPolicy: config.diagnosticPolicy,
     });
     const app = createRsiApp({
       codexModel,
+      harborProfileRevision: config.harborProfile?.revision,
       repo,
       ingest,
       adminToken,
@@ -238,21 +266,39 @@ function createDefaultExperimentDrivers(
     now: () => Date;
   },
   isolationOverride?: IsolationReport,
-): Partial<ExperimentDrivers> | undefined {
+):
+  | {
+      drivers: Partial<ExperimentDrivers>;
+      algorithms: Record<string, Partial<ExperimentDrivers>>;
+    }
+  | undefined {
   if (config.experimentModel === undefined) return undefined;
   // A killed process may leave a cell (including its credential copy) behind.
   sweepEvalCells(config.dataDir);
   const image = config.experimentEvalImage;
   // The cell's only credential input is this auth copy; without it platform runs cannot succeed.
+  const allowHostEval = process.env.RSI_ALLOW_HOST_CODEX_EVAL === "true";
   const codexHomeSource =
     config.experimentEvalCodexHome !== undefined &&
-    fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json"))
+    (fs.existsSync(path.join(config.experimentEvalCodexHome, "auth.json")) ||
+      (allowHostEval && fs.existsSync(path.join(config.experimentEvalCodexHome, "config.toml"))))
       ? config.experimentEvalCodexHome
       : undefined;
   let backend, model, codexCell;
   if (config.experimentModelDriver === "codex-cli") {
     if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
-    backend = matchedCodexBackend(config.experimentModel, image);
+    try {
+      backend = matchedCodexBackend(config.experimentModel, image);
+    } catch (err) {
+      if (allowHostEval) {
+        backend = hostCodexBackend({
+          model: config.experimentModel,
+          codexHomeSource,
+        });
+      } else {
+        throw err;
+      }
+    }
     codexCell = backend.runtime;
     model = createCodexModelClient({
       stateDir: config.dataDir,
@@ -262,11 +308,25 @@ function createDefaultExperimentDrivers(
     });
   } else {
     const isolation = isolationOverride ?? inspectIsolation({}, image);
-    backend = isolation.backend === "docker" ? dockerBackend(image) : null;
+    let fallbackHost = null;
+    if (
+      isolation.backend !== "docker" &&
+      isolationOverride === undefined &&
+      allowHostEval &&
+      codexHomeSource !== undefined
+    ) {
+      try {
+        fallbackHost = hostCodexBackend({ codexHomeSource });
+      } catch {
+        fallbackHost = null;
+      }
+    }
+    backend = isolation.backend === "docker" ? dockerBackend(image) : fallbackHost;
     model = createExperimentModelClient({
       url: config.experimentModelUrl!,
       model: config.experimentModel,
       apiKey: config.experimentModelApiKey,
+      jsonMode: !!config.harborProfile,
       timeoutMs: config.experimentModelTimeoutMs,
     });
   }
@@ -281,8 +341,9 @@ function createDefaultExperimentDrivers(
       ...(codexHomeSource !== undefined ? { codexHomeSource } : {}),
     },
   });
-  return createHarborExperimentDrivers({
+  const drivers = createHarborExperimentDrivers({
     dataDir: config.dataDir,
+    profile: config.harborProfile,
     benchmarks: deps.benchmarks,
     adapterClient: deps.adapterClient,
     model,
@@ -290,4 +351,9 @@ function createDefaultExperimentDrivers(
     now: deps.now,
     fallback: reference,
   });
+  const algorithms = createBuiltinExperimentAlgorithms({
+    benchmarks: deps.benchmarks,
+    model,
+  });
+  return { drivers, algorithms };
 }

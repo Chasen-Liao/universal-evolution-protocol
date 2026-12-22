@@ -100,7 +100,7 @@ describe("OpenCode mock HTTP pull", () => {
       HELLO_UPDATED,
       HELLO_UPDATED,
     );
-    insertSession.run(OTHER, "other", null, CREATED, OTHER_UPDATED, OTHER_UPDATED);
+    insertSession.run(OTHER, "other", null, 9e15, OTHER_UPDATED, OTHER_UPDATED);
     const insertMessage = db.prepare(
       `INSERT INTO session_message
          (id, session_id, type, seq, time_created, time_updated, data)
@@ -212,20 +212,15 @@ describe("OpenCode mock HTTP pull", () => {
       expect(infoBody.capabilities.hooks.install).toBe(false);
       expect(infoBody.capabilities.eval.run).toBe(false);
 
-      const listed = await fetch(`${started.url}/v1/traces/list`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ page: 1, page_size: 50 }),
-      });
+      const listed = await fetch(`${started.url}/v1/traces?page=1&page_size=50`, { headers });
       expect(listed.status).toBe(200);
       const listBody = (await listed.json()) as { sessions: { session_id: string }[] };
       expect(listBody.sessions.map((item) => item.session_id)).toEqual([SESSION, OTHER]);
 
-      const pulled = await fetch(`${started.url}/v1/traces/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ session_id: SESSION }),
-      });
+      const page = await fetch(`${started.url}/v1/traces?page=2&page_size=1`, { headers });
+      expect(await page.json()).toMatchObject({ sessions: [{ session_id: OTHER, started_at: new Date(0).toISOString() }], has_more: false });
+
+      const pulled = await fetch(`${started.url}/v1/traces/${encodeURIComponent(SESSION)}`, { headers });
       expect(pulled.status).toBe(200);
       const pullBody = (await pulled.json()) as {
         snapshot: {
@@ -240,11 +235,10 @@ describe("OpenCode mock HTTP pull", () => {
       expect(pullBody.snapshot.records.map((record) => record.payload?.name)).toContain("read");
       expect(pullBody.snapshot.records.map((record) => record.payload?.note)).toContain("kept-widget");
 
-      const skills = await fetch(`${started.url}/v1/skills/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ names: ["mock-skill"] }),
-      });
+      const empty = await fetch(`${started.url}/v1/skills?names=`, { headers });
+      expect(await empty.json()).toMatchObject({ skills: [] });
+
+      const skills = await fetch(`${started.url}/v1/skills?names=mock-skill`, { headers });
       expect(skills.status).toBe(200);
       const skillsBody = (await skills.json()) as {
         skills: { name: string; files: { rel_path: string; content: string }[] }[];

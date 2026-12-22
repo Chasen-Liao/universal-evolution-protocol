@@ -490,7 +490,7 @@ function stamp<T extends AmspRecord>(record: T, timestamp: string): T {
   return { ...record, timestamp };
 }
 
-function iso(raw: number): string {
+export function iso(raw: number): string {
   if (!Number.isFinite(raw) || Math.abs(raw) > MAX_DATE_MS) return EPOCH;
   return new Date(raw).toISOString();
 }

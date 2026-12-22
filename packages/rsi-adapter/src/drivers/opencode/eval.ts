@@ -86,6 +86,22 @@ export function parseOpenCodeSessionId(stdout: string): string | null {
   return null;
 }
 
+/** Only text emitted for this session is an answer. Ignore tool output and diagnostics. */
+export function parseOpenCodeFinalOutput(stdout: string, sessionId: string): string | null {
+  for (const line of stdout.split(/\r?\n/).reverse()) {
+    try {
+      const event = JSON.parse(line);
+      if (event?.type === "text" && event.sessionID === sessionId &&
+          typeof event.part?.text === "string" && event.part.text.trim()) {
+        return event.part.text;
+      }
+    } catch {
+      // Non-JSON CLI diagnostics.
+    }
+  }
+  return null;
+}
+
 export function opencodeDockerCommand(input: {
   image: string;
   work: string;

@@ -12,7 +12,7 @@
  *   benchmark_in_use while an unreferenced Benchmark may be overwritten.
  * - Given a Benchmark changed on disk after experiment creation, stage runs, deploy, and
  *   proof-bundle export return 409 benchmark_drift, and an auto run stops between stages.
- * - Given an approved round, POST /deploy validates candidate_hash, calls L2 /v1/skills/push with
+ * - Given an approved round, POST /deploy validates candidate_hash, calls L2 /v1/skill-deployments with
  *   an Ed25519-signed VerificationProof verified using GET /admin/v1/proof-keys, records audit log,
  *   and POST /sources/:id/skills/rollback restores via L2 and audits.
  * - Given regressions on holdout evaluation, deploy with skills:deploy_approved is refused (422)
@@ -38,7 +38,7 @@ import {
   type SkillBundle,
   type VerificationProof,
 } from "@prismshadow/rsi-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashBenchmarkDirectory } from "../src/benchmarks/format.js";
 import type { AdapterClient } from "../src/client/adapter-client.js";
 import type { ExperimentDrivers } from "../src/experiments/engine.js";
@@ -199,12 +199,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
           res.end(JSON.stringify({ source_id: "src-bi" }));
           return;
         }
-        if (req.url === "/v1/skills/pull") {
+        if (req.method === "GET" && req.url === "/v1/skills?agent_id=agent-1&names=review-helper") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ pulled_at: NOW.toISOString(), skills: [baseBundle] }));
           return;
         }
-        if (req.url === "/v1/skills/push") {
+        if (req.url === "/v1/skill-deployments") {
           const skills = body.skills as SkillBundle[];
           const verification = body.verification as VerificationProof;
           const verdict = verifyVerificationProof(verification, {
@@ -247,7 +247,7 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
           );
           return;
         }
-        if (req.url === "/v1/skills/rollback") {
+        if (req.url === "/v1/skill-rollbacks") {
           if (body.backup_id === "missing-backup") {
             res.writeHead(404, { "content-type": "application/json" });
             res.end(
@@ -458,8 +458,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       expect(JSON.stringify(history)).not.toContain(con1TokenId);
       expect(JSON.stringify(history)).not.toContain("secret-amsp-transcript-marker");
       for (const event of history.events.filter((e) => e.stage === "holdout_eval")) {
-        expect(event).not.toHaveProperty("case_id");
-        expect(event).not.toHaveProperty("score");
+        if (event.event === "case.completed") {
+          expect(event).toMatchObject({ case_id: expect.any(String), score: expect.any(Number) });
+        } else {
+          expect(event).not.toHaveProperty("case_id");
+          expect(event).not.toHaveProperty("score");
+        }
       }
       expect((await timeline(conOtherProj)).status).toBe(404);
       expect((await timeline(conOtherAgent)).status).toBe(403);
@@ -1421,6 +1425,137 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
     });
   });
 
+  it("rejects a holdout that reuses diagnostic sessions even when the holdout IDs are distinct", async () => {
+    const fake = fakeExperimentDrivers();
+    const { stack, con } = await openGuardStack({
+      async evaluateSide(ctx) {
+        const result = await fake.evaluateSide(ctx);
+        for (const item of result.case_scores) {
+          item.runs.forEach((run, index) => { run.session_id = `${ctx.side}-${index}`; });
+        }
+        return result;
+      },
+    });
+    await importGuardBenchmark(stack, con);
+    const expId = await createGuardExperiment(stack, con);
+    const start = await stack.app.request(`/console/v1/experiments/${expId}/rounds/1/start`, {
+      method: "POST", headers: bearer(con),
+    });
+    const { run_id } = await start.json() as { run_id: string };
+    const events = await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers: bearer(con) }));
+    expect(events.at(-1)).toMatchObject({
+      event: "run.failed", data: { message: expect.stringContaining("inconsistent holdout evidence") },
+    });
+    expect(events.some((e) => e.event === "proof.issued")).toBe(false);
+  });
+
+  it("ends a perfect, defect-free diagnosis without a proposal, holdout or approval", async () => {
+    const fake = fakeExperimentDrivers();
+    const proposeCandidate = vi.fn(fake.proposeCandidate);
+    const evaluateSide = vi.fn<ExperimentDrivers["evaluateSide"]>(async (ctx) => {
+      const baseline = await fake.evaluateSide(ctx);
+      baseline.metrics.score = 100;
+      for (const item of baseline.case_scores) {
+        item.score = 100;
+        for (const run of item.runs) run.score = 100;
+      }
+      return baseline;
+    });
+    const { stack, con } = await openGuardStack({
+      evaluateSide, proposeCandidate, diagnoseDefects: async () => ({ clusters: [], summary: "Passed" }),
+    });
+    await importGuardBenchmark(stack, con);
+    const expId = await createGuardExperiment(stack, con);
+    const path = `/console/v1/experiments/${expId}/rounds/1`;
+    const init = { method: "POST", headers: bearer(con) };
+    const started = await stack.app.request(path + "/start", init);
+    const { run_id } = await started.json() as { run_id: string };
+    const events = await readSse(await stack.app.request(`/console/v1/runs/${run_id}/events`, { headers: init.headers }));
+    expect(events.at(-1)).toMatchObject({
+      event: "run.completed",
+      data: { round_status: "no_change", gate_status: null, proof_sha256: null, candidate_hash: null },
+    });
+    expect(stack.repo.getExperiment(expId)).toMatchObject({
+      status: "no_change",
+      state: { rounds: { "1": { stages: { propose: { status: "skipped" }, holdout_eval: { status: "skipped" } } } } },
+    });
+    expect(evaluateSide).toHaveBeenCalledTimes(1);
+    expect(proposeCandidate).not.toHaveBeenCalled();
+    const overview = await stack.app.request(`/console/v1/experiments/${expId}`, { headers: bearer(con) });
+    expect(await overview.json()).toMatchObject({
+      experiment: { status: "no_change", rounds: [{ gate_status: null, holdout_baseline_score: null }] },
+    });
+    for (const stage of ["propose", "holdout_eval"]) {
+      expect((await stack.app.request(path + "/stages/" + stage + "/run", init)).status).toBe(409);
+    }
+  });
+
+  it("streams only progress to observers and stops heartbeats on revocation, cancellation and replay", async () => {
+    const fake = fakeExperimentDrivers();
+    let entered!: () => void;
+    let release!: () => void;
+    const startedEvaluation = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { stack, con } = await openGuardStack({
+      async evaluateSide(ctx) {
+        entered();
+        await gate;
+        return fake.evaluateSide(ctx);
+      },
+    });
+    await importGuardBenchmark(stack, con);
+    const expId = await createGuardExperiment(stack, con);
+    const issue = async (project_id: string) => {
+      const res = await admin(stack.app, "/admin/v1/console-tokens", {
+        method: "POST", body: JSON.stringify({ project_id, name: "watch", scopes: ["experiment:observe"] }),
+      });
+      return await res.json() as { secret: string; token: { token_id: string } };
+    };
+    const observer = await issue("p1");
+    const startPath = `/console/v1/experiments/${expId}/rounds/1/start`;
+    const started = await stack.app.request(startPath, { method: "POST", headers: bearer(con) });
+    const { run_id } = await started.json() as { run_id: string };
+    const path = `/console/v1/runs/${run_id}`;
+    await startedEvaluation;
+    const headers = bearer(observer.secret);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      expect((await stack.app.request(path + "/events", { headers })).status).toBe(403);
+      expect((await stack.app.request(startPath, { method: "POST", headers })).status).toBe(403);
+      expect((await stack.app.request("/console/v1/experiments", { headers })).status).toBe(403);
+      expect((await stack.app.request(path + "/progress", { headers: bearer((await issue("p2")).secret) })).status).toBe(404);
+      const live = await stack.app.request(path + "/progress", { headers: { ...headers, "last-event-id": "2" } });
+      const reader = live.body!.getReader();
+      vi.advanceTimersByTime(20_000);
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(": keepalive\n\n");
+      stack.repo.revokeToken(observer.token.token_id, NOW.toISOString());
+      vi.advanceTimersByTime(20_000);
+      expect((await reader.read()).done).toBe(true);
+      const cancelled = await stack.app.request(path + "/events", { headers: bearer(con) });
+      await cancelled.body!.cancel();
+      const broken = await stack.app.request(path + "/events", { headers: bearer(con) });
+      const lookup = vi.spyOn(stack.repo, "getToken").mockImplementationOnce(() => { throw new Error("unavailable"); });
+      vi.advanceTimersByTime(20_000);
+      lookup.mockRestore();
+      expect(await broken.text()).not.toContain("keepalive");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+    const events = await readSse(await stack.app.request(path + "/events", { headers: bearer(con) }));
+    expect(events.some((e) => e.data.case_id)).toBe(true);
+    const replay = await readSse(await stack.app.request(path + "/progress", {
+      headers: { ...bearer((await issue("p1")).secret), "last-event-id": "1" },
+    }));
+    expect(replay[0]?.id).toBe("2");
+    expect(replay.at(-1)?.event).toBe("run.completed");
+    expect(replay.filter((e) => e.event === "case.completed")).toHaveLength(4);
+    for (const { data } of replay) {
+      expect(Object.keys(data).every((k) => ["stage", "side", "ts", "gate_status"].includes(k))).toBe(true);
+    }
+  });
+
   it("blocks split changes and deploy while a run is active", async () => {
     const fake = fakeExperimentDrivers();
     let releaseEvaluation!: () => void;
@@ -1619,15 +1754,20 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
       expect(expRes.status).toBe(201);
       const expId = ((await expRes.json()) as { experiment: { exp_id: string } }).experiment.exp_id;
 
-      const firstRunRes = await stack.app.request(
-        `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
-        { method: "POST", headers: bearer(con) },
-      );
+      const firstStart = () => stack.app.request(`/console/v1/experiments/${expId}/rounds/1/start`, {
+        method: "POST", headers: bearer(con),
+      });
+      const list = async () => (await stack.app.request("/console/v1/experiments", {
+        headers: bearer(con),
+      })).json();
+      const firstRunRes = await firstStart();
       expect(firstRunRes.status).toBe(202);
       const { run_id: runId } = (await firstRunRes.json()) as { run_id: string };
 
       // Wait until the detached run is actually executing the blocked evaluation.
       await evaluationStarted;
+      expect(await list()).toMatchObject({ experiments: [{ exp_id: expId, active_run_id: runId }] });
+      expect((await firstStart()).status).toBe(409);
 
       const secondRunRes = await stack.app.request(
         `/console/v1/experiments/${expId}/rounds/1/stages/auto/run`,
@@ -1652,6 +1792,12 @@ describe("experiments, SSE, writeback gates, and multi-tenant isolation", () => 
         await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(con) }),
       );
       expect(sse.at(-1)?.event).toBe("run.completed");
+
+      expect(await list()).toMatchObject({ experiments: [{ exp_id: expId, active_run_id: null }] });
+      const retry = await firstStart();
+      expect(retry.status).toBe(409);
+      expect(await retry.json()).toMatchObject({ error: { code: "round_already_started" } });
+      expect(stack.repo.listExperimentRuns(expId)).toHaveLength(1);
 
       const nextRoundRes = await stack.app.request(`/console/v1/experiments/${expId}/rounds/next`, {
         method: "POST",

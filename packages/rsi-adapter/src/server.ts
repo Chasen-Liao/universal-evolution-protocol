@@ -1,11 +1,12 @@
 /**
- * Start the adapter: open `state.db`, build the Penguin driver and the Skill engine, and listen.
+ * Start the adapter: open `state.db`, build the selected driver and the Skill engine, and listen.
  */
-import { serve, type ServerType } from "@hono/node-server";
+import { closeServer, listen } from "./http/listen.js";
 import type { Hono } from "hono";
 import { resolveConfig, type AdapterOptions } from "./config.js";
 import { openAdapterDatabase } from "./db.js";
 import { createHarnessDriver, type DriverBuildContext } from "./drivers/registry.js";
+import { capabilitiesForSource } from "./http/routes.js";
 import type { HarnessDriver } from "./drivers/types.js";
 import { createAdapterApp } from "./http/app.js";
 import { controlCredential } from "./http/gate.js";
@@ -50,6 +51,7 @@ export async function startRsiAdapter(
     sourceId: config.sourceId,
     harnessType: driver.harnessType,
     stateDir: config.stateDir,
+    strictWrites: config.strictWrites === true,
     trustedProofKeys: config.trustedProofKeys,
     requireProofSignature: config.requireProofSignature,
   });
@@ -58,6 +60,7 @@ export async function startRsiAdapter(
     driver,
     sourceId: config.sourceId,
     stateDir: config.stateDir,
+    strictWrites: config.strictWrites === true,
     ...(config.agentId !== undefined ? { defaultAgentId: config.agentId } : {}),
     ...(config.trustedProofKeys !== undefined
       ? { trustedVerifierKeys: config.trustedProofKeys }
@@ -114,7 +117,7 @@ export async function startRsiAdapter(
         ...(driver.harnessVersion !== undefined ? { harness_version: driver.harnessVersion } : {}),
         connection_modes: [...config.connectionModes],
         access_level: config.accessLevel,
-        capabilities: driver.capabilities(),
+        capabilities: capabilitiesForSource(driver, targets),
         default_visibility: config.visibility,
       },
       onError: (err) => {
@@ -138,24 +141,4 @@ export async function startRsiAdapter(
     db.close();
     throw error;
   }
-}
-
-function listen(
-  app: Hono,
-  host: string,
-  port: number,
-): Promise<{ server: ServerType; port: number }> {
-  return new Promise((resolve, reject) => {
-    const httpServer = serve({ fetch: app.fetch, hostname: host, port }, (info) => {
-      resolve({ server: httpServer, port: info.port });
-    });
-    httpServer.on("error", reject);
-  });
-}
-
-function closeServer(server: ServerType): Promise<void> {
-  return new Promise((resolve, reject) => {
-    (server as ServerType & { closeAllConnections?: () => void }).closeAllConnections?.();
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
 }

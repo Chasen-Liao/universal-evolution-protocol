@@ -145,6 +145,13 @@ export interface HarnessCapabilities {
   eval: { run: boolean };
 }
 
+/** Optional implementation identity. Independent of the source and its permissions. */
+export interface AdapterExtensionInfo {
+  version: "1";
+  id: string;
+  implementation_version: string;
+}
+
 export interface HarnessInfo {
   protocol_version: RsiProtocolVersion;
   /** Stable across restarts: machine + harness home + profile, never the cwd. */
@@ -156,6 +163,7 @@ export interface HarnessInfo {
   capabilities: HarnessCapabilities;
   default_visibility: VisibilityMap;
   extensions?: {
+    adapter?: AdapterExtensionInfo;
     /** Runtime verified at adapter startup for isolated Codex evaluations. */
     codex_cell?: { version: string; model: string };
     /** Local stack ownership scope, returned only by authenticated discovery. */
@@ -219,6 +227,10 @@ export interface HookInstallResponse {
   changes: string[];
 }
 
+export interface HookStatusRequest {
+  hook_id?: string;
+}
+
 export interface HookStatusResponse {
   hooks: HookStatus[];
 }
@@ -267,8 +279,8 @@ export interface EvalWorkspaceDiff {
 }
 
 export type EvalSubject =
-  | { type: "baseline"; target_id: string; base: BindingVersion }
-  | { type: "candidate"; candidate: CandidateBinding };
+  | { type: "baseline"; scope?: string; target_id: string; base: BindingVersion }
+  | { type: "candidate"; scope?: string; candidate: CandidateBinding };
 
 export interface EvalRunRequest {
   case_id: string;
@@ -290,6 +302,7 @@ export interface EvalRunResult {
   session_id: string;
   duration_ms: number;
   cost_usd?: number;
+  tokens?: { input: number; output: number };
   artifacts: EvalArtifact[];
   /** The agent's final message, when the harness emitted one. */
   final_output?: string;
@@ -411,6 +424,7 @@ export interface SessionSnapshot extends SnapshotHeader {
 // ---------------------------------------------------------------------------
 
 export interface TracesListRequest {
+  agent_id?: string;
   page?: number;
   page_size?: number;
   workspace?: string;
@@ -435,6 +449,7 @@ export interface TracesListResponse {
 }
 
 export interface TracesPullRequest {
+  agent_id?: string;
   session_id: string;
   include_raw_path?: boolean;
 }
@@ -667,7 +682,7 @@ export type TargetOperationType = "replace_text" | "set_parameter" | "bind_artif
 
 export type TargetEvidenceCoverage = "configured" | "bound" | "triggered" | "acted";
 
-export type TargetAssetFormat = "skill-bundle/1" | "prompt-template/1" | "loop-config/1";
+export type TargetAssetFormat = "skill-bundle/1" | "prompt-template/1" | "loop-config/1" | "agents-md/1";
 
 export interface TargetsExtensionLimits {
   max_inline_asset_bytes: number;
@@ -676,6 +691,8 @@ export interface TargetsExtensionLimits {
 }
 
 export interface TargetsExtensionInfo {
+  /** Whole-Skill publication also requires Target evidence, proof and grant. */
+  strict_writes?: boolean;
   version: "1";
   kinds: TargetKind[];
   proof_formats: ("target-proof/1")[];
@@ -686,6 +703,8 @@ export interface TargetsExtensionInfo {
   limits: TargetsExtensionLimits;
   scopes: string[];
   default_scope: string;
+  /** Non-default eval subjects are understood and never evaluated as default. */
+  scoped_subjects?: boolean;
 }
 
 export interface BindingVersion {

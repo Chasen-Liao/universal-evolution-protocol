@@ -14,6 +14,7 @@ import {
   opencodeContainerUser,
   opencodeDockerBackend,
   opencodeHomeLayout,
+  parseOpenCodeFinalOutput,
   parseOpenCodeSessionId,
 } from "./eval.js";
 
@@ -55,6 +56,7 @@ export function createOpenCodeStack(
         ...input,
         homeLayout: opencodeHomeLayout(),
         parseSessionId: parseOpenCodeSessionId,
+        parseFinalOutput: parseOpenCodeFinalOutput,
         copyCredentials: (home) =>
           copyOpenCodeAuth({
             dataDir: config.opencodeDataDir,

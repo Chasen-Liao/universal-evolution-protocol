@@ -34,7 +34,7 @@ import type {
   RevisionAssigner,
   TargetRoots,
 } from "../types.js";
-import { normalizeOpenCodeSession } from "./normalize.js";
+import { iso, normalizeOpenCodeSession } from "./normalize.js";
 import {
   findOpenCodeSession,
   listChildSessionIds,
@@ -267,11 +267,6 @@ function mergeVisibility(configured: VisibilityMap, derived: VisibilityMap): Vis
     if (configured[domain] !== "available") merged[domain] = configured[domain];
   });
   return merged;
-}
-
-function iso(ms: number): string {
-  if (!Number.isFinite(ms)) return new Date(0).toISOString();
-  return new Date(ms).toISOString();
 }
 
 function intField(body: Obj, key: string, fallback: number, min: number, max: number): number {

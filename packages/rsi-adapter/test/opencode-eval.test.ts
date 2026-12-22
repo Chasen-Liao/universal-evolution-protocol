@@ -10,7 +10,7 @@ import { computeSkillBundleSha256 } from "@prismshadow/rsi-protocol";
 import type { EvalBackend } from "@prismshadow/rsi-eval-cell";
 import { resolveConfig } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
-import { opencodeDockerCommand, parseOpenCodeSessionId } from "../src/drivers/opencode/eval.js";
+import { opencodeDockerCommand, parseOpenCodeFinalOutput, parseOpenCodeSessionId } from "../src/drivers/opencode/eval.js";
 import { createOpenCodeStack } from "../src/drivers/opencode/setup.js";
 
 const FAKE = path.resolve(import.meta.dirname, "fixtures", "eval", "fake-opencode.mjs");
@@ -101,6 +101,18 @@ describe("OpenCode eval", () => {
     ]);
   });
 
+  it("keeps the last answer for the selected session only", () => {
+    const lines = [
+      '{"type":"text","sessionID":"a","part":{"text":"first"}}',
+      '{"type":"text","sessionID":"a","part":{"text":"last"}}',
+      '{"type":"text","sessionID":"b","part":{"text":"other"}}',
+      '{"type":"tool_use","sessionID":"a","part":{"text":"ignored"}}',
+      "noise",
+    ].join("\n");
+    expect(parseOpenCodeFinalOutput(lines, "a")).toBe("last");
+    expect(parseOpenCodeFinalOutput(lines, "missing")).toBeNull();
+  });
+
   it("places the candidate skill and auth.json, then returns the fake session", async () => {
     const root = scratch();
     const stateDir = path.join(root, "state");
@@ -127,7 +139,7 @@ describe("OpenCode eval", () => {
       prompt: "say hello",
       candidate_skills: [skillBundle()],
     });
-    expect(result).toMatchObject({ status: "completed", session_id: "ses_mock_opencode" });
+    expect(result).toMatchObject({ status: "completed", session_id: "ses_mock_opencode", final_output: "mock opencode answer" });
     if (result === undefined || !("workspace_diff" in result)) {
       throw new Error("expected a completed eval result");
     }

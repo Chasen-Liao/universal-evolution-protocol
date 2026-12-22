@@ -8,7 +8,7 @@ const { trajectory, scoreText } = runInNewContext(
   [read("trajectory.js"), read("app.js"), "({ trajectory, scoreText })"].join("\n"),
 );
 
-describe("Astra live trajectory", () => {
+describe("RSI Workbench live trajectory", () => {
   const round = {
     round: 2,
     stages: { diagnose_eval: { status: "completed" }, diagnose: { status: "running" } },
@@ -36,6 +36,21 @@ describe("Astra live trajectory", () => {
     ]);
   });
 
+  it("ends a no-change round without a candidate or holdout scores", () => {
+    const unchanged = {
+      round: 1,
+      status: "no_change",
+      stages: {
+        diagnose_eval: { status: "completed" }, diagnose: { status: "completed" },
+        propose: { status: "skipped" }, holdout_eval: { status: "skipped" },
+      },
+      diagnostic_baseline_score: 100,
+    };
+    expect(trajectory.progress({}, unchanged, [])).toMatchObject({ done: true, step: -1, failed: false });
+    expect(trajectory.scores(unchanged, false)).toEqual([100, null]);
+    expect(trajectory.scores(unchanged, true)).toEqual([null, null]);
+  });
+
   it("moves to the active auto stage before polling catches up, excluding earlier runs", () => {
     const events = [
       { run_id: "r1", event: "case.completed", stage: "holdout_eval" },
@@ -47,7 +62,7 @@ describe("Astra live trajectory", () => {
     expect(trajectory.progress(exp, { ...round, round: 1 }, events).run).toBeNull();
   });
 
-  it("never renders private case scores, tokens or failed driver messages from SSE", () => {
+  it("shows holdout case scores and still drops tokens and driver messages from SSE", () => {
     const data = {
       stage: "holdout_eval",
       side: "candidate",
@@ -58,8 +73,14 @@ describe("Astra live trajectory", () => {
       message: "private",
     };
     const event = trajectory.liveEvent(run, { lastEventId: "10", type: "case.completed" }, data);
-    expect(event).toMatchObject({ run_id: "r2", seq: 10, side: "candidate" });
-    for (const key of ["case_id", "score", "token_id", "actor", "message"]) {
+    expect(event).toMatchObject({
+      run_id: "r2",
+      seq: 10,
+      side: "candidate",
+      case_id: "private",
+      score: 71,
+    });
+    for (const key of ["token_id", "actor", "message"]) {
       expect(event).not.toHaveProperty(key);
     }
     expect(
@@ -67,15 +88,15 @@ describe("Astra live trajectory", () => {
     ).not.toHaveProperty("message");
   });
 
-  it("only includes case evidence for explicitly diagnostic stages", () => {
+  it("includes case evidence for diagnose, propose, and holdout stages", () => {
     const event = { lastEventId: "2", type: "case.completed" };
     const data = { case_id: "case-a", score: 75 };
-    for (const stage of [undefined, "unknown", "holdout_eval"]) {
+    for (const stage of [undefined, "unknown"]) {
       const item = trajectory.liveEvent(run, event, { ...data, stage });
       expect(item).not.toHaveProperty("case_id");
       expect(item).not.toHaveProperty("score");
     }
-    for (const stage of ["diagnose_eval", "propose"]) {
+    for (const stage of ["diagnose_eval", "propose", "holdout_eval"]) {
       expect(trajectory.liveEvent(run, event, { ...data, stage })).toMatchObject(data);
     }
   });
@@ -94,12 +115,30 @@ describe("Astra live trajectory", () => {
         false,
       ),
     ).toEqual([0, 60.25]);
+    const preHoldout = {
+      stages: {
+        diagnose_eval: { status: "completed" },
+        diagnose: { status: "completed" },
+        propose: { status: "completed" },
+        holdout_eval: { status: "pending" },
+      },
+      diagnostic_baseline_score: 50,
+      diagnostic_candidate_score: 85,
+      baseline_score: 50,
+      candidate_score: 85,
+    };
+    expect(trajectory.scores(preHoldout, false)).toEqual([50, 85]);
+    expect(trajectory.scores(preHoldout, true)).toEqual([null, null]);
     expect(scoreText(60.25)).toBe("60.25 分");
     expect(scoreText(0)).toBe("0 分");
     expect(scoreText(null)).toBe("—");
   });
 
   it("distinguishes a terminated execution from a completed but rejected verification", () => {
+    const earlyFailure = { latest_run: { round: 2, status: "failed" } };
+    const unstarted = { round: 2, stages: {} };
+    expect(trajectory.progress(earlyFailure, unstarted, []).failed).toBe(true);
+    expect(trajectory.progress(earlyFailure, { ...unstarted, round: 1 }, []).failed).toBe(false);
     expect(trajectory.progress({}, round, [{ event: "run.failed" }])).toMatchObject({
       failed: true,
       done: false,
@@ -116,5 +155,28 @@ describe("Astra live trajectory", () => {
       },
     };
     expect(trajectory.progress({}, rejected, [])).toMatchObject({ done: true, failed: false });
+    const pausedRound = {
+      round: 2,
+      status: "paused",
+      stages: {
+        diagnose_eval: complete,
+        diagnose: { status: "pending" },
+        propose: { status: "pending" },
+        holdout_eval: { status: "pending" },
+      },
+    };
+    expect(
+      trajectory.progress(earlyFailure, pausedRound, [{ run_id: "r2", seq: 2, event: "run.failed", code: "run_paused" }]),
+    ).toMatchObject({ failed: false, done: false });
+    expect(
+      trajectory.describe([{ run_id: "r2", seq: 2, event: "run.failed", code: "run_paused" }])[0]?.label,
+    ).toBe("已暂停运行");
+    expect(
+      trajectory.describe([
+        { run_id: "r2", seq: 3, event: "stage.started", stage: "holdout_eval" },
+        { run_id: "r2", seq: 4, event: "case.completed", stage: "holdout_eval", side: "candidate", case_id: "h-1" },
+        { run_id: "r2", seq: 5, event: "case.completed", stage: "holdout_eval", side: "baseline" },
+      ]).slice(1).map((e: { label: string }) => e.label),
+    ).toEqual(["候选盲测 · h-1", "基线盲测 · 完成一题"]);
   });
 });
