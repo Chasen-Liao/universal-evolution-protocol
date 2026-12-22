@@ -43,6 +43,7 @@ import type {
   BenchmarkStore,
   BenchmarkSummary,
 } from "../benchmarks/store.js";
+import { pullScopedSkill } from "./scoped-skill.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
@@ -229,6 +230,7 @@ export interface ExperimentRoundState {
 }
 
 export interface ExperimentState {
+  initial_scoped_binding?: BindingVersion;
   /** Named diagnose/propose implementation. Missing on experiments created before algorithms existed. */
   algorithm?: string;
   /** Runner binding only. Never store provider URLs, keys or local paths. */
@@ -625,7 +627,8 @@ function experimentTargetOf(exp: RsiExperimentRow): {
 
 function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
   const t = experimentTargetOf(exp);
-  return t.targetKind !== "skill" || t.operation !== "bind_artifact" || exp.state.strict_skill === true;
+  return t.scope !== "default" || t.targetKind !== "skill" || t.operation !== "bind_artifact" ||
+    exp.state.strict_skill === true;
 }
 
 // Recheck all four frozen sides on issuance, deployment (including overrides) and export.
@@ -1036,6 +1039,18 @@ export class ExperimentEngine {
     if (benchmark.manifest.targetTriggerCases?.some((id) => !benchmark.case_ids.includes(id))) {
       throw new ConsoleError(400, "invalid_request", "Unknown target trigger case.");
     }
+    if (identity.targetKind === "context_memory" || identity.targetKind === "tool_policy" ||
+        /^(context_memory|tool_policy):/.test(identity.targetId)) {
+      throw new ConsoleError(409, "unsupported_capability", "This target does not support experiments.");
+    }
+    let initialBinding: BindingVersion | undefined;
+    if (identity.scope !== "default") {
+      if (identity.skillName !== identity.bindingId || body.skill_bundle !== undefined) {
+        throw new ConsoleError(409, "unsupported_capability", "Unsupported scoped experiment.");
+      }
+      const pulled = await pullScopedSkill(this.deps.adapterClient, source, identity);
+      initialBinding = pulled.binding_version;
+    }
     let seededSkillBundle: SkillBundle | undefined;
     if (body.skill_bundle !== undefined) {
       const decoded = validateAndDecodeSkillBundle(body.skill_bundle);
@@ -1070,6 +1085,7 @@ export class ExperimentEngine {
     }
     const state: ExperimentState = {
       algorithm,
+      ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
       ...(this.deps.isolatedHarbor
         ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
         : {}),
@@ -1888,10 +1904,6 @@ export class ExperimentEngine {
           },
         );
       }
-      // An exact retry may already have changed the live binding at L2.
-      if (row.state.strict_skill && !this.deps.repo.targetWriteProofs(key)) {
-        await this.pullStrictSkill(row, source, baseBinding, "publish");
-      }
       const candidate = roundState.candidate_binding!;
       const verification = targetProofRef;
       // Override proofs contain the approval time. Bind retries to the approved inputs
@@ -1902,6 +1914,15 @@ export class ExperimentEngine {
           ? { actor: auth.actor, ...body.override, holdout: roundState.holdout_binding }
           : verification,
       };
+      // After a lost response L2 may already have advanced the binding.
+      // Reuse the original signed request so L2 can reconcile it under its lock.
+      if (!this.deps.repo.targetWriteProofs(key)) {
+        if (targetInfo.scope !== "default") {
+          await pullScopedSkill(this.deps.adapterClient, source, targetInfo, baseBinding, "publish");
+        } else if (row.state.strict_skill) {
+          await this.pullStrictSkill(row, source, baseBinding, "publish");
+        }
+      }
       const write = this.deps.repo.reserveTargetWrite(key, intent, () => ({
         proof,
         request: {
@@ -2155,9 +2176,26 @@ export class ExperimentEngine {
       );
     }
     const targetInfo = experimentTargetOf(row);
-    const keyInfo = this.deps.proofKeys
-      .listPublicKeys()
-      .find((k) => k.key_id === roundState.verification_proof?.signature?.key_id);
+    // Legacy proofs have no scope. Keep them internal even for historical and override rounds.
+    const scoped = targetInfo.scope !== "default";
+    const targetRef = roundState.target_proof_ref;
+    if (scoped && (!targetRef || !roundState.base_binding || !roundState.candidate_hash ||
+        !verifyTargetProof(targetRef, {
+          source_id: row.sourceId,
+          agent_id: row.agentId ?? "default_agent",
+          target_id: targetInfo.targetId,
+          binding_id: targetInfo.bindingId,
+          scope: targetInfo.scope,
+          base: roundState.base_binding,
+          candidate_digest: roundState.candidate_hash,
+          trusted_keys: this.deps.proofKeys.publicKeyMap(),
+          require_signature: true,
+          now: this.deps.now(),
+        }).ok)) {
+      throw new ConsoleError(409, "proof_not_available", "No matching scoped target proof.");
+    }
+    const keyId = scoped ? targetRef?.signature.key_id : roundState.verification_proof.signature?.key_id;
+    const keyInfo = this.deps.proofKeys.listPublicKeys().find((k) => k.key_id === keyId);
     return {
       protocol_version: "v1",
       exp_id: row.expId,
@@ -2171,7 +2209,7 @@ export class ExperimentEngine {
       skill_bundle: roundState.candidate_bundle ?? null,
       candidate_binding: roundState.candidate_binding ?? null,
       base_hashes: { [row.skillName]: roundState.base_hash ?? "absent" },
-      verification_proof: roundState.verification_proof,
+      ...(!scoped ? { verification_proof: roundState.verification_proof } : {}),
       target_proof_ref: roundState.target_proof_ref ?? null,
       ...(keyInfo !== undefined
         ? {
@@ -2373,8 +2411,11 @@ export class ExperimentEngine {
     }
     const seededBundle = this.stateOf(exp).seeded_skill_bundle ?? null;
     const targetInfo = experimentTargetOf(exp);
-    if (exp.state.strict_skill) {
-      const live = await this.pullStrictSkill(exp, source);
+    if (targetInfo.scope !== "default" || exp.state.strict_skill) {
+      const initial = roundState.round === 1 ? this.stateOf(exp).initial_scoped_binding : undefined;
+      const live = targetInfo.scope !== "default"
+        ? await pullScopedSkill(this.deps.adapterClient, source, targetInfo, initial)
+        : await this.pullStrictSkill(exp, source);
       if (seededBundle && seededBundle.content_sha256 !== live.asset.digest) {
         throw new ConsoleError(409, "binding_conflict", "Seeded Skill differs from the live binding.");
       }
@@ -2441,6 +2482,9 @@ export class ExperimentEngine {
         this.assertNotPaused(exp.expId);
       },
     });
+    if (targetInfo.scope !== "default" && baseEval.agent_state_version !== roundState.base_hash) {
+      throw new ConsoleError(409, "binding_conflict", "Diagnostic baseline differs from the scoped Skill.");
+    }
     roundState.diagnostic_baseline = baseEval;
 
     await this.deps.benchmarks.appendEvaluation(exp.projectId, exp.benchmarkId, {
@@ -2627,7 +2671,18 @@ export class ExperimentEngine {
         digest: "absent",
         generation: 0,
       };
-      if (exp.state.strict_skill) {
+      if (targetInfo.scope !== "default") {
+        if (!roundState.base_binding || !roundState.base_asset ||
+            roundState.base_asset.digest !== roundState.base_binding.digest ||
+            roundState.diagnostic_baseline?.agent_state_version !== roundState.base_binding.digest) {
+          throw new ConsoleError(409, "binding_conflict", "Missing scoped diagnostic baseline.");
+        }
+        const pulled = await pullScopedSkill(this.deps.adapterClient, source, targetInfo, roundState.base_binding);
+        baseTarget = pulled.target;
+        baseBinding = roundState.base_binding;
+        baseAsset = roundState.base_asset;
+        baseValue = roundState.base_value;
+      } else if (exp.state.strict_skill) {
         if (!roundState.base_binding) {
           throw new ConsoleError(409, "stage_precondition_failed", "Run strict Skill diagnosis first.");
         }
@@ -2996,7 +3051,13 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "stage_precondition_failed", "The holdout split has no cases.");
     }
 
-    if (exp.state.strict_skill) {
+    const scoped = experimentTargetOf(exp);
+    if (scoped.scope !== "default") {
+      if (!roundState.base_binding || roundState.base_asset?.digest !== roundState.base_binding.digest) {
+        throw new ConsoleError(409, "binding_conflict", "Missing scoped holdout baseline.");
+      }
+      await pullScopedSkill(this.deps.adapterClient, source, scoped, roundState.base_binding);
+    } else if (exp.state.strict_skill) {
       if (!roundState.base_binding) {
         throw new ConsoleError(409, "binding_conflict", "Missing strict Skill holdout baseline.");
       }
@@ -3317,6 +3378,7 @@ export class ExperimentEngine {
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
       ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
+      ...(raw.initial_scoped_binding ? { initial_scoped_binding: raw.initial_scoped_binding } : {}),
       ...(raw.strict_skill !== undefined ? { strict_skill: raw.strict_skill } : {}),
       ...(raw.seeded_skill_bundle ? { seeded_skill_bundle: raw.seeded_skill_bundle } : {}),
       ...(Array.isArray(raw.seed_session_ids) && raw.seed_session_ids.length > 0
