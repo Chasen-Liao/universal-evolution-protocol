@@ -102,6 +102,17 @@ function checkSkillVersion() {
   if (!/^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(match[1])) {
     fail(`SKILL.md version must match YYYY.MM.DD.N, got ${match[1]}`);
   }
+  const modules = Object.values(readJson(path.join(pluginDir, "ifaces.json")).modules);
+  const commands = new Set(modules.flatMap((mod) =>
+    (mod.contributes?.["PluginCliCommandsProvider.commands"] ?? []).map((cmd) => cmd.key)));
+  for (const [, key] of text.matchAll(/\bpenguin exec (rsi\.[\w.]+)/g)) {
+    if (!commands.has(key)) fail("Unknown Workbench Skill command " + key);
+  }
+  const skills = modules.flatMap((mod) => mod.contributes?.["PluginLibraryModule.skills"] ?? []);
+  const registration = skills.find((s) => s.path === "skills/rsi-workbench");
+  if (!registration || registration.name !== text.match(/^name:\s*(\S+)/m)?.[1]) {
+    fail("Workbench Skill name does not match the bundled plugin registration");
+  }
 }
 
 const BARE_IMPORT = /^\s*import\s+(?:[\s\w*{},]+from\s+)?["']([^"']+)["']/gm;
@@ -155,7 +166,22 @@ function walkWorkbench(dir) {
 }
 
 function checkWorkbenchTree() {
-  walkWorkbench(path.join(pluginDir, "workbenches", "rsi-experiment"));
+  const { modules } = readJson(path.join(pluginDir, "ifaces.json"));
+  const entries = Object.values(modules).flatMap(
+    (mod) => mod.contributes?.["PluginLibraryModule.workbenches"] ?? [],
+  );
+  if (entries.length !== 1 || entries[0].path !== "workbenches/rsi-experiment") {
+    fail("expected only the rsi-experiment workbench");
+  }
+  const dir = path.join(pluginDir, entries[0].path);
+  const manifest = readJson(path.join(dir, "package.json"));
+  const tabs = manifest.penguin.modules.flatMap(
+    (mod) => mod.contributes?.["WebModule.sessionTabs"] ?? [],
+  );
+  if (tabs.length !== 1 || tabs[0].renderer?.iframe?.src !== "ui/index.html") {
+    fail("expected a single RSI Workbench UI entry point");
+  }
+  walkWorkbench(dir);
 }
 
 function listTarPaths(tarball) {
@@ -176,10 +202,12 @@ function sha512File(filePath) {
 }
 
 function npmPack(dest) {
-  const result = spawnSync("npm", ["pack", "--pack-destination", dest], {
+  const args = ["pack", "--pack-destination", dest];
+  const windows = process.platform === "win32";
+  if (windows) args.unshift(path.join(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"));
+  const result = spawnSync(windows ? process.execPath : "npm", args, {
     cwd: pluginDir,
     encoding: "utf8",
-    shell: process.platform === "win32",
   });
   if (result.status !== 0) {
     fail(`npm pack failed: ${result.stderr || result.stdout}`);
@@ -192,6 +220,15 @@ function npmPack(dest) {
 
 function checkTarball(tarballPath) {
   const paths = listTarPaths(tarballPath);
+  const ui = "package/workbenches/rsi-experiment/ui/";
+  const html = readFileSync(path.join(pluginDir, "workbenches/rsi-experiment/ui/index.html"), "utf8");
+  for (const file of paths) {
+    if (file.startsWith("package/workbenches/") &&
+        (!file.startsWith("package/workbenches/rsi-experiment/") ||
+         (file.endsWith(".html") && file !== ui + "index.html"))) {
+      fail(`unexpected workbench entry: ${file}`);
+    }
+  }
   const forbiddenPrefixes = ["package/benchmarks/", "package/src/", "package/test/"];
   for (const p of paths) {
     for (const bad of forbiddenPrefixes) {
@@ -206,6 +243,10 @@ function checkTarball(tarballPath) {
     "package/dist/rsi-server-bin.js",
     "package/dist/rsi-adapter-bin.js",
     "package/skills/rsi-workbench/SKILL.md",
+    "package/workbenches/rsi-experiment/package.json",
+    "package/workbenches/rsi-experiment/index.ts",
+    ui + "index.html",
+    ...Array.from(html.matchAll(/(?:href|src)="\.\/([^"]+)"/g), (match) => ui + match[1]),
   ];
   for (const req of required) {
     if (!paths.includes(req)) fail(`${path.basename(tarballPath)} missing ${req}`);

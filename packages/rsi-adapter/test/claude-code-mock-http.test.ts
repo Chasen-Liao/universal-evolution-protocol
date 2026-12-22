@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CONTROL_SCOPES } from "../src/config.js";
+import { CONTROL_SCOPES, FULL_VISIBILITY } from "../src/config.js";
 import { claudeProjectDirName } from "../src/drivers/claude-code/paths.js";
 import { startRsiAdapter } from "../src/server.js";
 
@@ -21,6 +21,48 @@ describe("Claude Code mock HTTP pull", () => {
   afterEach(async () => {
     while (dirs.length > 0) {
       await rm(dirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes same-size edits and respects visibility changes across restarts", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "claude-cache-"));
+    dirs.push(root);
+    const project = path.join(root, "projects", "mock");
+    await mkdir(project, { recursive: true });
+    const file = path.join(project, SESSION + ".jsonl");
+    await writeFile(file, sessionLines());
+    const options = {
+      driver: "claude_code" as const, host: "127.0.0.1", port: 0,
+      stateDir: path.join(root, "state"), claudeConfigDir: root, sourceId: "src-cache",
+      controlTokens: [{ token: TOKEN, scopes: CONTROL_SCOPES }],
+      isolation: { docker: false, bubblewrap: false, backend: null },
+    };
+    const pull = async (url: string) => {
+      const res = await fetch(`${url}/v1/traces/${SESSION}`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(res.status).toBe(200);
+      return res.text();
+    };
+    const first = await startRsiAdapter(options);
+    try {
+      expect(await pull(first.url)).toContain("mock-target-hello");
+      await writeFile(file, sessionLines().replace("mock-target-hello", "mock-target-world"));
+      await utimes(file, new Date(0), new Date(0));
+      expect(await pull(first.url)).toContain("mock-target-world");
+    } finally {
+      await first.close();
+    }
+    const second = await startRsiAdapter({
+      ...options, visibility: { ...FULL_VISIBILITY, messages: "unavailable", raw_log: "unavailable" },
+    });
+    try {
+      const body = await pull(second.url);
+      expect(body).not.toContain("mock-target-world");
+      expect(body).not.toContain("future-widget");
+      expect(JSON.parse(body).snapshot.visibility.messages).toBe("unavailable");
+    } finally {
+      await second.close();
     }
   });
 
@@ -84,20 +126,15 @@ describe("Claude Code mock HTTP pull", () => {
       expect(infoBody.capabilities.hooks.install).toBe(true);
       expect(infoBody.capabilities.eval.run).toBe(false);
 
-      const listed = await fetch(`${started.url}/v1/traces/list`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ page: 1, page_size: 50 }),
-      });
+      const listed = await fetch(`${started.url}/v1/traces?page=1&page_size=50`, { headers });
       expect(listed.status).toBe(200);
       const listBody = (await listed.json()) as { sessions: { session_id: string }[] };
       expect(listBody.sessions.map((item) => item.session_id)).toEqual([SESSION, OTHER]);
 
-      const pulled = await fetch(`${started.url}/v1/traces/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ session_id: SESSION }),
-      });
+      const page = await fetch(`${started.url}/v1/traces?page=2&page_size=1`, { headers });
+      expect(await page.json()).toMatchObject({ sessions: [{ session_id: OTHER }], has_more: false });
+
+      const pulled = await fetch(`${started.url}/v1/traces/${encodeURIComponent(SESSION)}`, { headers });
       expect(pulled.status).toBe(200);
       const pullBody = (await pulled.json()) as {
         snapshot: {
@@ -133,11 +170,10 @@ describe("Claude Code mock HTTP pull", () => {
         ),
       ).toBe(true);
 
-      const skills = await fetch(`${started.url}/v1/skills/pull`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ names: ["mock-skill"] }),
-      });
+      const empty = await fetch(`${started.url}/v1/skills?names=`, { headers });
+      expect(await empty.json()).toMatchObject({ skills: [] });
+
+      const skills = await fetch(`${started.url}/v1/skills?names=mock-skill`, { headers });
       expect(skills.status).toBe(200);
       const skillsBody = (await skills.json()) as {
         skills: { name: string; files: { rel_path: string; content: string }[] }[];

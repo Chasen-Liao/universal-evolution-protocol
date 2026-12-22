@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeSkillBundleSha256,
   type SkillBundle,
+  type HarnessInfo,
 } from "@prismshadow/rsi-protocol";
 import {
   parseHarborDatasetToml,
@@ -119,7 +120,7 @@ function writeHarborTrial(args: {
     JSON.stringify({
       schema_version: "ATIF-v1.7",
       session_id: args.sessionId,
-      agent: { name: "codex", model_name: args.modelName, extra: { cwd: "/workspace" } },
+      agent: { name: "codex", version: "0.178.0", model_name: args.modelName, extra: { cwd: "/workspace" } },
       steps: [
         {
           step_id: 1,
@@ -243,7 +244,8 @@ describe("harbor compatibility layer", () => {
     ).rejects.toMatchObject({ name: "BenchmarkError" });
   });
 
-  it("executes Harbor closed loop covering gate_rejected retention and round 2 approved deploy", async () => {
+  it.each(["legacy", "isolated", "require_improvement", "failed_holdout"])("enforces Harbor gates in %s mode", async (mode) => {
+    const isolated = mode !== "legacy";
     const dataDir = mkTemp("rsi-harbor-e2e-");
     const harborRoot = mkTemp("rsi-harbor-bench-");
     const taskDirs = writeFakeHarborTasks(harborRoot);
@@ -297,8 +299,9 @@ describe("harbor compatibility layer", () => {
     const pushedSkills: string[] = [];
     const adapterClient: Pick<
       AdapterClient,
-      "pullSkills" | "pushSkills" | "runEval" | "getEvalJob" | "pullTarget" | "pushTarget"
+      "getInfo" | "pullSkills" | "pushSkills" | "runEval" | "getEvalJob" | "pullTarget" | "pushTarget"
     > = {
+      getInfo: async () => ({ source_id: "codex-local", capabilities: { eval: { run: false } } } as HarnessInfo),
       pullSkills: vi.fn(async () => ({
         skills: [liveSkill],
         hashes: { [liveSkill.name]: liveSkill.content_sha256 },
@@ -352,7 +355,13 @@ describe("harbor compatibility layer", () => {
     };
 
     let trialSeq = 0;
+    const profile = isolated ? {
+      model: "deepseek-flash", codexVersion: "0.178.0", apiKey: "test-only-key",
+      url: "https://provider.invalid/openai", revision: "test",
+    } : undefined;
     const runHarborJob = vi.fn(async (input: HarborJobRunInput) => {
+      expect(input.config.agents[0]?.kwargs.version).toBe(profile?.codexVersion);
+      expect(JSON.stringify(input.config)).not.toMatch(/test-only-key|provider\.invalid/);
       const hasSkill = Boolean(input.config.agents[0]?.skills?.[0]);
       const skillMd = hasSkill
         ? fs.readFileSync(path.join(input.config.agents[0]!.skills![0]!, "SKILL.md"), "utf8")
@@ -394,6 +403,7 @@ describe("harbor compatibility layer", () => {
       ingest,
       now: () => NOW,
       runHarborJob,
+      profile,
       fallback: {
         evaluateSide: fallbackEvaluate,
         proposeCandidate: async () => {
@@ -407,7 +417,20 @@ describe("harbor compatibility layer", () => {
       },
     });
 
-    const engine = new ExperimentEngine({
+    let releaseCandidate!: () => void;
+    const activeSides = new Set<string>();
+    if (mode === "failed_holdout") {
+      const evaluate = drivers.evaluateSide!;
+      const gate = new Promise<void>((resolve) => { releaseCandidate = resolve; });
+      drivers.evaluateSide = async (ctx) => {
+        if (ctx.splitName === "diagnostic") return evaluate(ctx);
+        activeSides.add(ctx.side);
+        if (ctx.side === "baseline") throw new Error("baseline job failed");
+        await gate;
+        return evaluate(ctx);
+      };
+    }
+    const deps = {
       repo,
       benchmarks,
       proofKeys,
@@ -415,6 +438,10 @@ describe("harbor compatibility layer", () => {
       eventBus,
       now: () => NOW,
       drivers,
+    };
+    const engine = new ExperimentEngine({
+      ...deps, isolatedHarbor: profile,
+      diagnosticPolicy: mode === "require_improvement" ? mode : "auto",
     });
 
     const created = await engine.createExperiment(auth, {
@@ -425,9 +452,30 @@ describe("harbor compatibility layer", () => {
       runtime: { provider: "openai", model_id: "deepseek-flash", thinking: "low" },
     });
     const expId = String(created.exp_id);
+    if (isolated) {
+      expect(JSON.stringify(repo.getExperiment(expId))).not.toMatch(/test-only-key|provider\.invalid/);
+      await expect(engine.createExperiment(auth, {
+        source_id: "codex-local", benchmark_id: "office-sql-smoke", skill_name: v0.name,
+        runtime: { model_id: "wrong-model" },
+      })).rejects.toMatchObject({ code: "invalid_request" });
+    }
 
     // Round 1: candidate v1 causes regression on sql-hold-pass -> gate_rejected
-    const r1Run = await engine.startStageRun(auth, expId, 1, "auto");
+    const r1Run = await engine.startStageRun(auth, expId, 1, "auto", "first_start");
+    if (mode === "failed_holdout") {
+      try {
+        await vi.waitFor(() => expect(activeSides).toEqual(new Set(["baseline", "candidate"])));
+        expect(engine.getRunForSubscriber(auth, r1Run.run_id).run.status).toBe("running");
+      } finally {
+        releaseCandidate();
+        await engine.flushActiveRuns();
+      }
+      const { run, events } = engine.getRunForSubscriber(auth, r1Run.run_id);
+      expect(run).toMatchObject({ status: "failed", error: { message: "baseline job failed" } });
+      expect(events.at(-1)?.event).toBe("run.failed");
+      expect(events.some((e) => e.event === "proof.issued")).toBe(false);
+      return;
+    }
     await engine.flushActiveRuns();
 
     const r1Overview = (await engine.getExperimentOverview(auth, expId)).overview as {
@@ -435,8 +483,23 @@ describe("harbor compatibility layer", () => {
       rounds: Array<{ round: number; status: string; gate_status: string; gate_reasons: string[] }>;
     };
     const r1 = r1Overview.rounds.find((r) => r.round === 1)!;
+    if (mode === "require_improvement") {
+      expect(r1Overview.status).toBe("failed");
+      expect(r1).toMatchObject({ stages: { propose: { status: "failed" }, holdout_eval: { status: "pending" } } });
+      expect(runHarborJob).toHaveBeenCalledTimes(2);
+      expect(engine.getRunForSubscriber(auth, r1Run.run_id).run.error).toMatchObject({
+        code: "stage_precondition_failed", message: expect.stringContaining("did not improve"),
+      });
+      return;
+    }
     expect(r1Overview.status).toBe("gate_rejected");
     expect(r1.gate_status).toBe("rejected");
+    if (isolated) {
+      await expect(new ExperimentEngine(deps).startStageRun(auth, expId, 1, "propose"))
+        .rejects.toMatchObject({ code: "unsupported_capability" });
+      await expect(new ExperimentEngine({ ...deps, isolatedHarbor: { model: "deepseek-flash" } })
+        .startStageRun(auth, expId, 1, "propose")).rejects.toMatchObject({ code: "unsupported_capability" });
+    }
     expect(r1.gate_reasons.some((reason) => reason.startsWith("regressions_present"))).toBe(true);
     expect(fallbackEvaluate).not.toHaveBeenCalled();
 
@@ -560,6 +623,7 @@ describe("harbor compatibility layer", () => {
               fs.unlinkSync(path.join(trial, "verifier", "reward.txt"));
               delete result.verifier_result;
             }
+            if (fault === "invalid") result.reward_valid = false;
             if (fault === "exception") result.exception_info = { exception_message: "private" };
             if (fault === "unfinished") result.finished_at = null;
             if (fault === "trajectory") fs.unlinkSync(path.join(trial, "agent", "trajectory.json"));
@@ -594,6 +658,15 @@ describe("harbor compatibility layer", () => {
       updatedAt: NOW.toISOString(),
     };
 
+    await expect(drivers.checkEvaluation!({
+      experiment: { ...expStub, benchmarkId: "frac-bench" },
+      source: source("src-1", "p1"),
+    })).rejects.toThrow("push-only");
+    await expect(drivers.checkEvaluation!({
+      experiment: { ...expStub, benchmarkId: "frac-bench", evalEnvironment: "platform_mirror",
+        runtime: { ...expStub.runtime, model_id: "default-model" } },
+      source: source("src-1", "p1"),
+    })).rejects.toThrow("explicit evaluation model");
     await drivers.evaluateSide!({
       experiment: expStub,
       source: source("src-1", "p1"),
@@ -620,7 +693,7 @@ describe("harbor compatibility layer", () => {
     expect(out.case_scores[0]?.score).toBe(97.95);
     expect(out.metrics.tokens).toEqual({ input: 2400, output: 300 });
 
-    for (fault of ["missing", "exception", "unfinished", "extra", "trajectory"]) {
+    for (fault of ["missing", "invalid", "exception", "unfinished", "extra", "trajectory"]) {
       await expect(evaluate(), fault).rejects.toMatchObject({ code: "source_unavailable" });
     }
 

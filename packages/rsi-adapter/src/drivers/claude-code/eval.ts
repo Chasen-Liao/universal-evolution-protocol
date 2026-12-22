@@ -80,7 +80,6 @@ export function claudeDockerCommand(input: {
   work: string;
   home: string;
   tmp: string;
-  prompt: string;
   user?: string;
   env?: NodeJS.ProcessEnv;
 }): EvalBackendCommand {
@@ -126,7 +125,7 @@ export function claudeDockerCommand(input: {
       "json",
       "--permission-mode",
       "bypassPermissions",
-      input.prompt,
+      // The shared runner sends the prompt on stdin. Never repeat it in argv.
     ],
   };
 }
@@ -135,13 +134,12 @@ export function claudeDockerBackend(input: { image: string }): EvalBackend {
   const { user } = claudeContainerUser();
   return {
     kind: "docker",
-    command: ({ work, home, tmp, prompt }) =>
+    command: ({ work, home, tmp }) =>
       claudeDockerCommand({
         image: input.image,
         work,
         home,
         tmp,
-        prompt: prompt ?? "",
         user,
       }),
   };

@@ -21,7 +21,11 @@ import { startRsiAdapter } from "./server.js";
 const USAGE = `penguin-rsi-adapter <serve|push-once|status|hook|spool-once|install-hooks|uninstall-hooks> [options]
 
 Options:
-  --driver                   Harness driver (penguin|codex|claude_code, default penguin; opencode is reserved)
+  --driver                   Harness driver (penguin|codex|claude_code|opencode, default penguin)
+  --opencode-data-dir        OpenCode data directory (default ~/.local/share/opencode)
+  --opencode-config-dir      OpenCode config directory (default ~/.config/opencode)
+  --opencode-db              OpenCode database file (default <data>/opencode.db, or OPENCODE_DB)
+  --opencode-eval-image      OpenCode isolation image (eval.run stays off unless this image is present)
   --penguin-eval-image       Penguin isolation image (default hiyouga/penguinharness:latest)
   --profile                  Profile subdirectory for state isolation
   --codex-home               Codex CLI home directory (default ~/.codex)
@@ -364,6 +368,16 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags["eval-image"] !== undefined ? { evalImage: flags["eval-image"] } : {}),
     ...(flags["penguin-eval-image"] !== undefined
       ? { penguinEvalImage: flags["penguin-eval-image"] }
+      : {}),
+    ...(flags["opencode-data-dir"] !== undefined
+      ? { opencodeDataDir: flags["opencode-data-dir"] }
+      : {}),
+    ...(flags["opencode-config-dir"] !== undefined
+      ? { opencodeConfigDir: flags["opencode-config-dir"] }
+      : {}),
+    ...(flags["opencode-db"] !== undefined ? { opencodeDbPath: flags["opencode-db"] } : {}),
+    ...(flags["opencode-eval-image"] !== undefined
+      ? { opencodeEvalImage: flags["opencode-eval-image"] }
       : {}),
     ...(flags.host !== undefined ? { host: flags.host } : {}),
     ...(port !== undefined ? { port } : {}),

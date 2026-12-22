@@ -1,12 +1,11 @@
 /**
- * Harness names the adapter knows. `opencode` is a registration slot: a valid name that is
- * not implemented. Auto selection stays Codex when the CLI answers, otherwise Penguin.
+ * Auto selection prefers Codex when available and otherwise uses Penguin.
  */
 export const HARNESS_DRIVER_NAMES = ["penguin", "codex", "claude_code", "opencode"] as const;
 
 export type HarnessDriverName = (typeof HARNESS_DRIVER_NAMES)[number];
 
-export const IMPLEMENTED_DRIVER_NAMES = ["penguin", "codex", "claude_code"] as const;
+export const IMPLEMENTED_DRIVER_NAMES = HARNESS_DRIVER_NAMES;
 
 export type ImplementedDriverName = (typeof IMPLEMENTED_DRIVER_NAMES)[number];
 

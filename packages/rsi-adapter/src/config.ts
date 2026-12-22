@@ -14,6 +14,7 @@ import {
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
 import { HARNESS_DRIVER_NAMES, isHarnessDriverName, type HarnessDriverName } from "./drivers/names.js";
+import { resolveOpenCodeLocations } from "./drivers/opencode/paths.js";
 
 export const FULL_VISIBILITY: VisibilityMap = {
   messages: "available",
@@ -48,6 +49,7 @@ export interface AdapterOptions {
   driver?: AdapterDriverKind;
   profile?: string;
   codexHome?: string;
+  codexRepos?: Record<string, { root: string; skills?: boolean }>;
   host?: string;
   port?: number;
   stateDir?: string;
@@ -70,10 +72,15 @@ export interface AdapterOptions {
   trustedPublisherKeysFile?: string;
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
+  strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
   claudeEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir?: string;
+  opencodeConfigDir?: string;
+  opencodeDbPath?: string;
+  opencodeEvalImage?: string;
   /** Claude Code config directory. Defaults to `CLAUDE_CONFIG_DIR` or `~/.claude`. */
   claudeConfigDir?: string;
 }
@@ -82,6 +89,7 @@ export interface AdapterConfig {
   driver: AdapterDriverKind;
   profile?: string;
   codexHome: string;
+  codexRepos?: Record<string, { root: string; skills?: boolean }>;
   host: string;
   port: number;
   stateDir: string;
@@ -102,10 +110,17 @@ export interface AdapterConfig {
   trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
+  strictWrites?: boolean;
   evalImage?: string;
   penguinEvalImage?: string;
   claudeEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir: string;
+  opencodeConfigDir: string;
+  /** Null when OpenCode is pointed at `:memory:` and there is no database file. */
+  opencodeDbPath: string | null;
+  opencodeSkillsDir: string;
+  opencodeEvalImage?: string;
   claudeConfigDir: string;
 }
 
@@ -135,6 +150,13 @@ export function resolveConfig(
       blankToUndefined(env.CODEX_HOME) ??
       defaultCodexHome(),
   );
+  const opencode = resolveOpenCodeLocations({
+    dataDir:
+      blankToUndefined(options.opencodeDataDir) ?? blankToUndefined(env.RSI_OPENCODE_DATA_DIR),
+    configDir: blankToUndefined(options.opencodeConfigDir),
+    dbPath: blankToUndefined(options.opencodeDbPath),
+    env,
+  });
   const claudeConfigDir = path.resolve(
     blankToUndefined(options.claudeConfigDir) ??
       blankToUndefined(env.RSI_ADAPTER_CLAUDE_CONFIG_DIR) ??
@@ -155,6 +177,8 @@ export function resolveConfig(
       env.RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE,
       "RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE",
     );
+  const strictWrites = options.strictWrites ??
+    readStrictBoolean(env.RSI_ADAPTER_STRICT_WRITES, "RSI_ADAPTER_STRICT_WRITES") ?? false;
   const requirePublishGrant =
     options.requirePublishGrant ??
     readStrictBoolean(
@@ -166,13 +190,16 @@ export function resolveConfig(
   const defaultSource =
     driver === "codex"
       ? defaultCodexSourceId(codexHome, profile)
-      : driver === "claude_code"
-        ? defaultClaudeSourceId(claudeConfigDir, profile)
-        : defaultSourceId(penguinDataDir, profile);
+      : driver === "opencode"
+        ? defaultOpenCodeSourceId(opencode.dataDir, profile)
+        : driver === "claude_code"
+          ? defaultClaudeSourceId(claudeConfigDir, profile)
+          : defaultSourceId(penguinDataDir, profile);
   return {
     driver,
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
+    ...(driver === "codex" ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
     claudeConfigDir,
     host,
     port,
@@ -193,6 +220,7 @@ export function resolveConfig(
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
+    strictWrites,
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
     penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
@@ -200,6 +228,11 @@ export function resolveConfig(
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
+    opencodeDataDir: opencode.dataDir,
+    opencodeConfigDir: opencode.configDir,
+    opencodeDbPath: opencode.dbPath,
+    opencodeSkillsDir: opencode.skillsDir,
+    opencodeEvalImage: blankToUndefined(options.opencodeEvalImage ?? env.RSI_OPENCODE_EVAL_IMAGE),
   };
 }
 
@@ -210,6 +243,24 @@ function normalizePathForHash(dirPath: string): string {
 
 function defaultCodexHome(): string {
   return path.join(os.homedir(), ".codex");
+}
+
+function parseCodexRepos(raw?: string): NonNullable<AdapterConfig["codexRepos"]> {
+  if (!raw?.trim()) return {};
+  try {
+    const repos = JSON.parse(raw);
+    if (repos && typeof repos === "object" && !Array.isArray(repos)) return repos;
+  } catch {
+    // Do not include the configured filesystem paths in errors.
+  }
+  throw new Error("RSI_ADAPTER_CODEX_REPOS must be a JSON object keyed by repository ID.");
+}
+
+function defaultOpenCodeSourceId(dataDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`opencode\0${os.hostname()}\0${normalizePathForHash(dataDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `opencode-${digest.slice(0, 16)}`;
 }
 
 function defaultClaudeConfigDir(): string {

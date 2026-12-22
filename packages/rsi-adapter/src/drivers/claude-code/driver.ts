@@ -112,10 +112,12 @@ export class ClaudeCodeDriver implements HarnessDriver {
     if (typeof req.session_id !== "string" || req.session_id === "") {
       throw new RsiError("invalid_request", "session_id is required.", { phase: "pull_traces" });
     }
+    // A cached snapshot is valid only for the same transcript version and visibility policy.
+    const cacheKey = (version: string) => version + ":" + JSON.stringify(config.visibility);
     const existing = db.queue.getSession(config.sourceId, req.session_id);
     if (existing !== null && existsSync(existing.rolloutPath)) {
       const state = await claudeFileState(existing.rolloutPath);
-      if (state !== null && state.size === existing.byteOffset && state.identity === existing.fileIdentity) {
+      if (state !== null && state.size === existing.byteOffset && cacheKey(state.identity) === existing.fileIdentity) {
         const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
         if (snapshot !== null) return { snapshot };
       }
@@ -134,6 +136,10 @@ export class ClaudeCodeDriver implements HarnessDriver {
     });
     const startedAt = normalized.startedAt ?? new Date(session.mtimeMs).toISOString();
     const updatedAt = normalized.updatedAt ?? new Date(session.mtimeMs).toISOString();
+    const visibility = { ...normalized.visibility };
+    for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
+      if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
+    }
     const result = await this.capture.captureSession({
       sourceId: config.sourceId,
       sessionId: session.sessionId,
@@ -146,13 +152,13 @@ export class ClaudeCodeDriver implements HarnessDriver {
       startedAtSource: "transcript",
       updatedAt,
       status: "unknown",
-      visibility: normalized.visibility,
+      visibility,
       gaps: normalized.gaps,
       ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
       integrity: { dropped_lines: normalized.droppedLines, torn_tail: normalized.tornTail },
       homeRef: config.claudeConfigDir,
       rolloutPath: session.filePath,
-      fileIdentity: read.identity,
+      fileIdentity: cacheKey(read.identity),
       byteOffset: read.byteOffset,
       records: normalized.records,
       captureState: "active",

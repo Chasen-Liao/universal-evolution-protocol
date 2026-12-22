@@ -4,13 +4,10 @@ const API_BASE = embedded ? "../api/workbench" : "./api/main/workbench";
 
 const field = (id) => (isBrowser ? document.getElementById(id) : null);
 
-const environment = field("environment");
-const workbench = field("workbench");
-const headerMeta = field("header-meta");
 const notice = field("notice");
 const drawer = field("case-drawer");
 const targetDrawer = field("target-drawer");
-const canvasView = field("astra") ? createAstra() : null;
+const canvasView = field("rsi-workbench") ? createWorkbench() : null;
 
 const l3Dialog = field("l3-dialog");
 const l3Form = field("l3-form");
@@ -28,7 +25,6 @@ const agentOnboardDialog = field("agent-onboard-dialog");
 const jsonInput = field("import-json");
 const folderInput = field("import-folder");
 
-const UI_STORE_KEY = "rsi-wb-ui";
 const RSI_UP_CMD = "penguin exec rsi.up";
 const CODEX_SMOKE_PROMPT = "请检查当前工作目录的主要文件并给出三行总结。";
 
@@ -75,8 +71,6 @@ const esc = (v) =>
 const pretty = (v) => JSON.stringify(v, null, 2);
 const scoreText = (v) => Number.isFinite(v) ? Number(v.toFixed(2)) + " 分" : "—";
 const badge = (text, type = "") => `<span class="badge ${type}">${esc(text)}</span>`;
-const button = (text, action, opts = {}) =>
-  `<button type="button" class="button ${opts.style ?? ""}" data-action="${action}"${opts.disabled ? " disabled" : ""}>${esc(text)}</button>`;
 const spec = (name, value) => `<div><dt>${esc(name)}</dt><dd>${value}</dd></div>`;
 const code = (v) => `<code>${esc(v)}</code>`;
 const option = (v, label, sel = false) =>
@@ -111,22 +105,26 @@ const STAGES = [
 
 let state = null;
 let signature = "";
-let selectedStageIdx = 0;
 let userStageSelection = { stateKey: "", idx: 0 };
 let activeEventSource = null;
 let subscribedRunId = null;
-let sseEvents = [];
 let toastTimer = null;
 let pollTimer = null;
+let pollTickCount = 0;
+let leaseActive = false;
+let hydratingStack = false;
+let autoBootAttempted = false;
+const WB_CLIENT_ID = `wb-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
 let actionPending = false;
 let refreshInFlight = null;
 let deferredRefresh = false;
-let activeView = "experiments";
 let sessionsSkillFilter = "";
 const selectedSessionKeys = new Set();
-const expandedSessionDetails = new Map();
+// Remember explicit choices, never retain full transcripts in the list.
+const selectedTraceTurns = new Map();
 let extractedTurnsByIdx = [];
 let extractedPresetSkill = "";
+let pendingSeedSessionIds = [];
 
 function buildAgentOnboardingPrompt(opts = {}) {
   const harnessType = opts.harnessType || "claude_code";
@@ -136,83 +134,46 @@ function buildAgentOnboardingPrompt(opts = {}) {
     `${harnessType.replace(/_/g, "-")}-local`;
   const l3Url = state?.connection?.l3_url || "http://127.0.0.1:7373";
   return [
-    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），自动拉起所需服务，并将我们刚刚的所有对话记录和本地 Skills 上传过去，以便我在 RSI 工作台中挑选 Skill 并开展进化实验。请直接在终端执行以下 3 步：`,
+    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），并将我们刚刚的会话轨迹（包括卡顿步骤、耗时或工具调用记录）以及用到的本地 Skill 导入 UEP，以便进行诊断与 RSI 优化。`,
     "",
-    "### 步骤 1：确认或拉起本机 RSI 服务栈",
-    `先检查 \`${l3Url}/healthz\` 是否在线；若未运行，优先执行 \`penguin exec rsi.up\`（或检查 \`~/.penguin/rsi-server/admin-token\`）。`,
+    "### 方式 A：使用内置 `$uep` Skill CLI（推荐）",
+    "如果当前仓库包含 `skills/uep/scripts/uep.mjs`：",
+    "```bash",
+    "# 1. 将当前会话导出为轻量 JSON（含 session_id、active_skills、summary、records）并导入：",
+    `node skills/uep/scripts/uep.mjs import-session ${sourceId} ./session.json`,
+    "# 2. 导入公有题库目录或编写 mini-bench JSON：",
+    "node skills/uep/scripts/uep.mjs import-bench mini-bench-v1 ./mini-bench.json",
+    "# 3. 用本地 Skill、种子会话和 pareto 门禁创建实验。启动评测需另行授权。",
+    `node skills/uep/scripts/uep.mjs create ${sourceId} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
+    "```",
     "",
-    "### 步骤 2：整理刚刚的对话与本地 Skills 写入临时文件",
-    "回顾我们刚刚的完整对话（所有用户提问、你的关键执行动作与最终回答），并扫描当前项目与用户目录下的 Skills（如 `.claude/skills/*/SKILL.md`、`~/.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`、`~/.codex/skills/*/SKILL.md`），用 Node 写入临时文件：",
+    "### 方式 B：零依赖直连 `/console/v1/sessions/import` 上传当前对话",
+    "若在外部工作目录运行，可直接读取本机 `~/.penguin/rsi-server/workbench-handoff.json` 上传会话：",
     "```bash",
     "node -e '",
     'const fs = require("node:fs"), os = require("node:os"), path = require("node:path");',
-    "const payload = {",
-    `  source_id: ${JSON.stringify(sourceId)},`,
-    `  harness_type: ${JSON.stringify(harnessType)},`,
-    "  workspace: process.cwd(),",
-    '  session_id: "sess-" + Date.now(),',
-    '  active_skills: ["<填入本次对话用到或本地发现的 Skill 名称>"],',
-    '  skill_dirs: ["<可选：本地包含 SKILL.md 的 Skill 目录路径>"],',
-    "  messages: [",
-    '    { role: "user", text: "<填入用户刚才的提问>" },',
-    '    { role: "assistant", text: "<填入你的执行过程与最终回答>" }',
-    "  ]",
-    "};",
-    'fs.writeFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), JSON.stringify(payload, null, 2));',
-    "'",
-    "```",
-    "",
-    "### 步骤 3：执行以下零依赖同步脚本上传对话与 Skills 到 RSI 工作台",
-    "```bash",
-    "node -e '",
-    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), crypto = require("node:crypto"), cp = require("node:child_process");',
     "(async () => {",
     '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
-    `  const l3 = ${JSON.stringify(l3Url)};`,
-    '  const ok = await fetch(l3 + "/healthz").then(r => r.ok).catch(() => false);',
-    '  if (!ok) { try { cp.execSync("penguin exec rsi.up", { stdio: "inherit" }); } catch {} }',
-    '  const raw = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), "rsi-agent-upload.json"), "utf8"));',
-    '  raw.active_skills = Array.isArray(raw.active_skills) ? raw.active_skills.filter(Boolean) : [];',
-    '  const codexSkills = path.join(os.homedir(), ".codex", "skills");',
-    "  for (const dir of raw.skill_dirs || []) {",
-    '    if (dir && fs.existsSync(path.join(dir, "SKILL.md"))) {',
-    "      const name = path.basename(dir);",
-    "      const dest = path.join(codexSkills, name);",
-    "      if (path.resolve(dir) !== path.resolve(dest)) fs.cpSync(dir, dest, { recursive: true, force: true });",
-    "      if (!raw.active_skills.includes(name)) raw.active_skills.push(name);",
-    "    }",
-    "  }",
-    '  const adminTok = (process.env.RSI_ADMIN_TOKEN || fs.readFileSync(path.join(home, "admin-token"), "utf8")).trim();',
-    '  const jcs = (v) => Array.isArray(v) ? "[" + v.map(jcs).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + jcs(v[k])).join(",") + "}" : JSON.stringify(v);',
-    '  const sha = (p, b) => crypto.createHash("sha256").update(p).update(b).digest("hex");',
-    '  const post = (u, tok, b) => fetch(l3 + u, { method: "POST", headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());',
-    '  await post("/admin/v1/sources", adminTok, { source_id: raw.source_id, project_id: "default_project", harness_type: raw.harness_type || "codex", access_level: "gray_box", connection_modes: ["push", "pull"], endpoint_url: "http://127.0.0.1:7374" });',
-    '  const tokRes = await post("/admin/v1/sources/" + encodeURIComponent(raw.source_id) + "/tokens", adminTok, { role: "ingest", name: "agent-upload", scopes: ["traces:push"] });',
-    "  const now = new Date().toISOString();",
-    '  const records = (raw.messages || []).map((m, i) => ({ id: "msg_" + (i + 1), ts: m.ts || now, type: "model_msg", payload: { role: m.role || "user", text: String(m.text || m.content || "") } }));',
-    '  const vis = { messages: "available", tool_calls: "available", skill_usage: "available", subagents: "available", raw_log: "unavailable" };',
-    '  const meta = { session_id: raw.session_id, source_id: raw.source_id, harness_type: raw.harness_type || "codex", normalization: "normalized", ...(raw.workspace ? { workspace: raw.workspace } : {}), started_at: now, started_at_source: "agent_ingest", status: "idle", visibility: vis };',
-    '  const snap = { ...meta, updated_at: now, revision: 1, content_sha256: sha("rsi-session-v1\\0", jcs(records)), metadata_sha256: sha("rsi-metadata-v1\\0", jcs(meta)), ...(raw.active_skills.length ? { active_skills: raw.active_skills } : {}), records };',
-    '  const res = await post("/v1/traces/push", tokRes.secret, { mode: "snapshot", source_id: raw.source_id, snapshot: snap });',
-    '  console.log("RSI Workbench synced:", JSON.stringify({ source_id: raw.source_id, session_id: raw.session_id, active_skills: raw.active_skills, status: res.status }));',
-    "}).catch(e => { console.error(e); process.exit(1); });'",
+    '  const handoff = JSON.parse(fs.readFileSync(path.join(home, "workbench-handoff.json"), "utf8"));',
+    `  const sourceId = handoff.source_id || ${JSON.stringify(sourceId)};`,
+    '  const sessionId = "sess-" + Date.now();',
+    "  const res = await fetch(handoff.l3_url + \"/console/v1/sessions/import\", {",
+    '    method: "POST",',
+    '    headers: { authorization: "Bearer " + handoff.console_token, "content-type": "application/json" },',
+    "    body: JSON.stringify({",
+    "      source_id: sourceId,",
+    "      session_id: sessionId,",
+    '      active_skills: ["<填入用到的 Skill 名称>"],',
+    "      records: [",
+    '        { id: "r1", ts: new Date().toISOString(), type: "model_msg", payload: { role: "user", type: "text", text: "<填入用户任务>" } },',
+    '        { id: "r2", ts: new Date().toISOString(), type: "model_msg", payload: { role: "assistant", type: "text", text: "<填入执行过程与瓶颈说明>" } }',
+    "      ]",
+    "    })",
+    "  }).then(r => r.json());",
+    '  console.log("Session imported:", JSON.stringify(res));',
+    "})().catch(e => { console.error(e); process.exit(1); });'",
     "```",
   ].join("\n");
-}
-
-function loadUiState() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(UI_STORE_KEY) || "{}");
-    if (raw.activeView === "sessions" || raw.activeView === "experiments") {
-      activeView = raw.activeView;
-    }
-  } catch {}
-}
-
-function saveUiState() {
-  try {
-    localStorage.setItem(UI_STORE_KEY, JSON.stringify({ activeView }));
-  } catch {}
 }
 
 function skillNameOf(entry) {
@@ -247,11 +208,7 @@ function shortSessionId(id) {
 }
 
 function sessionRowKey(sess) {
-  return `${sess.source_id}::${sess.session_id}`;
-}
-
-function detailRowDomId(key) {
-  return `detail-${String(key).replace(/[^A-Za-z0-9._-]/g, "_")}`;
+  return JSON.stringify([sess.source_id, sess.session_id]);
 }
 
 async function copyText(text) {
@@ -264,12 +221,26 @@ async function copyText(text) {
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
     ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
+    const parent = document.querySelector("dialog[open]") || document.body;
+    const focused = document.activeElement;
+    parent.appendChild(ta);
+    let copied = false;
+    try {
+      ta.select();
+      copied = document.execCommand("copy");
+    } catch {
+      // Some embedded browsers deny both clipboard APIs.
+    } finally {
+      ta.remove();
+      focused?.focus({ preventScroll: true });
+    }
+    if (!copied) {
+      announce("无法访问剪贴板，请手动选择并复制。");
+      return false;
+    }
   }
   announce("已复制到剪贴板");
+  return true;
 }
 
 function benchStampId() {
@@ -279,47 +250,66 @@ function benchStampId() {
 }
 
 function extractConversationTurns(records) {
-  if (!Array.isArray(records)) return { turns: [], toolCount: 0 };
   const turns = [];
+  const prelude = [];
   let toolCount = 0;
-  let currentTurn = null;
-  for (const rec of records) {
+  let current;
+  for (const rec of Array.isArray(records) ? records : []) {
     if (!rec || typeof rec !== "object") continue;
     const body = rec.payload ?? rec.body ?? rec;
-    if (typeof body !== "object" || body === null) continue;
+    if (!body || typeof body !== "object") continue;
     const kind = rec.type ?? body.type;
-    if (kind === "model_msg" && body.type === "tool_call") {
-      toolCount += 1;
-      if (currentTurn) currentTurn.toolCount += 1;
+    const timestamp = rec.timestamp ?? rec.ts;
+    const events = current?.events ?? prelude;
+    if (body.type === "tool_call" || kind === "tool_call") {
+      const name = typeof body.name === "string" && body.name ? body.name : "未记录工具名称";
+      toolCount++;
+      current?.tools.push(name);
+      events.push({ type: "tool", name, timestamp });
       continue;
     }
-    const role = body.role;
-    const text =
-      typeof body.text === "string" && body.text.trim()
-        ? body.text.trim()
-        : typeof body.content === "string" && body.content.trim()
-          ? body.content.trim()
-          : "";
+    // Limit review to user-visible text and tool names, never arguments, results or reasoning.
+    if (body.type && !["text", "message", "model_msg"].includes(body.type)) continue;
+    if (kind && !["text", "message", "model_msg"].includes(kind)) continue;
+    const text = [body.text, body.content].find((v) => typeof v === "string" && v.trim())?.trim();
     if (!text) continue;
-    if (role === "user" || (kind === "model_msg" && role === undefined)) {
-      currentTurn = { userText: text, assistantText: "", toolCount: 0 };
-      turns.push(currentTurn);
-    } else if (role === "assistant" && currentTurn) {
-      currentTurn.assistantText = currentTurn.assistantText
-        ? `${currentTurn.assistantText}\n${text}`
-        : text;
+    if (body.role === "user" || (kind === "model_msg" && body.role === undefined)) {
+      current = { userText: text, assistantText: "", tools: [], events: [], timestamp };
+      turns.push(current);
+    } else if (body.role === "assistant") {
+      events.push({ type: "assistant", text, timestamp });
+      if (current) current.assistantText += (current.assistantText ? "\n" : "") + text;
     }
   }
-  return { turns, toolCount };
+  return { turns, toolCount, prelude };
 }
 
-function firstUserStatementFromRecords(records) {
-  const { turns } = extractConversationTurns(records);
-  return turns[0]?.userText || "";
+function traceContext(text) {
+  if (/^# AGENTS\.md instructions\b/i.test(text)) return "项目指令";
+  if (/^<environment_context>[\s\S]*<\/environment_context>$/.test(text)) return "环境信息";
+  return "";
 }
 
-function starterRubricFromSession(detail, statement, assistantReply = "") {
-  const { toolCount } = extractConversationTurns(detail?.records);
+function traceTurnIndex(session, turns) {
+  const saved = selectedTraceTurns.get(sessionRowKey(session));
+  if (saved && saved.revision === (session.stored_revision ?? session.updated_at) && turns[saved.index]) {
+    return saved.index;
+  }
+  return Math.max(0, turns.findIndex((turn) => !traceContext(turn.userText)));
+}
+
+async function readTrace(session, signal) {
+  const data = await api(
+    `/sessions/${encodeURIComponent(session.source_id)}/${encodeURIComponent(session.session_id)}`,
+    { signal },
+  );
+  const trace = extractConversationTurns(data.records);
+  return { ...trace, index: traceTurnIndex(session, trace.turns), evidence: data.session?.target_evidence ?? [] };
+}
+
+function starterRubricFromTurn(turn) {
+  const { userText: statement, assistantText: assistantReply, tools = [] } = turn ?? {};
+  const toolCount = tools.length;
   let rubric = "根据用户需求准确完成任务，输出清晰、无多余破坏性改动。";
   if (toolCount > 0) rubric += `\n（观测到约 ${toolCount} 次工具调用。）`;
   if (assistantReply) {
@@ -339,6 +329,11 @@ function collectTargetsByKind(kindFilter = "") {
   });
 }
 
+function targetChoice(target) {
+  return target.scope && target.scope !== "default"
+    ? JSON.stringify([target.scope, target.target_id]) : target.target_id;
+}
+
 function syncExpSkillFields(presetTarget) {
   const kindSelect = field("exp-target-kind");
   const select = field("exp-skill-select");
@@ -346,7 +341,10 @@ function syncExpSkillFields(presetTarget) {
   const customWrap = field("exp-skill-custom-wrap");
   const trimmedPreset = typeof presetTarget === "string" ? presetTarget.trim() : "";
 
-  if (trimmedPreset.startsWith("prompt:") && kindSelect) {
+  const preset = collectTargetsByKind().find((t) => targetChoice(t) === trimmedPreset);
+  if (preset && kindSelect && ["skill", "prompt", "loop"].includes(preset.kind)) {
+    kindSelect.value = preset.kind;
+  } else if (trimmedPreset.startsWith("prompt:") && kindSelect) {
     kindSelect.value = "prompt";
   } else if (trimmedPreset.startsWith("loop:") && kindSelect) {
     kindSelect.value = "loop";
@@ -361,15 +359,22 @@ function syncExpSkillFields(presetTarget) {
 
   for (const t of discoveredTargets) {
     const tid = t.target_id;
-    if (!seenValues.has(tid)) {
-      seenValues.add(tid);
+    if (t.capabilities?.experiment === false || t.kind === "context_memory") continue;
+    const value = targetChoice(t);
+    if (!seenValues.has(value)) {
+      seenValues.add(value);
       const gen = t.current_version?.generation ?? 0;
-      optionsList.push({ value: tid, label: `${tid} (gen ${gen})` });
+      const [skill, section] = tid.split("#");
+      const group = currentKind === "skill" && skill.startsWith("skill:") ? skill : "";
+      const label = group ? (section ? "章节 · " + section : "整个 Skill") : tid;
+      optionsList.push({ value, group, label: `${label} · ${t.scope || "default"} (gen ${gen})` });
     }
   }
 
   if (currentKind === "skill") {
     for (const n of collectSkillNames(state?.recent_sessions ?? [])) {
+      if (discoveredTargets.some((t) => (t.scope || "default") === "default" &&
+          t.target_id === "skill:" + n && t.capabilities?.experiment === false)) continue;
       if (!seenValues.has(n) && !seenValues.has(`skill:${n}`)) {
         seenValues.add(n);
         optionsList.push({ value: n, label: `skill:${n}` });
@@ -396,10 +401,18 @@ function syncExpSkillFields(presetTarget) {
   }
 
   const useCustomOnly = optionsList.length === 0;
-  select.innerHTML = [
-    ...optionsList.map((o) => option(o.value, o.label)),
-    option("__custom__", "手动输入自定义 Target ID / Skill…"),
-  ].join("");
+  const groups = new Map();
+  for (const item of optionsList) {
+    const key = item.group || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  select.innerHTML = [...groups].map(([group, items]) => {
+    const choices = items.map((item) =>
+      option(item.value, group ? group.slice(6) + " / " + item.label : item.label),
+    ).join("");
+    return group ? `<optgroup label="${esc(group)}">${choices}</optgroup>` : choices;
+  }).join("") + option("__custom__", "手动输入自定义 Target ID / Skill…");
 
   const presetKnown = trimmedPreset !== "" && seenValues.has(trimmedPreset);
   const presetCustom = trimmedPreset !== "" && !presetKnown;
@@ -419,12 +432,28 @@ function syncExpSkillFields(presetTarget) {
 }
 
 function resolvedExpTargetPayload() {
+  const health = state?.active_source_health;
+  if (field("exp-env")?.value === "target_harness" && health?.info?.capabilities?.eval?.run === false) {
+    throw new Error("此来源不支持本机评测，请选择服务端隔离容器。");
+  }
   const kind = field("exp-target-kind")?.value || "skill";
   const select = field("exp-skill-select");
   const raw =
     select && select.value === "__custom__"
       ? field("exp-skill-custom").value.trim()
       : (select?.value || field("exp-skill-custom").value || "").trim();
+  if (select?.value !== "__custom__" && raw.startsWith("[")) {
+    const target = collectTargetsByKind(kind).find((t) => targetChoice(t) === raw);
+    if (!target || target.capabilities?.experiment === false || target.kind === "context_memory") {
+      throw new Error("目标已变化或只读，请重新选择。");
+    }
+    return { scope: target.scope, target_id: target.target_id, target_kind: target.kind };
+  }
+  if (raw.startsWith("context_memory:") || raw.startsWith("[") ||
+      collectTargetsByKind().some((t) => (t.scope || "default") === "default" &&
+        t.target_id === (raw.includes(":") ? raw : kind + ":" + raw) && t.capabilities?.experiment === false)) {
+    throw new Error("目标不可用于实验，请重新选择。");
+  }
   if (
     raw.startsWith("skill:") ||
     raw.startsWith("prompt:") ||
@@ -440,6 +469,7 @@ function resolvedExpTargetPayload() {
 }
 
 function announce(msg) {
+  (document.querySelector("dialog[open]") || field("rsi-workbench")).appendChild(notice);
   notice.textContent = msg;
   notice.hidden = false;
   clearTimeout(toastTimer);
@@ -450,6 +480,7 @@ function announce(msg) {
 
 async function api(route, opts = {}) {
   const res = await fetch(API_BASE + route, {
+    signal: opts.signal,
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
     headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -472,28 +503,93 @@ async function syncLocalSessions(silent = false) {
   return res;
 }
 
-async function startLocalRsiStack() {
-  announce("正在通过插件启动本机 RSI 栈…");
+async function sendStackHeartbeat() {
+  if (!isBrowser) return;
   try {
-    const res = await fetch("/api/rsi-workbench/stack/up", {
+    const res = await fetch("/api/rsi-workbench/stack/heartbeat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: "{}",
+      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
     });
-    const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const detail = payload?.detail || payload?.error?.message || `HTTP ${res.status}`;
-      throw new Error(detail);
+      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
+    }
+  } catch {
+    try {
+      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
+    } catch {
+      // Non-fatal when running standalone outside Penguin plugin host.
+    }
+  }
+}
+
+function releaseStackLease() {
+  if (!isBrowser) return;
+  const payload = JSON.stringify({ clientId: WB_CLIENT_ID });
+  for (const target of [`${API_BASE}/stack/release`, "/api/rsi-workbench/stack/release"]) {
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        const blob = new Blob([payload], { type: "application/json" });
+        if (navigator.sendBeacon(target, blob)) {
+          continue;
+        }
+      }
+    } catch {
+      // Fall back to keepalive fetch below.
+    }
+    try {
+      void fetch(target, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Ignore teardown network errors.
+    }
+  }
+}
+
+async function startLocalRsiStack(opts = {}) {
+  const silent = Boolean(opts.silent);
+  if (hydratingStack) return;
+  hydratingStack = true;
+  leaseActive = true;
+  canvasView?.render();
+  if (!silent) announce("正在通过插件启动本机 RSI 栈…");
+  try {
+    let res = await fetch("/api/rsi-workbench/stack/up", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
+    }).catch(() => null);
+    let payload = res ? await res.json().catch(() => ({})) : {};
+    if (!res || !res.ok) {
+      payload = await api("/stack/up", {
+        method: "POST",
+        body: { clientId: WB_CLIENT_ID },
+      });
+    } else if (payload?.ok === false) {
+      throw new Error(payload.detail || "RSI stack did not start");
     }
     if (payload?.ok === false) {
       throw new Error(payload.detail || "RSI stack did not start");
     }
+    await api("/connection/use-local", { method: "POST", body: {} }).catch(() => null);
     await syncLocalSessions(true).catch(() => null);
-    announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+    if (!silent) {
+      announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+    }
+    signature = "";
     await refresh(true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
+    if (!silent) {
+      announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
+    }
+  } finally {
+    hydratingStack = false;
+    canvasView?.render();
   }
 }
 
@@ -529,13 +625,17 @@ const STAGE_NEXT_PROMPTS = {
   },
 };
 
+function usableBenchmark(bench) {
+  return Array.isArray(bench.case_ids) && bench.case_ids.length >= 2;
+}
+
 function deriveReadiness(st) {
   const conn = st?.connection ?? {};
   const connected = Boolean(st?.configured && st?.session);
   const sources = st?.sources ?? [];
   const hasSource = sources.length > 0;
   const sourceHealthy = Boolean(st?.active_source_health?.ok);
-  const benchmarks = st?.benchmarks ?? [];
+  const benchmarks = (st?.benchmarks ?? []).filter(usableBenchmark);
   const hasBenchmark = benchmarks.length > 0;
 
   const skillSet = new Set();
@@ -560,7 +660,7 @@ function deriveReadiness(st) {
       actions: connected
         ? []
         : [
-            { label: "一键启动本机 RSI", action: "start-local-rsi", style: "primary" },
+            { label: "启动本机 RSI", action: "start-local-rsi", style: "primary" },
             ...(conn.handoff_available
               ? [{ label: "连接本机 RSI", action: "use-local-l3", style: "quiet" }]
               : []),
@@ -574,7 +674,7 @@ function deriveReadiness(st) {
       done: hasSource,
       statusLabel: hasSource ? (sourceHealthy ? "已就绪" : "已注册") : "待注册",
       detail: hasSource
-        ? `发现 ${skillCount} 个 Skills，${targetCount} 个可进化 Targets`
+        ? `发现 ${skillCount} 个 Skills，${targetCount} 个 Targets`
         : "注册要优化的本地 Agent 来源以扫描 Skills 与 Targets。",
       actions: !connected
         ? []
@@ -614,6 +714,13 @@ function deriveReadiness(st) {
   };
 }
 
+function stageFeaturesFor(exp) {
+  const features = state?.session?.features ?? {};
+  const name = exp?.algorithm || "default";
+  const listed = (features.experiment_algorithms ?? []).find((item) => item.name === name);
+  return listed?.stages ?? features.experiment_stages ?? {};
+}
+
 function deriveRoundNextAction(exp, round, stageFeatures = {}) {
   if (!exp || !round) {
     return {
@@ -642,6 +749,19 @@ function deriveRoundNextAction(exp, round, stageFeatures = {}) {
       ctaLabel: "",
       ctaAction: "",
       ctaDisabled: true,
+    };
+  }
+
+  if (round.status === "no_change") {
+    return {
+      recommendedStageIdx: 1,
+      status: "no_change",
+      tone: "ok",
+      headline: "本轮无需改动",
+      detail: "诊断集全部通过，未生成候选，已跳过盲测。",
+      ctaLabel: "开启下一轮",
+      ctaAction: "next-round",
+      ctaDisabled: false,
     };
   }
 
@@ -724,21 +844,19 @@ function resolveSelectedStageIdx(exp, round, nextAction) {
   return userStageSelection.idx;
 }
 
+function closeSseSubscription() {
+  activeEventSource?.close();
+  activeEventSource = null;
+  subscribedRunId = null;
+}
+
 function syncSseSubscription() {
   const run = state?.active_experiment?.active_run;
   const runId = run && (run.status === "queued" || run.status === "running") ? run.run_id : null;
-  if (!runId) {
-    if (activeEventSource) {
-      activeEventSource.close();
-      activeEventSource = null;
-      subscribedRunId = null;
-    }
-    return;
-  }
   if (subscribedRunId === runId && activeEventSource) return;
-  if (activeEventSource) activeEventSource.close();
+  closeSseSubscription();
+  if (!runId) return;
   subscribedRunId = runId;
-  sseEvents = [];
   const es = new EventSource(`${API_BASE}/runs/${encodeURIComponent(runId)}/events`);
   activeEventSource = es;
   const handleEvent = (ev) => {
@@ -751,15 +869,9 @@ function syncSseSubscription() {
       data = trajectory.liveEvent(run, ev, data);
       canvasView.ingest(run, data);
     }
-    sseEvents.push({ type: ev.type, data, at: new Date().toLocaleTimeString() });
-    if (sseEvents.length > 80) sseEvents.shift();
-    const logEl = document.getElementById("sse-log");
-    if (logEl) logEl.innerHTML = renderSseLines();
     if (ev.type === "run.completed" || ev.type === "run.failed") {
-      es.close();
-      activeEventSource = null;
-      subscribedRunId = null;
-      void refresh(true);
+      closeSseSubscription();
+      if (!actionPending && !refreshInFlight?.selectionChanged && !isUserEditingMainDom()) void refresh(true);
     }
   };
   for (const name of [
@@ -776,513 +888,9 @@ function syncSseSubscription() {
   }
   es.onerror = () => {
     if (es !== activeEventSource) return;
-    if (es.readyState === EventSource.CLOSED) {
-      activeEventSource = null;
-      subscribedRunId = null;
-    }
+    if (es.readyState === EventSource.CLOSED) closeSseSubscription();
     canvasView?.interrupted();
   };
-}
-
-function renderSseLines() {
-  if (!sseEvents.length) return "等待 L3 SSE 事件流…";
-  return sseEvents
-    .map(
-      (ev) =>
-        `[${esc(ev.at)}] ${esc(ev.type)} ${esc(typeof ev.data === "string" ? ev.data : JSON.stringify(ev.data))}`,
-    )
-    .join("\n");
-}
-
-function renderHeader() {
-  if (!state?.configured) {
-    headerMeta.innerHTML = badge("L3 未连接", "warn");
-    return;
-  }
-  const sess = state.session;
-  const conn = state.connection;
-  if (!sess) {
-    headerMeta.innerHTML = `${badge(conn?.l3_url || "L3", "bad")} ${badge(conn?.error || "连接失败", "bad")}`;
-    return;
-  }
-  const handoffBadge = conn.source === "local_handoff" ? badge("本机自动连接", "info") : "";
-  const health = state.active_source_health;
-  const skillCount = collectSkillNames().length;
-  const targetCount = (state.active_source_targets ?? []).length;
-  const sessionCount = (state.recent_sessions ?? []).length;
-  const harnessBadges = [];
-  if (health?.ok) {
-    const src =
-      state.sources?.find((s) => s.source_id === state.selection?.selected_source_id) ??
-      state.sources?.[0];
-    const ht = src?.harness_type || "Adapter";
-    harnessBadges.push(
-      badge(`${ht} 在线`, "ok"),
-      badge(`${skillCount} Skills`),
-      ...(targetCount > 0 ? [badge(`${targetCount} Targets`, "info")] : []),
-      badge(`${sessionCount} 会话`),
-    );
-  }
-  headerMeta.innerHTML = [
-    badge(`L3: ${conn.l3_url}`, "ok"),
-    handoffBadge,
-    ...harnessBadges,
-    badge(`Project: ${sess.project_id}`, "info"),
-    sess.agent_id ? badge(`Agent: ${sess.agent_id}`) : badge("Project 级控制台"),
-  ]
-    .filter(Boolean)
-    .join("");
-}
-
-function renderEnvironment() {
-  const conn = state.connection ?? {};
-  const sess = state.session;
-  const sources = state.sources ?? [];
-  const selectedSourceId = state.selection?.selected_source_id;
-  const activeSource = sources.find((s) => s.source_id === selectedSourceId) ?? sources[0] ?? null;
-  const health = state.active_source_health;
-
-  const l3TechRows = [
-    conn.l3_url ? spec("服务地址", code(conn.l3_url)) : "",
-    sess ? spec("Scope", code((sess.scopes || []).join(", "))) : "",
-    sess?.proof_keys?.length
-      ? spec("Verifier 公钥", code(sess.proof_keys.map((k) => k.key_id).join(", ")))
-      : "",
-    sess?.publisher_keys?.length
-      ? spec("Publisher 公钥", code(sess.publisher_keys.map((k) => k.key_id).join(", ")))
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
-
-  const l3Card = `
-    <section class="panel stack">
-      <div class="panel-top">
-        <div><p class="eyebrow">步骤 1 / 环境</p><h2>进化服务</h2></div>
-        ${badge(sess ? "已连接" : state.configured ? "异常" : "待配置", sess ? "ok" : state.configured ? "bad" : "warn")}
-      </div>
-      ${
-        conn.l3_url
-          ? `<p class="muted">当前服务地址 ${code(conn.l3_url)}</p>`
-          : `<p class="muted">先启动本机进化服务或填写远程服务地址。</p>`
-      }
-      ${conn.error ? `<p class="callout error">${esc(conn.error)}</p>` : ""}
-      ${!state.configured && conn.disconnected ? `<p class="muted">已手动断开连接，不会自动回连本机交接文件。</p>` : ""}
-      <div class="actions">
-        ${!state.configured ? button("一键启动本机 RSI", "start-local-rsi", { style: "primary" }) : ""}
-        ${!state.configured && conn.handoff_available ? button("连接本机 RSI", "use-local-l3", { style: "quiet" }) : ""}
-        ${button(state.configured ? "更改连接" : "配置连接", "open-l3", { style: state.configured ? "quiet" : "primary" })}
-        ${state.configured ? button("断开", "remove-l3", { style: "quiet" }) : ""}
-      </div>
-      ${
-        l3TechRows
-          ? `<details class="tech-details"><summary>查看连接与密钥参数</summary><dl class="specs">${l3TechRows}</dl></details>`
-          : ""
-      }
-    </section>`;
-
-  const sourcePickerHtml = sources.length
-    ? `<label class="label">当前被测环境 (Source)<select id="source-select">
-        ${sources.map((s) => option(s.source_id, `${s.source_id} (${s.harness_type})`, s.source_id === activeSource?.source_id)).join("")}
-      </select></label>`
-    : `<p class="muted">暂无已注册的被测环境，请先注册一个 Source。</p>`;
-
-  const healthBadge = !health
-    ? ""
-    : health.ok
-      ? badge(health.mode === "push" ? "Push 就绪" : "Adapter 在线", "ok")
-      : badge(health.error?.code || "不可用", "bad");
-
-  const activeSkills = collectSkillNames(state?.recent_sessions ?? []);
-  const activeTargets = state.active_source_targets ?? [];
-  const sourceTechRows = activeSource
-    ? [
-        spec("访问级别", code(activeSource.access_level)),
-        spec("模式", code((activeSource.connection_modes || []).join(", "))),
-        activeSource.endpoint_url ? spec("Adapter URL", code(activeSource.endpoint_url)) : "",
-      ]
-        .filter(Boolean)
-        .join("")
-    : "";
-
-  const sourceCard = sess
-    ? `
-    <section class="panel stack">
-      <div class="panel-top">
-        <div><p class="eyebrow">步骤 2 / 被测对象</p><h2>被测环境与资产</h2></div>
-        ${healthBadge}
-      </div>
-      ${sourcePickerHtml}
-      ${
-        activeSource && (activeSkills.length || activeTargets.length)
-          ? `<p class="muted">点击任意 Skill 或 Target 可直接创建实验。</p>`
-          : ""
-      }
-      ${
-        activeSkills.length
-          ? `<div class="label">已发现 Skills (${activeSkills.length})<div class="skill-chips">${activeSkills
-              .map((name) => {
-                if (!name) return "";
-                return `<span class="skill-chip">
-            <button type="button" class="button link chip-action" data-action="pick-skill" data-skill="${esc(name)}">${esc(name)}</button>
-            <button type="button" class="button quiet chip-action" data-action="copy-skill-prompt" data-skill="${esc(name)}" title="复制测试提示词">复制</button>
-          </span>`;
-              })
-              .join("")}</div></div>`
-          : ""
-      }
-      ${
-        activeSource && activeTargets.length
-          ? `<div class="label">可进化 Targets (${activeTargets.length})<div class="skill-chips">${activeTargets
-              .slice(0, 18)
-              .map((t) => {
-                const tid = String(t.target_id || "");
-                if (!tid) return "";
-                const gen = t.current_version?.generation ?? 0;
-                return `<span class="skill-chip">
-            ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "")}
-            <button type="button" class="button link chip-action" data-action="pick-target" data-target="${esc(tid)}" title="以此 Target 创建实验">${esc(tid)}</button>
-            <small class="muted">g${esc(String(gen))}</small>
-            <button type="button" class="button quiet chip-action" data-action="inspect-target" data-target="${esc(tid)}" title="拉取并预览当前 Target 值">预览</button>
-          </span>`;
-              })
-              .join("")}</div></div>`
-          : ""
-      }
-      ${health && !health.ok && health.error ? `<p class="callout error">${esc(health.error.message)}</p>` : ""}
-      <div class="actions">
-        ${button("接入外部 Agent", "open-agent-onboard", { style: "primary" })}
-        ${button("注册 Source", "new-source", { style: "quiet" })}
-        ${activeSource ? button("编辑", "edit-source", { style: "quiet" }) : ""}
-        ${activeSource ? button("健康检查", "check-health", { style: "quiet" }) : ""}
-        ${activeSource ? button("删除", "delete-source", { style: "danger" }) : ""}
-      </div>
-      ${
-        sourceTechRows
-          ? `<details class="tech-details"><summary>查看来源配置参数</summary><dl class="specs">${sourceTechRows}</dl></details>`
-          : ""
-      }
-    </section>`
-    : "";
-
-  const benchmarks = state.benchmarks ?? [];
-  const benchCard = sess
-    ? `
-    <section class="panel stack">
-      <div class="panel-top">
-        <div><p class="eyebrow">步骤 3 / 题库</p><h2>测试题库 (${benchmarks.length})</h2></div>
-        <div class="actions">
-          ${!benchmarks.length ? button("一键导入示例题库", "import-starter-bench", { style: "primary" }) : ""}
-          ${button("导入题库", "open-benchmark", { style: "quiet" })}
-        </div>
-      </div>
-      ${
-        benchmarks.length
-          ? `<ul class="case-list">${benchmarks.map((b) => `<li><span><code>${esc(b.benchmark_id)}</code></span><small>${b.case_ids.length} 题</small></li>`).join("")}</ul>`
-          : `<p class="muted">尚未导入测试题库。点击「一键导入示例题库」即可载入 2 道内置示例题。</p>`
-      }
-    </section>`
-    : "";
-
-  environment.innerHTML = l3Card + sourceCard + benchCard;
-}
-
-function renderUnconfigured() {
-  const conn = state?.connection ?? {};
-  const reconnectAction = conn.handoff_available
-    ? button("连接已检测到的本机 RSI", "use-local-l3", { style: "primary" })
-    : button("重新检测本机连接", "refresh-state", { style: "primary" });
-  const onboardPrompt = buildAgentOnboardingPrompt();
-  workbench.innerHTML = `
-    <section class="panel stack">
-      <div>
-        <p class="eyebrow">RSI 实验工作台</p>
-        <h1>先连接进化服务，即可开始评测与改写</h1>
-      </div>
-      <p class="muted">
-        工作台用测试题库给本地 Skill、Prompt 或 Loop 参数跑分，自动找出失分原因并生成候选改进版本，盲测通过后再一键写回生效。
-      </p>
-      ${conn.disconnected ? `<p class="callout">当前已手动断开。你可以重新连接本机服务，或手动填写远程服务地址。</p>` : ""}
-      <div class="quickstart-steps">
-        <article class="quickstart-step stack">
-          <h3>方式 A：直接在界面启动本机服务 (推荐)</h3>
-          <div class="actions">
-            ${button("一键启动本机 RSI", "start-local-rsi", { style: "primary" })}
-            ${reconnectAction}
-            ${button("手动连接远程服务", "open-l3", { style: "quiet" })}
-          </div>
-        </article>
-        <article class="quickstart-step stack">
-          <h3>方式 B：让外部 Agent 自动启动并上传对话与 Skills</h3>
-          <p class="muted">复制提示词发给你正在使用的 Agent（Claude Code / Codex CLI / OpenCode 等），它会自动拉起服务并上传会话与 Skills。</p>
-          <div class="copy-box">
-            <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
-            ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
-            ${button("自定义并预览 Prompt…", "open-agent-onboard", { style: "quiet" })}
-          </div>
-        </article>
-        <article class="quickstart-step stack">
-          <h3>方式 C：在终端启动后刷新</h3>
-          <p class="muted">在项目目录运行以下命令，工作台会通过本机交接文件自动连上。</p>
-          <div class="copy-box">
-            <code class="cmd-block">${esc(RSI_UP_CMD)}</code>
-            ${button("复制命令", "copy-rsi-up-cmd", { style: "quiet" })}
-          </div>
-        </article>
-      </div>
-    </section>`;
-}
-
-function stageStatusOf(round, key) {
-  return round?.stages?.[key]?.status ?? "pending";
-}
-
-function renderStageContent(exp, round) {
-  const stage = STAGES[selectedStageIdx] ?? STAGES[0];
-  const stageKey = stage.key;
-  const st = stageStatusOf(round, stageKey);
-  const avail = state.session?.features?.experiment_stages ?? {};
-  const canRunStage = Boolean(avail[stageKey]) && !exp.active_run;
-
-  const activeRun = exp.active_run;
-  const runBanner = activeRun
-    ? `<div class="callout stack">
-        <div class="toolbar">
-          <span><strong>运行中</strong> ${esc(activeRun.stage)} (${esc(activeRun.run_id)})</span>
-          ${badge(activeRun.status, "info busy")}
-        </div>
-        <div id="sse-log" class="event-log">${renderSseLines()}</div>
-      </div>`
-    : "";
-
-  const driverNotice =
-    avail[stageKey] === false
-      ? `<p class="callout warn">当前 L3 服务端未注入 <code>${esc(stageKey)}</code> 实验驱动（将返回 501 unsupported_capability）。可在启动 <code>penguin-rsi-server</code> 时传入 <code>--experiment-drivers</code> 或配置 <code>RSI_EXPERIMENT_MODEL_*</code>。</p>`
-      : "";
-
-  let detailHtml = "";
-  if (stageKey === "diagnose_eval") {
-    detailHtml = `
-      <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.diagnostic_baseline_score ?? (round?.stages?.holdout_eval?.status === "completed" ? null : round?.baseline_score))}</strong></div>
-        <div class="metric"><p class="muted">Split 状态</p><strong>${exp.split_locked ? "已锁定" : "可调整"}</strong></div>
-      </div>
-      ${renderCaseComparisons(exp, round, "diagnostic")}`;
-  } else if (stageKey === "diagnose") {
-    const clusters = round?.clusters ?? [];
-    detailHtml = `
-      ${round?.diagnosis_summary ? `<p class="callout">${esc(round.diagnosis_summary)}</p>` : ""}
-      ${
-        clusters.length
-          ? clusters
-              .map(
-                (c) => `
-          <article class="cluster">
-            <div class="panel-top"><h3>${esc(c.label)}</h3>${badge(c.severity, c.severity === "high" ? "bad" : c.severity === "medium" ? "warn" : "info")}</div>
-            <p class="muted">${esc(c.evidence_summary)}</p>
-            <p><code>${esc((c.case_ids || []).join(", "))}</code></p>
-          </article>`,
-              )
-              .join("")
-          : `<p class="muted">尚无诊断缺陷簇记录。</p>`
-      }`;
-  } else if (stageKey === "propose") {
-    const diff = round?.candidate_diff;
-    const baseGen = round?.base_binding?.generation;
-    const hasValueDiff =
-      round?.base_value !== undefined || round?.candidate_value !== undefined;
-    const formatVal = (v) =>
-      typeof v === "string" ? v : v === undefined || v === null ? "—" : pretty(v);
-    const diffPathsHtml = diff
-      ? [
-          ...(diff.added || []).map((p) => `+ ${p}`),
-          ...(diff.modified || []).map((p) => `~ ${p}`),
-          ...(diff.removed || []).map((p) => `- ${p}`),
-        ]
-      : [];
-    detailHtml = `
-      ${round?.propose_rationale ? `<p class="callout">${esc(round.propose_rationale)}</p>` : ""}
-      ${
-        round?.candidate_hash
-          ? `<dl class="specs">
-        ${spec("Target ID", code(exp.target_id || `skill:${exp.skill_name}`))}
-        ${spec("Operation", code(exp.operation || "bind_artifact"))}
-        ${baseGen !== undefined ? spec("Base Generation", code(`gen ${baseGen} (${round.base_binding?.digest || "absent"})`)) : ""}
-        ${spec("候选 Digest", code(round.candidate_hash))}
-        ${diff ? spec("变更范围", code(`+${diff.added?.length ?? 0} ~${diff.modified?.length ?? 0} -${diff.removed?.length ?? 0}`)) : ""}
-        ${diffPathsHtml.length ? spec("变更文件清单", `<pre>${esc(diffPathsHtml.join("\n"))}</pre>`) : ""}
-      </dl>
-      ${
-        hasValueDiff
-          ? `<div class="dataset-grid">
-        <details class="file-card" open><summary>Base Value (${esc(exp.target_id || exp.skill_name)})</summary><pre>${esc(formatVal(round.base_value))}</pre></details>
-        <details class="file-card" open><summary>Candidate Value (${esc(exp.operation || "bind_artifact")})</summary><pre>${esc(formatVal(round.candidate_value))}</pre></details>
-      </div>`
-          : ""
-      }
-      <div class="actions">
-        ${button("查看 / 导出候选 Proof Bundle 详情", "export-proof-bundle", { style: "quiet" })}
-      </div>
-      ${renderCaseComparisons(exp, round, "diagnostic")}`
-          : `<p class="muted">尚未生成候选 Target。</p>`
-      }`;
-  } else if (stageKey === "holdout_eval") {
-    const gate = round?.gate_status ?? "pending";
-    const gateBadgeType =
-      gate === "approved" || gate === "overridden" ? "ok" : gate === "rejected" ? "bad" : "";
-    const isPushOnly =
-      Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
-    const deployed = round?.deployed;
-    const receipt = round?.write_receipt;
-    const targetProof = round?.target_proof_ref;
-    const regressions = round?.regressions ?? [];
-    const targetLabel = exp.target_id || exp.skill_name || "Target";
-    detailHtml = `
-      <div class="metrics">
-        <div class="metric"><p class="muted">基准均分</p><strong>${scoreText(round?.baseline_score)}</strong></div>
-        <div class="metric"><p class="muted">候选均分</p><strong>${scoreText(round?.candidate_score)}</strong></div>
-        <div class="metric"><p class="muted">Delta</p><strong>${round?.delta ? scoreText(round.delta.score) : "—"}</strong></div>
-        <div class="metric"><p class="muted">门禁结论</p><strong>${badge(gate, gateBadgeType)}</strong></div>
-      </div>
-      ${(round?.gate_reasons || []).length ? `<p class="callout">${esc(round.gate_reasons.join("；"))}</p>` : ""}
-      ${(round?.comparability_warnings || []).length ? `<p class="callout warn">${esc(round.comparability_warnings.join("；"))}</p>` : ""}
-      ${regressions.length ? `<div class="callout error">退步用例：${regressions.map((r) => `<code>${esc(r.case_id)}</code> (${scoreText(r.baseline_score)} → ${scoreText(r.candidate_score)})`).join("、")}</div>` : ""}
-      ${
-        round?.proof_sha256 || targetProof || receipt
-          ? `<details class="tech-details">
-        <summary>查看签名证明与写回回执</summary>
-        <dl class="specs">
-          ${round?.proof_sha256 ? spec("VerificationProof SHA-256", code(round.proof_sha256)) : ""}
-          ${round?.proof_key_id ? spec("Verifier 公钥 ID", code(round.proof_key_id)) : ""}
-          ${targetProof ? spec("Target ProofRef (target-proof/1)", code(`${targetProof.ref} / ${targetProof.digest.slice(0, 16)}…`)) : ""}
-          ${receipt ? spec("WriteReceipt Generation", code(`gen ${receipt.previous_version?.generation ?? 0} → gen ${receipt.applied_version?.generation ?? 1} (restore: ${receipt.restore_ref})`)) : ""}
-        </dl>
-      </details>`
-          : ""
-      }
-      ${
-        receipt?.usage_evidence?.length
-          ? `<div class="callout">执行证据 (${receipt.usage_evidence.length})：${receipt.usage_evidence
-              .map((ev) => `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`)
-              .join(" ")}</div>`
-          : ""
-      }
-      ${deployed ? `<div class="callout">已写回 ${code(targetLabel)}，请求号 <code>${esc(deployed.request_id)}</code>${deployed.backup_id ? `，备份号 <code>${esc(deployed.backup_id)}</code>` : ""}</div>` : ""}
-      <div class="actions">
-        ${round?.candidate_hash && !isPushOnly && gate === "approved" && !deployed ? button(`写回候选 ${exp.target_kind || "Target"}`, "deploy-round", { style: "primary" }) : ""}
-        ${round?.candidate_hash && !isPushOnly && gate === "rejected" && !deployed ? button("强制覆盖写回…", "open-override", { style: "danger" }) : ""}
-        ${round?.proof_sha256 ? button("导出 Proof Bundle", "export-proof-bundle", { style: "quiet" }) : ""}
-        ${(deployed?.backup_id || receipt?.restore_ref) && !isPushOnly ? button("回滚本轮写回", "rollback-skill", { style: "danger" }) : ""}
-        ${round?.stages?.holdout_eval?.status === "completed" && !exp.active_run ? button("开启下一轮", "next-round", { style: "quiet" }) : ""}
-      </div>
-      ${renderCaseComparisons(exp, round, "holdout")}`;
-  }
-
-  return `
-    <section class="panel stack">
-      <div class="toolbar">
-        <div>
-          <h2>${stage.num}. ${esc(stage.title)}</h2>
-          <p class="muted">${esc(stage.desc)}</p>
-        </div>
-        <div class="actions">
-          ${badge(st, st === "completed" ? "ok" : st === "failed" ? "bad" : st === "running" ? "info busy" : "")}
-          ${button(`运行${stage.title}`, "run-stage", { style: "primary", disabled: !canRunStage })}
-        </div>
-      </div>
-      ${driverNotice}
-      ${runBanner}
-      ${detailHtml}
-    </section>`;
-}
-
-function renderCaseComparisons(exp, round, splitFilter) {
-  const splitIds = new Set(exp.split?.[splitFilter] ?? []);
-  const rows = (round?.case_comparisons ?? []).filter(
-    (c) => !splitFilter || splitIds.has(c.case_id) || !exp.split,
-  );
-  if (!rows.length) {
-    const bench = state.active_benchmark;
-    const cases = (bench?.cases ?? []).filter((c) => splitIds.has(c.case_id));
-    if (!cases.length) return "";
-    return `<div class="score-list">${cases
-      .map(
-        (c) => `
-      <div class="score-row">
-        <button type="button" class="button link" data-case="${esc(c.case_id)}">${esc(c.title || c.case_id)}</button>
-        <span class="muted">${esc(c.case_id)}</span>
-        ${badge("待运行")}
-      </div>`,
-      )
-      .join("")}</div>`;
-  }
-  return table(
-    ["用例", "基准分", "候选分", "Delta"],
-    rows.map(
-      (r) => `<tr>
-      <td><button type="button" class="button link" data-case="${esc(r.case_id)}">${esc(r.case_id)}</button></td>
-      <td class="number">${scoreText(r.baseline_score)}</td>
-      <td class="number">${scoreText(r.candidate_score)}</td>
-      <td class="number ${r.delta > 0 ? "positive" : r.delta < 0 ? "negative" : ""}">${scoreText(r.delta)}</td>
-    </tr>`,
-    ),
-  );
-}
-
-function table(head, rows) {
-  const body = Array.isArray(rows) ? rows.join("") : String(rows ?? "");
-  const headHtml = head
-    .map((h) => `<th>${h && typeof h === "object" && "html" in h ? h.html : esc(h)}</th>`)
-    .join("");
-  return `<div class="table-wrap"><table><thead><tr>${headHtml}</tr></thead><tbody>${body}</tbody></table></div>`;
-}
-
-function renderSplitPanel(exp) {
-  const bench = state.active_benchmark;
-  const split = exp.split;
-  if (!split) return "";
-  const caseMap = new Map((bench?.cases ?? []).map((c) => [c.case_id, c]));
-  const editable = !exp.split_locked && !exp.active_run;
-
-  const listHtml = (ids, label) => `
-    <div class="dataset-box">
-      <h3>${esc(label)} (${ids.length} 题)</h3>
-      <ul class="case-list">${ids
-        .map((id) => {
-          const c = caseMap.get(id);
-          return `<li><button type="button" class="button link" data-case="${esc(id)}">${esc(c?.title || id)}</button><small>${esc(c?.stratum || id)}</small></li>`;
-        })
-        .join("")}</ul>
-    </div>`;
-
-  return `
-    <details class="panel stack" id="split-panel"${field("split-panel")?.open ? " open" : ""}>
-      <summary>题库分组 (${split.diagnostic.length} 基准 / ${split.holdout.length} 盲测)${exp.split_locked ? " 已锁定" : ""}</summary>
-      <div class="dataset-grid">
-        ${listHtml(split.diagnostic, "诊断集 (前 50%)")}
-        ${listHtml(split.holdout, "保留盲测集 (后 50%)")}
-      </div>
-      ${
-        editable && split.diagnostic.length && split.holdout.length
-          ? `
-        <div class="swap-controls">
-          <label class="label">从诊断集移出<select id="swap-from">${split.diagnostic.map((id) => option(id, caseMap.get(id)?.title || id)).join("")}</select></label>
-          <label class="label">从盲测集换入<select id="swap-to">${split.holdout.map((id) => option(id, caseMap.get(id)?.title || id)).join("")}</select></label>
-          ${button("交换分组", "swap-split", { style: "quiet" })}
-        </div>`
-          : ""
-      }
-    </details>`;
-}
-
-function renderViewTabs() {
-  const sessions = state.recent_sessions ?? [];
-  const sessionBadge =
-    sessions.length > 0 ? ` <span class="badge info">${sessions.length}</span>` : "";
-  return `<nav class="view-tabs" aria-label="主视图">
-    <button type="button" class="view-tab${activeView === "experiments" ? " active" : ""}" data-view="experiments">实验控制台</button>
-    <button type="button" class="view-tab${activeView === "sessions" ? " active" : ""}" data-view="sessions">会话与题库提取${sessionBadge}</button>
-  </nav>`;
 }
 
 function filteredSessions() {
@@ -1294,283 +902,137 @@ function filteredSessions() {
   });
 }
 
+function pickedSessions() {
+  return filteredSessions().filter((s) => selectedSessionKeys.has(sessionRowKey(s)));
+}
+
 function updateExtractButtonState() {
   const btn = document.getElementById("extract-bench-btn");
+  const seedExpBtn = document.getElementById("seed-exp-btn");
   const selectAllEl = document.getElementById("sessions-select-all");
   const filtered = filteredSessions();
-  const selectedCount = [...selectedSessionKeys].filter((k) =>
-    filtered.some((s) => sessionRowKey(s) === k),
-  ).length;
-  if (btn) btn.disabled = selectedCount < 1;
+  const selectedCount = pickedSessions().length;
+  const count = field("sessions-count");
+  if (count) count.textContent = `全选 (${selectedCount} / ${filtered.length})`;
+  if (btn) {
+    btn.disabled = selectedCount < 1;
+    btn.textContent =
+      selectedCount > 0 ? `从已选会话提取题库 (${selectedCount})` : "从已选会话提取题库";
+  }
+  if (seedExpBtn) {
+    seedExpBtn.disabled = selectedCount < 1;
+    seedExpBtn.textContent =
+      selectedCount > 0 ? `以已选会话诊断新建实验 (${selectedCount})` : "以已选会话诊断新建实验";
+  }
   if (selectAllEl) {
     selectAllEl.checked = filtered.length > 0 && selectedCount === filtered.length;
     selectAllEl.indeterminate = selectedCount > 0 && selectedCount < filtered.length;
   }
 }
 
-function renderSessionsView() {
-  const sessions = state.recent_sessions ?? [];
-  const sessionsError = state.recent_sessions_error;
-  const skillFilter = sessionsSkillFilter;
-  const skillNames = collectSkillNames(sessions);
-  const filtered = filteredSessions();
-  const selectedCount = [...selectedSessionKeys].filter((k) =>
-    filtered.some((s) => sessionRowKey(s) === k),
-  ).length;
-  const allSelected = filtered.length > 0 && selectedCount === filtered.length;
-  const onboardPrompt = buildAgentOnboardingPrompt();
-
-  const emptyCard = `
-    <article class="quickstart-step stack">
-      <h3>尚未同步到任何 Agent 会话</h3>
-      <p class="muted">复制下方提示词发给外部 Agent（Claude Code / Codex CLI / OpenCode 等），让它上传刚刚的对话与本地 Skills；或点击「同步本机存量会话」拉取本机已有会话。</p>
-      <div class="copy-box">
-        <code class="cmd-block">${esc(onboardPrompt.split("\n")[0])}</code>
-        ${button("复制 Agent 接入 Prompt", "copy-agent-onboard-prompt", { style: "primary" })}
-        ${button("自定义 Prompt…", "open-agent-onboard", { style: "quiet" })}
-      </div>
-      <div class="copy-box">
-        <code class="cmd-block">${esc(CODEX_SMOKE_PROMPT)}</code>
-        ${button("复制连通验证提示词", "copy-smoke-prompt", { style: "quiet" })}
-      </div>
-      <div class="actions">
-        ${button("同步本机存量会话", "sync-sessions", { style: "primary" })}
-        ${button("刷新会话", "refresh-state", { style: "quiet" })}
-      </div>
-    </article>`;
-
-  const rows = filtered.map((sess) => {
-    const key = sessionRowKey(sess);
-    const checked = selectedSessionKeys.has(key);
-    const cachedHtml = expandedSessionDetails.get(key);
-    const skills = (sess.active_skills ?? [])
-      .map((sk) => badge(skillNameOf(sk), "info"))
-      .join(" ");
-    const targetEv = (sess.target_evidence ?? [])
-      .map((ev) => badge(`${ev.target_id}:${ev.coverage}`, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info"))
-      .join(" ");
-    const ws = sess.workspace ? esc(String(sess.workspace)) : "—";
-    const updated = sess.updated_at ? esc(String(sess.updated_at)) : "—";
-    return `<tr class="session-row" data-session-key="${esc(key)}">
-        <td><input type="checkbox" data-session-check="${esc(key)}"${checked ? " checked" : ""} aria-label="选择会话 ${esc(sess.session_id)}"/></td>
-        <td><code title="${esc(sess.session_id)}">${esc(shortSessionId(sess.session_id))}</code></td>
-        <td>${updated}</td>
-        <td><small class="muted">${ws}</small></td>
-        <td>${[skills, targetEv].filter(Boolean).join(" ") || badge("—")}</td>
-        <td><button type="button" class="button link" data-action="toggle-session-detail" data-source-id="${esc(sess.source_id)}" data-session-id="${esc(sess.session_id)}">查看详情</button></td>
-      </tr>
-      <tr class="session-detail-row" id="${esc(detailRowDomId(key))}"${cachedHtml ? "" : " hidden"}><td colspan="6">${cachedHtml || '<div class="muted">点击「查看详情」加载会话摘要…</div>'}</td></tr>`;
-  });
-
-  const selectAllHead = {
-    html: `<input type="checkbox" id="sessions-select-all"${allSelected ? " checked" : ""} aria-label="全选或取消全选会话" />`,
-  };
-
-  const bodyHtml = sessionsError
-    ? `<p class="callout error" role="alert">读取会话列表失败：${esc(sessionsError)}</p>`
-    : !sessions.length
-      ? emptyCard
-      : table(
-          [selectAllHead, "Session", "更新于", "工作区", "Skills", ""],
-          rows.length
-            ? rows
-            : [`<tr><td colspan="6"><p class="muted">无匹配会话。</p></td></tr>`],
-        );
-
-  return `
-    <section class="panel stack">
-      ${renderViewTabs()}
-      <div class="toolbar">
-        <div>
-          <h1>会话与题库提取</h1>
-          <p class="muted">勾选日常运行过的会话，一键转化为测试题库（Benchmark）用于进化实验。</p>
-        </div>
-        <div class="actions">
-          ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
-          ${button("同步本机存量会话", "sync-sessions", { style: "quiet" })}
-          ${button("刷新", "refresh-state", { style: "quiet" })}
-          <button type="button" id="extract-bench-btn" class="button primary" data-action="open-extract-bench"${selectedCount < 1 ? " disabled" : ""}>从已选会话提取题库</button>
-        </div>
-      </div>
-      <div class="sessions-toolbar">
-        <label class="label">Skill 筛选
-          <select id="sessions-skill-filter">
-            <option value="">全部 Skills</option>
-            ${skillNames.map((n) => option(n, n, n === skillFilter)).join("")}
-          </select>
-        </label>
-      </div>
-      ${bodyHtml}
-    </section>`;
-}
-
-function renderOnboardingCards(readiness) {
-  const cardsHtml = readiness.steps
-    .map((step) => {
-      const actionsHtml = step.actions
-        .map((a) => button(a.label, a.action, { style: a.style }))
-        .join("");
-      const sessionExtractHint =
-        step.key === "benchmark" && !step.done
-          ? `<button type="button" class="button link" data-view="sessions">或从历史会话提取题库</button>`
-          : "";
-      return `
-        <article class="onboarding-card${step.done ? " ready" : ""}">
-          <div class="stack">
-            <div class="panel-top">
-              <h3>${esc(step.title)}</h3>
-              ${badge(step.statusLabel, step.done ? "ok" : "warn")}
-            </div>
-            <p class="muted">${esc(step.detail)}</p>
-          </div>
-          <div class="actions">${actionsHtml}${sessionExtractHint}</div>
-        </article>`;
-    })
-    .join("");
-  return `<div class="onboarding-grid">${cardsHtml}</div>`;
-}
-
-function renderNextStepBanner(nextAction) {
-  if (!nextAction || nextAction.status === "idle") return "";
-  const toneClass = nextAction.tone === "ok" ? " ok" : nextAction.tone === "warn" ? " warn" : "";
-  const ctaHtml =
-    nextAction.ctaLabel && nextAction.ctaAction
-      ? button(nextAction.ctaLabel, nextAction.ctaAction, {
-          style: "primary",
-          disabled: nextAction.ctaDisabled,
-        })
-      : badge("执行中", "info busy");
-  return `
-    <div class="next-step-banner${toneClass}">
-      <div>
-        <strong>${esc(nextAction.headline)}</strong>
-        ${nextAction.detail ? `<p class="muted">${esc(nextAction.detail)}</p>` : ""}
-      </div>
-      <div class="actions">${ctaHtml}</div>
-    </div>`;
-}
-
-function renderWorkbench() {
-  if (!state?.configured || !state.session) {
-    renderUnconfigured();
-    return;
-  }
-  if (activeView === "sessions") {
-    workbench.innerHTML = renderSessionsView();
-    return;
-  }
-  const exps = state.experiments ?? [];
-  const exp = state.active_experiment;
-  const round = activeRound(exp);
-  const avail = state.session?.features?.experiment_stages ?? {};
-
-  if (!exp) {
-    const readiness = deriveReadiness(state);
-    workbench.innerHTML = `
-      <section class="panel stack">
-        ${renderViewTabs()}
-        <div class="toolbar">
-          <div>
-            <p class="eyebrow">控制台 (${esc(state.session.project_id)})</p>
-            <h1>准备就绪后即可新建进化实验</h1>
-          </div>
-          <div class="actions">
-            ${button("接入外部 Agent", "open-agent-onboard", { style: "quiet" })}
-            ${button("新建首个进化实验", "open-exp", { style: "primary", disabled: !readiness.readyForExperiment })}
-          </div>
-        </div>
-        ${renderOnboardingCards(readiness)}
-        <p class="muted">
-          ${readiness.readyForExperiment ? "环境与题库均已就绪。点击右上角「新建首个进化实验」，或直接点击左侧 Skill / Target 胶囊开始。" : "按上方步骤完成环境与题库准备后，即可发起实验；也可点击「接入外部 Agent」同步对话与 Skills。"}
-        </p>
-      </section>`;
-    return;
-  }
-
-  const nextAction = deriveRoundNextAction(exp, round, avail);
-  selectedStageIdx = resolveSelectedStageIdx(exp, round, nextAction);
-
-  const flowHtml = `<nav class="flow" aria-label="四阶段流程">${STAGES.map((st, idx) => {
-    const status = stageStatusOf(round, st.key);
-    const active = idx === selectedStageIdx;
-    const complete = status === "completed";
-    return `<button type="button" class="step${active ? " active" : ""}${complete ? " complete" : ""}" data-stage-idx="${idx}" ${active ? 'aria-current="step"' : ""}>
-      <span class="step-number">${complete ? "✓" : st.num}</span>
-      <span><strong>${esc(st.title)}</strong><small>${esc(status)}</small></span>
-    </button>`;
-  }).join("")}</nav>`;
-
-  const expSelector = `
-    <div class="experiment-fields">
-      <label class="label">当前实验<select id="exp-select">
-        ${exps.map((e) => option(e.exp_id, `${e.exp_id} (${e.target_id || e.skill_name})`, e.exp_id === exp.exp_id)).join("")}
-      </select></label>
-      <label class="label">Target (${esc(exp.target_kind || "skill")} / ${esc(exp.operation || "bind_artifact")})<input type="text" readonly value="${esc(exp.target_id || `skill:${exp.skill_name}`)}"></label>
-      <label class="label">Source<input type="text" readonly value="${esc(exp.source_id)}"></label>
-      <label class="label">评测环境 / 门禁<input type="text" readonly value="${esc(`${exp.eval_environment} / ${exp.gate_policy}`)}"></label>
-    </div>`;
-
-  workbench.innerHTML = `
-    <section class="panel stack">
-      ${renderViewTabs()}
-      <div class="toolbar">
-        <div>
-          <p class="eyebrow">Round ${exp.current_round} / ${esc(exp.status)} / ${esc(exp.target_kind || "skill")}</p>
-          <h1>${esc(exp.target_id || exp.skill_name)}</h1>
-        </div>
-        <div class="actions">
-          ${button("一键自动跑完本轮", "run-auto", { style: "quiet", disabled: !avail.auto || Boolean(exp.active_run) })}
-          ${button("新建实验", "open-exp", { style: "primary" })}
-        </div>
-      </div>
-      ${expSelector}
-      ${flowHtml}
-      ${renderNextStepBanner(nextAction)}
-    </section>
-    ${renderStageContent(exp, round)}
-    ${renderSplitPanel(exp)}`;
-}
-
 function render() {
   if (!state) return;
-  renderHeader();
-  renderEnvironment();
-  renderWorkbench();
   canvasView?.render();
   syncSseSubscription();
 }
 
 function isUserEditingMainDom() {
+  if (document.querySelector("dialog[open]")) return true;
   const active = document.activeElement;
   if (!active || active === document.body) return false;
-  if (active.closest("dialog")) return false;
+  if (active.closest("dialog, #assistant")) return false;
   const tag = active.tagName?.toLowerCase();
   return tag === "input" || tag === "select" || tag === "textarea";
 }
 
-async function refresh(force = false) {
-  if (refreshInFlight) {
-    if (!force) return;
-    await refreshInFlight;
-    return refresh(true);
-  }
+function statePath() {
+  const query = new URLSearchParams();
+  const id = state?.active_experiment?.exp_id;
+  if (id) query.set(canvasView?.reviewingHistory() ? "exp_id" : "current_exp_id", id);
+  const source = state?.selection?.selected_source_id;
+  if (source && canvasView?.reviewingTraces()) query.set("source_id", source);
+  return query.size ? `/state?${query}` : "/state";
+}
+
+function stripTargetTimestamps(t) {
+  if (!t || typeof t !== "object") return t;
+  const { last_synced_at: _ls, checked_at: _ca, updated_at: _ua, ...rest } = t;
+  return rest;
+}
+
+function stateSignature(next) {
+  if (!next || typeof next !== "object") return "";
+  const sanitized = {
+    ...next,
+    ...(Array.isArray(next.active_source_targets)
+      ? { active_source_targets: next.active_source_targets.map(stripTargetTimestamps) }
+      : {}),
+    ...(next.target_replica && typeof next.target_replica === "object"
+      ? { target_replica: stripTargetTimestamps(next.target_replica) }
+      : {}),
+    ...(next.active_experiment && typeof next.active_experiment === "object"
+      ? {
+          active_experiment: {
+            ...next.active_experiment,
+            ...(next.active_experiment.target_replica
+              ? { target_replica: stripTargetTimestamps(next.active_experiment.target_replica) }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  return JSON.stringify(sanitized, (k, v) =>
+    k === "last_synced_at" || k === "checked_at" ? undefined : v,
+  );
+}
+
+async function refresh(force = false, selectionChanged = false) {
+  if (!force && (refreshInFlight || actionPending)) return;
   if (!force && isUserEditingMainDom()) {
     deferredRefresh = true;
     return;
   }
-  let finish;
-  refreshInFlight = new Promise((resolve) => { finish = resolve; });
+  // A terminal event or user action invalidates any earlier poll still in transit.
+  refreshInFlight?.controller.abort();
+  const controller = new AbortController();
+  refreshInFlight = { controller, selectionChanged };
   try {
-    const next = await api("/state");
+    const path = selectionChanged ? "/state" : statePath();
+    const next = await api(path, { signal: controller.signal });
+    if (controller.signal.aborted || (!force && actionPending) || (!selectionChanged && path !== statePath())) return;
     if (!force && isUserEditingMainDom()) {
       deferredRefresh = true;
       return;
     }
-    const nextSig = JSON.stringify(next);
+    // The bridge reports temporary L3 outages in a successful /state response.
+    // Keep the review position for retry, but hide the stale controls.
+    const connection = next.connection;
+    if (
+      !selectionChanged && !next.session && connection?.error &&
+      connection.l3_url === state?.connection?.l3_url &&
+      (!connection.status || connection.status >= 500) &&
+      (canvasView?.reviewingHistory() || canvasView?.reviewingTraces())
+    ) {
+      throw new Error(connection.error);
+    }
+    const nextSig = stateSignature(next);
     if (nextSig !== signature) {
       signature = nextSig;
+      if (state?.connection?.l3_url !== next.connection?.l3_url ||
+          state?.session?.project_id !== next.session?.project_id ||
+          state?.session?.agent_id !== next.session?.agent_id) {
+        selectedSessionKeys.clear();
+        selectedTraceTurns.clear();
+        sessionsSkillFilter = "";
+      }
       state = next;
-      const validKeys = new Set((next.recent_sessions ?? []).map((s) => sessionRowKey(s)));
+      const validKeys = new Map((next.recent_sessions ?? []).map((s) => [sessionRowKey(s), s]));
+      for (const [key, detail] of selectedTraceTurns) {
+        const session = validKeys.get(key);
+        if (!session || detail.revision !== (session.stored_revision ?? session.updated_at)) {
+          selectedTraceTurns.delete(key);
+        }
+      }
       for (const k of selectedSessionKeys) {
         if (!validKeys.has(k)) selectedSessionKeys.delete(k);
       }
@@ -1578,28 +1040,40 @@ async function refresh(force = false) {
     } else if (!activeEventSource && next.active_experiment?.active_run) {
       syncSseSubscription();
     }
+    const stagesDisabled = next.session?.features?.experiment_stages?.diagnose_eval === false;
+    const needsAutoBoot =
+      !autoBootAttempted &&
+      !hydratingStack &&
+      ((!next.session && !next.connection?.disconnected) || stagesDisabled);
+    if (needsAutoBoot && isBrowser) {
+      autoBootAttempted = true;
+      void startLocalRsiStack({ silent: true });
+    } else if (!leaseActive && isBrowser && typeof navigator !== "undefined" && next.session) {
+      leaseActive = true;
+      void sendStackHeartbeat();
+    }
     deferredRefresh = false;
   } catch (err) {
+    if (controller.signal.aborted) return;
     if (!force && isUserEditingMainDom()) {
       deferredRefresh = true;
       return;
     }
-    workbench.innerHTML = `<div class="panel callout error" role="alert">${esc(err.message)}</div>`;
     signature = "";
+    closeSseSubscription();
     canvasView?.unavailable();
   } finally {
-    refreshInFlight = null;
-    finish();
+    if (refreshInFlight?.controller === controller) refreshInFlight = null;
   }
 }
 
-async function runAction(fn) {
+async function runAction(fn, selectionChanged = false) {
   if (actionPending) return;
   actionPending = true;
   try {
     await fn();
     signature = "";
-    await refresh(true);
+    await refresh(true, selectionChanged);
   } catch (err) {
     announce(err.message);
   } finally {
@@ -1869,9 +1343,69 @@ benchForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-function openExpDialog(presetSkill, benchmarkId) {
+const ALGORITHM_LABELS = {
+  default: "default（UEP 聚类契约修复）",
+  reflexion: "reflexion（Reflexion 文本梯度反射）",
+  gepa: "gepa（GEPA 帕累托多候选演化）",
+};
+
+function fillAlgorithmSelect(selected = "default") {
+  const select = field("exp-algorithm");
+  if (!select) return;
+  const listed = state?.session?.features?.experiment_algorithms;
+  const names =
+    Array.isArray(listed) && listed.length ? listed.map((item) => item.name).filter(Boolean) : ["default"];
+  if (!names.includes("default")) names.unshift("default");
+  const current = names.includes(selected) ? selected : "default";
+  select.innerHTML = names
+    .map((name) => option(name, ALGORITHM_LABELS[name] || name, name === current))
+    .join("");
+}
+
+function openExpDialog(presetSkill, benchmarkId, seedIds) {
   const sources = state?.sources ?? [];
   const benchmarks = state?.benchmarks ?? [];
+  const benchList = benchmarks.filter(usableBenchmark);
+  if (!benchList.length || (benchmarkId && !benchList.some((b) => b.benchmark_id === benchmarkId))) {
+    announce("请先选择至少包含两道题的题库。");
+    return;
+  }
+  const picked = pickedSessions();
+  pendingSeedSessionIds = Array.isArray(seedIds)
+    ? seedIds.filter(Boolean)
+    : picked.map((s) => s.session_id).filter(Boolean);
+  let effectivePresetSkill = typeof presetSkill === "string" ? presetSkill : "";
+  if (!effectivePresetSkill && picked.length) {
+    for (const sess of picked) {
+      for (const sk of sess.active_skills ?? []) {
+        const n = skillNameOf(sk);
+        if (n) {
+          effectivePresetSkill = n;
+          break;
+        }
+      }
+      if (effectivePresetSkill) break;
+    }
+  }
+  const seedWrap = field("exp-seed-sessions-wrap");
+  const seedCheck = field("exp-seed-sessions-check");
+  const seedSummary = field("exp-seed-sessions-summary");
+  if (seedWrap && seedCheck && seedSummary) {
+    if (pendingSeedSessionIds.length > 0) {
+      seedWrap.hidden = false;
+      seedCheck.checked = true;
+      seedSummary.textContent = `${pendingSeedSessionIds.length} 条: ${pendingSeedSessionIds.map(shortSessionId).join(", ")}`;
+    } else {
+      seedWrap.hidden = true;
+      seedCheck.checked = false;
+      seedSummary.textContent = "0 条";
+    }
+  }
+  const targetBenchId =
+    benchmarkId ||
+    (benchList.some((b) => b.benchmark_id === state.selection?.selected_benchmark_id)
+      ? state.selection?.selected_benchmark_id
+      : benchList[0]?.benchmark_id);
   field("exp-source").innerHTML = sources
     .map((s) =>
       option(
@@ -1881,26 +1415,25 @@ function openExpDialog(presetSkill, benchmarkId) {
       ),
     )
     .join("");
-  field("exp-benchmark").innerHTML = benchmarks
+  field("exp-benchmark").innerHTML = benchList
     .map((b) =>
       option(
         b.benchmark_id,
         `${b.benchmark_id} (${b.case_ids.length} 题)`,
-        b.benchmark_id === (benchmarkId || state.selection?.selected_benchmark_id),
+        b.benchmark_id === targetBenchId,
       ),
     )
     .join("");
   field("exp-target-kind").value = "skill";
-  field("exp-source").disabled = Boolean(canvasView && !field("astra").hidden);
-  syncExpSkillFields(typeof presetSkill === "string" ? presetSkill : "");
+  fillAlgorithmSelect("default");
+  field("exp-source").disabled = true;
+  syncExpSkillFields(effectivePresetSkill);
   field("exp-error").hidden = true;
   expDialog.showModal();
 }
 
 async function openExtractBenchDialog() {
-  const picked = (state.recent_sessions ?? []).filter((s) =>
-    selectedSessionKeys.has(sessionRowKey(s)),
-  );
+  const picked = pickedSessions();
   if (!picked.length) {
     announce("请先勾选至少一个会话");
     return;
@@ -1914,31 +1447,30 @@ async function openExtractBenchDialog() {
   }
   extractedPresetSkill = [...pickedSkills][0] || "";
   field("extract-bench-error").hidden = true;
+  field("extract-cases-list").replaceChildren();
+  field("extract-minimum").hidden = picked.length >= 2;
+  field("extract-auto-open-exp").disabled = picked.length < 2;
+  field("extract-auto-open-exp").checked = picked.length >= 2;
   field("extract-bench-status").textContent = "正在读取会话记录…";
   field("extract-bench-fields").disabled = true;
   extractBenchDialog.showModal();
   try {
     const details = await Promise.all(
       picked.map(async (sess) => {
-        const res = await api(
-          `/sessions/${encodeURIComponent(sess.source_id)}/${encodeURIComponent(sess.session_id)}`,
-        );
-        return { sess, detail: res };
+        const { turns, index } = await readTrace(sess);
+        return { sess, turns, index };
       }),
     );
-    extractedTurnsByIdx = details.map((item) => ({
-      detail: item.detail,
-      turns: extractConversationTurns(item.detail?.records).turns,
-    }));
+    extractedTurnsByIdx = details;
     field("extract-bench-id").value = benchStampId();
     field("extract-bench-title-input").value =
       `从 ${details.length} 个会话提取 (${new Date().toLocaleString()})`;
     field("extract-cases-list").innerHTML = details
       .map((item, idx) => {
         const sid = item.sess.session_id;
-        const turns = extractedTurnsByIdx[idx]?.turns ?? [];
-        const statement = turns[0]?.userText || firstUserStatementFromRecords(item.detail?.records);
-        const rubric = starterRubricFromSession(item.detail, statement, turns[0]?.assistantText || "");
+        const { turns, index } = item;
+        const statement = turns[index]?.userText || "";
+        const rubric = starterRubricFromTurn(turns[index]);
         const caseId = `case-${idx + 1}-${String(sid)
           .replace(/[^A-Za-z0-9._-]/g, "_")
           .slice(0, 40)}`;
@@ -1946,7 +1478,7 @@ async function openExtractBenchDialog() {
           turns.length > 1
             ? `<label class="label">选择提问轮次 (共 ${turns.length} 轮)
                 <select class="extract-turn-select" data-case-idx="${idx}">
-                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === 0)).join("")}
+                  ${turns.map((t, tIdx) => option(String(tIdx), `第 ${tIdx + 1} 轮：${traceContext(t.userText) || t.userText.replace(/\s+/g, " ").slice(0, 60)}`, tIdx === index)).join("")}
                 </select>
               </label>`
             : "";
@@ -1968,72 +1500,33 @@ async function openExtractBenchDialog() {
     field("extract-bench-error").hidden = false;
     field("extract-bench-status").textContent = "";
   } finally {
-    field("extract-bench-fields").disabled = false;
+    field("extract-bench-fields").disabled = !field("extract-bench-error").hidden;
   }
 }
 
-async function toggleSessionDetail(sourceId, sessionId) {
-  const key = `${sourceId}::${sessionId}`;
-  const row = document.getElementById(detailRowDomId(key));
-  if (!row) return;
-  if (!row.hidden) {
-    row.hidden = true;
-    expandedSessionDetails.delete(key);
-    return;
-  }
-  row.hidden = false;
-  row.querySelector("td").innerHTML = `<p class="muted">加载中…</p>`;
-  try {
-    const detail = await api(
-      `/sessions/${encodeURIComponent(sourceId)}/${encodeURIComponent(sessionId)}`,
-    );
-    const { turns, toolCount } = extractConversationTurns(detail.records);
-    const statement = turns[0]?.userText || firstUserStatementFromRecords(detail.records);
-    const recCount = Array.isArray(detail.records) ? detail.records.length : 0;
-    const targetEv = detail.session?.target_evidence ?? [];
-    const html = `
-      <dl class="specs">
-        ${spec("记录条数 / 轮数 / 工具调用", esc(`${recCount} 条 · ${turns.length} 轮对话 · ${toolCount} 次工具调用`))}
-        ${
-          targetEv.length
-            ? spec(
-                "四阶 Target 证据",
-                targetEv
-                  .map(
-                    (ev) =>
-                      `${code(ev.target_id)} ${badge(ev.coverage, ev.coverage === "acted" || ev.coverage === "triggered" ? "ok" : "info")}`,
-                  )
-                  .join(" "),
-              )
-            : ""
-        }
-        ${statement ? spec("首条用户消息", `<pre>${esc(statement.slice(0, 800))}</pre>`) : ""}
-        ${turns[0]?.assistantText ? spec("首轮助手回复", `<pre>${esc(turns[0].assistantText.slice(0, 600))}</pre>`) : ""}
-      </dl>`;
-    expandedSessionDetails.set(key, html);
-    row.querySelector("td").innerHTML = html;
-  } catch (err) {
-    const errHtml = `<p class="callout error">${esc(err.message)}</p>`;
-    expandedSessionDetails.set(key, errHtml);
-    row.querySelector("td").innerHTML = errHtml;
-  }
-}
-
-async function openTargetDrawer(targetId) {
+async function openTargetDrawer(targetId, scope) {
   const sourceId =
     state?.selection?.selected_source_id || state?.sources?.[0]?.source_id || "";
   if (!sourceId || !targetId || !targetDrawer) return;
   field("target-drawer-title").textContent = targetId;
   field("target-drawer-content").innerHTML = `<p class="muted">正在从 L2 拉取 Target 资产…</p>`;
+  const request = new AbortController();
+  targetDrawer.onclose = () => request.abort();
   targetDrawer.showModal();
   try {
     const pulled = await api(`/sources/${encodeURIComponent(sourceId)}/targets/pull`, {
       method: "POST",
-      body: { target_id: targetId },
+      body: { target_id: targetId, scope: scope || undefined },
+      signal: request.signal,
     });
+    if (request.signal.aborted || !targetDrawer.open) return;
     const t = pulled.target || {};
     const ver = pulled.binding_version || t.current_version || {};
-    const val = pulled.target_value;
+    const files = pulled.asset?.body?.files;
+    const markdown = Array.isArray(files) && !targetId.includes("#")
+      ? files.find((file) => file.rel_path === "SKILL.md" && file.encoding === "utf8")?.content
+      : undefined;
+    const val = t.kind === "context_memory" ? pulled.asset?.body ?? pulled.target_value : markdown ?? pulled.target_value;
     const valText =
       typeof val === "string" ? val : val === undefined || val === null ? "—" : pretty(val);
     const ops = (t.operations || []).map((o) => code(o.type)).join(", ");
@@ -2041,12 +1534,15 @@ async function openTargetDrawer(targetId) {
     field("target-drawer-content").innerHTML = `
       <div class="toolbar">
         <div class="status-line">
-          ${badge(t.kind || "target", t.kind === "prompt" ? "info" : t.kind === "loop" ? "warn" : "ok")}
+          ${badge(t.kind || "target", "info")}
           <code>${esc(t.locator || targetId)}</code>
         </div>
-        <button type="button" class="button primary" data-action="pick-target-from-drawer" data-target="${esc(t.target_id || targetId)}">以此 Target 创建实验</button>
+        ${t.kind === "context_memory" || t.capabilities?.experiment === false
+          ? badge("只读", "info")
+          : `<button type="button" class="primary" data-action="pick-target-from-drawer" data-target="${esc(targetChoice(t) || targetId)}">以此 Target 创建实验</button>`}
       </div>
       <dl class="specs">
+        ${spec("Scope", code(t.scope || scope || "default"))}
         ${spec("Binding ID", code(ver.binding_id || t.binding_id || "—"))}
         ${spec("Current Generation", code(`gen ${ver.generation ?? 0}`))}
         ${spec("Current Digest", code(ver.digest || "absent"))}
@@ -2054,12 +1550,61 @@ async function openTargetDrawer(targetId) {
         ${spec("支持操作 (operations)", ops || "—")}
       </dl>
       <details class="file-card" open>
-        <summary>当前 Target 值 (target_value)</summary>
+        <summary>${t.kind === "context_memory" ? "AGENTS.md · 原文" : markdown == null ? "当前 Target 值" : "SKILL.md · 原文"}</summary>
         <pre>${esc(valText)}</pre>
       </details>`;
   } catch (err) {
+    if (request.signal.aborted) return;
     field("target-drawer-content").innerHTML = `<p class="callout error">${esc(err.message)}</p>`;
   }
+}
+
+async function rollbackExperiment(exp, round, restoreRef) {
+  if (
+    (exp.scope && exp.scope !== "default") ||
+    round?.write_receipt?.applied_version ||
+    (exp.target_kind && exp.target_kind !== "skill") ||
+    (exp.operation && exp.operation !== "bind_artifact")
+  ) {
+    const applied = round.write_receipt?.applied_version || {
+      binding_id: exp.binding_id || exp.skill_name,
+      digest: round.candidate_hash,
+      generation: (round.base_binding?.generation ?? 0) + 1,
+    };
+    await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
+      method: "POST",
+      body: {
+        ...(exp.scope ? { scope: exp.scope } : {}),
+        binding_id: applied.binding_id,
+        restore_ref: restoreRef,
+        expected_current: applied,
+        reason: "workbench_rollback",
+      },
+    });
+  } else {
+    await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
+      method: "POST",
+      body: {
+        backup_id: restoreRef,
+        expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
+      },
+    });
+  }
+}
+
+async function createExperiment(body) {
+  const result = await api("/experiments", { body });
+  const expId = result?.experiment?.exp_id;
+  if (!expId) throw new Error("没有收到实验 ID，请在运行记录中核对创建结果。");
+  await api("/selection", { body: { selected_exp_id: expId } });
+  return expId;
+}
+
+function runExperimentStage(exp, stage) {
+  return api(
+    `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stage)}/run`,
+    { method: "POST", body: {} },
+  );
 }
 
 expForm?.addEventListener("submit", async (ev) => {
@@ -2068,24 +1613,22 @@ expForm?.addEventListener("submit", async (ev) => {
   field("exp-error").hidden = true;
   try {
     const targetPayload = resolvedExpTargetPayload();
-    const res = await api("/experiments", {
-      body: {
-        source_id: field("exp-source").value,
-        benchmark_id: field("exp-benchmark").value,
-        ...targetPayload,
-        eval_environment: field("exp-env").value || undefined,
-        gate_policy: field("exp-gate").value,
-        runs_per_case: Number(field("exp-runs").value || 2),
-      },
+    const useSeedSessions =
+      field("exp-seed-sessions-check")?.checked && pendingSeedSessionIds.length > 0;
+    const expId = await createExperiment({
+      source_id: field("exp-source").value,
+      benchmark_id: field("exp-benchmark").value,
+      ...targetPayload,
+      eval_environment: field("exp-env").value || undefined,
+      gate_policy: field("exp-gate").value,
+      runs_per_case: Number(field("exp-runs").value || 2),
+      algorithm: field("exp-algorithm")?.value || "default",
+      ...(useSeedSessions ? { seed_session_ids: pendingSeedSessionIds } : {}),
     });
-    const expId = res?.experiment?.exp_id;
-    if (expId) {
-      await api("/selection", { body: { selected_exp_id: expId } });
-    }
     expDialog.close();
     announce(`已创建实验 ${expId || ""}`);
     signature = "";
-    await refresh(true);
+    await refresh(true, true);
     if (expId && state?.active_experiment?.exp_id === expId) canvasView?.created();
   } catch (err) {
     field("exp-error").textContent = err.message;
@@ -2126,20 +1669,22 @@ overrideForm?.addEventListener("submit", async (ev) => {
   }
 });
 
-async function openCaseDrawer(caseId, round, side) {
+async function openCaseDrawer(caseId, round, side, split) {
   const exp = state?.active_experiment;
   const benchId = exp?.benchmark_id || state?.selection?.selected_benchmark_id;
   if (!benchId) return;
+  const effectiveSplit =
+    split || (exp?.split?.holdout?.includes(caseId) ? "holdout" : "diagnostic");
   field("drawer-title").textContent = "加载中…";
   field("drawer-content").innerHTML = "";
   drawer.showModal();
   try {
     const params = new URLSearchParams();
-    if (exp) params.set("exp_id", exp.exp_id);
-    if (round && side) {
-      params.set("round", round);
-      params.set("split", "diagnostic");
-      params.set("side", side);
+    if (exp) {
+      params.set("exp_id", exp.exp_id);
+      if (round) params.set("round", round);
+      params.set("split", effectiveSplit);
+      if (side) params.set("side", side);
     }
     const query = params.size ? "?" + params : "";
     const detail = await api(
@@ -2147,13 +1692,134 @@ async function openCaseDrawer(caseId, round, side) {
     );
     const c = detail.case || {};
     const diff = detail.workspace_diff;
+    const roundObj =
+      (round ? exp?.rounds?.find((r) => r.round === Number(round)) : null) ?? activeRound(exp);
+    const diagEval =
+      effectiveSplit !== "holdout"
+        ? detail.diagnostic_eval || {
+            round: roundObj?.round ?? Number(round || 1),
+            baseline:
+              roundObj?.diagnostic_case_scores?.baseline?.find((x) => x.case_id === caseId) || null,
+            candidate:
+              roundObj?.diagnostic_case_scores?.candidate?.find((x) => x.case_id === caseId) ||
+              null,
+          }
+        : null;
+    const holdoutComp =
+      effectiveSplit === "holdout"
+        ? roundObj?.case_comparisons?.find((x) => x.case_id === caseId) || null
+        : null;
+    const holdoutEval =
+      effectiveSplit === "holdout"
+        ? detail.holdout_eval || {
+            round: roundObj?.round ?? Number(round || 1),
+            baseline:
+              roundObj?.holdout_case_scores?.baseline?.find((x) => x.case_id === caseId) || null,
+            candidate:
+              roundObj?.holdout_case_scores?.candidate?.find((x) => x.case_id === caseId) || null,
+          }
+        : null;
+    const statementText = c.statement || c.prompt || "";
+    const rubricText =
+      typeof c.rubric === "string" ? c.rubric : c.rubric != null ? pretty(c.rubric) : "";
+    const sideOrder =
+      side === "baseline"
+        ? [
+            ["baseline", "基线版本 (Baseline)", diagEval?.baseline],
+            ["candidate", "候选版本 (Candidate)", diagEval?.candidate],
+          ]
+        : [
+            ["candidate", "候选版本 (Candidate)", diagEval?.candidate],
+            ["baseline", "基线版本 (Baseline)", diagEval?.baseline],
+          ];
+    const evalHtml = sideOrder
+      .filter(([, , data]) => data && Array.isArray(data.runs) && data.runs.length > 0)
+      .map(
+        ([sideKey, label, data]) => `
+        <section class="stack">
+          <h3>${esc(label)} · 均分 ${esc(scoreText(data.score))}${Number.isFinite(data.duration_ms) ? ` · 总耗时 ${Math.round(data.duration_ms)}ms` : ""}</h3>
+          ${data.runs
+            .map(
+              (run, idx) => `
+            <details class="file-card"${idx === 0 || sideKey === side ? " open" : ""}>
+              <summary>Run #${(run.run_index ?? idx) + 1} · 得分 ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}${run.session_id ? ` · Session <code>${esc(shortSessionId(run.session_id))}</code>` : ""}</summary>
+              ${run.grader_reason ? `<p style="margin:8px 0"><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}
+              <pre>${esc(run.final_output || "（无文本回答输出）")}</pre>
+            </details>`,
+            )
+            .join("")}
+        </section>`,
+      )
+      .join("");
+    let holdoutHtml = "";
+    if (
+      effectiveSplit === "holdout" &&
+      (detail.holdout_eval || holdoutComp || holdoutEval?.baseline || holdoutEval?.candidate)
+    ) {
+      const bData = holdoutEval?.baseline || null;
+      const cData = holdoutEval?.candidate || null;
+      const bScore = bData?.score ?? holdoutComp?.baseline_score ?? null;
+      const cScore = cData?.score ?? holdoutComp?.candidate_score ?? null;
+      const delta = Number.isFinite(holdoutComp?.delta)
+        ? holdoutComp.delta
+        : Number.isFinite(bScore) && Number.isFinite(cScore)
+          ? cScore - bScore
+          : null;
+      const deltaText = delta == null ? "—" : (delta > 0 ? "+" : "") + scoreText(delta);
+      const holdoutSides = (
+        side === "baseline"
+          ? [
+              ["baseline", "基线版本 (Baseline)", bData],
+              ["candidate", "候选版本 (Candidate)", cData],
+            ]
+          : [
+              ["candidate", "候选版本 (Candidate)", cData],
+              ["baseline", "基线版本 (Baseline)", bData],
+            ]
+      ).filter(([, , data]) => data && Array.isArray(data.runs) && data.runs.length > 0);
+      const hasFinalOutput = holdoutSides.some(([, , data]) =>
+        data.runs.some((run) => Boolean(run.final_output)),
+      );
+      const holdoutRunsHtml = holdoutSides
+        .map(
+          ([sideKey, label, data]) => `
+          <section class="stack">
+            <h4>${esc(label)} · 均分 ${esc(scoreText(data.score))}${Number.isFinite(data.duration_ms) ? ` · 总耗时 ${Math.round(data.duration_ms)}ms` : ""}</h4>
+            ${data.runs
+              .map(
+                (run, idx) => `
+              <details class="file-card"${idx === 0 || sideKey === side ? " open" : ""}>
+                <summary>Run #${(run.run_index ?? idx) + 1} · 得分 ${esc(scoreText(run.score))}${Number.isFinite(run.duration_ms) ? ` · ${Math.round(run.duration_ms)}ms` : ""}${run.session_id ? ` · Session <code>${esc(shortSessionId(run.session_id))}</code>` : ""}</summary>
+                ${run.grader_reason ? `<p style="margin:8px 0"><b>评分理由：</b>${esc(run.grader_reason)}</p>` : ""}
+                ${run.final_output ? `<pre>${esc(run.final_output)}</pre>` : '<p class="muted">（盲测原始回答按 Holdout 隔离策略隐藏）</p>'}
+              </details>`,
+              )
+              .join("")}
+          </section>`,
+        )
+        .join("");
+      holdoutHtml = `
+        <section class="stack">
+          <h3>盲测得分对比 (Holdout)</h3>
+          <dl class="specs">
+            ${spec("Baseline Score", esc(scoreText(bScore)))}
+            ${spec("Candidate Score", esc(scoreText(cScore)))}
+            ${spec("Delta", `<span class="${delta > 0 ? "good" : delta < 0 || holdoutComp?.regression ? "hot" : ""}">${esc(deltaText)}${holdoutComp?.regression ? " · 退步" : ""}</span>`)}
+          </dl>
+          ${holdoutRunsHtml}
+          ${!hasFinalOutput ? '<p class="muted">注：盲测原始回答按 Holdout 隔离策略隐藏，仅展示评分与耗时明细。</p>' : ""}
+        </section>`;
+    }
     field("drawer-title").textContent = c.title || caseId;
     field("drawer-content").innerHTML = `
       <div class="status-line">
         <code>${esc(c.case_id || caseId)}</code>
+        ${badge(effectiveSplit === "holdout" ? "Holdout 盲测" : "Diagnostic 诊断", effectiveSplit === "holdout" ? "warn" : "info")}
         ${c.stratum ? badge(c.stratum) : ""}
       </div>
-      <details class="file-card" open><summary>题干 (prompt.md)</summary><pre>${esc(c.prompt || "")}</pre></details>
+      <details class="file-card" open><summary>题干 (statement / prompt.md)</summary><pre>${esc(statementText || "（无题干内容）")}</pre></details>
+      ${rubricText ? `<details class="file-card"><summary>评分标准 (rubric.md)</summary><pre>${esc(rubricText)}</pre></details>` : ""}
+      ${(effectiveSplit === "holdout" ? holdoutHtml : evalHtml) || '<p class="muted">暂无该题目的评测回答与打分记录。</p>'}
       <section class="stack"><h3>初始工作区 (${(detail.workspace || []).length})</h3>
         ${(detail.workspace || []).map((f) => `<details class="file-card"><summary><code>${esc(f.rel_path)}</code></summary><pre>${esc(f.content)}</pre></details>`).join("") || '<p class="muted">空工作区</p>'}
       </section>
@@ -2233,15 +1899,11 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
     const importedId = res?.benchmark?.benchmark_id || benchId;
     await api("/selection", { body: { selected_benchmark_id: importedId } });
     extractBenchDialog.close();
-    if (autoOpenExp) {
-      activeView = "experiments";
-      saveUiState();
-    }
     announce(`已导入 Benchmark ${importedId}`);
     signature = "";
     await refresh(true);
-    if (autoOpenExp && state?.sources?.length && state?.benchmarks?.length) {
-      openExpDialog(extractedPresetSkill);
+    if (autoOpenExp && cases.length >= 2 && state?.sources?.length && state?.benchmarks?.length) {
+      openExpDialog(extractedPresetSkill, importedId);
     }
   } catch (err) {
     field("extract-bench-error").textContent = err.message;
@@ -2253,32 +1915,16 @@ extractBenchForm?.addEventListener("submit", async (ev) => {
 });
 
 if (isBrowser) {
+  setupConversation();
   document.addEventListener("click", (ev) => {
-    const viewTab = ev.target.closest("[data-view]");
-    if (viewTab) {
-      activeView = viewTab.dataset.view === "sessions" ? "sessions" : "experiments";
-      saveUiState();
-      renderWorkbench();
-      return;
-    }
-    const stageBtn = ev.target.closest("[data-stage-idx]");
-    if (stageBtn) {
-      const nextIdx = Number(stageBtn.dataset.stageIdx);
-      const exp = state?.active_experiment;
-      const round = activeRound(exp);
-      const avail = state?.session?.features?.experiment_stages ?? {};
-      const nextAction = deriveRoundNextAction(exp, round, avail);
-      userStageSelection = {
-        stateKey: `${exp?.exp_id ?? ""}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
-        idx: nextIdx,
-      };
-      selectedStageIdx = nextIdx;
-      renderWorkbench();
-      return;
-    }
     const caseBtn = ev.target.closest("[data-case]");
     if (caseBtn) {
-      void openCaseDrawer(caseBtn.dataset.case, caseBtn.dataset.round, caseBtn.dataset.side);
+      void openCaseDrawer(
+        caseBtn.dataset.case,
+        caseBtn.dataset.round,
+        caseBtn.dataset.side,
+        caseBtn.dataset.split,
+      );
       return;
     }
     const btn = ev.target.closest("button[data-action]");
@@ -2287,9 +1933,6 @@ if (isBrowser) {
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
-    if (act === "copy-agent-onboard-prompt") {
-      return void copyText(buildAgentOnboardingPrompt());
-    }
     if (act === "copy-onboard-modal-prompt") {
       const preview = field("onboard-prompt-preview");
       return void copyText(preview?.value || buildAgentOnboardingPrompt());
@@ -2341,50 +1984,52 @@ if (isBrowser) {
     }
     if (act === "pick-folder") return folderInput.click();
     if (act === "pick-json") return jsonInput.click();
-    if (act === "open-exp") return openExpDialog();
-    if (act === "copy-rsi-up-cmd") return void copyText(RSI_UP_CMD);
     if (act === "copy-smoke-prompt") return void copyText(CODEX_SMOKE_PROMPT);
-    if (act === "refresh-state") {
-      return void runAction(async () => {
-        await syncLocalSessions(true).catch(() => null);
-      });
-    }
-    if (act === "pick-skill") return openExpDialog(btn.dataset.skill);
-    if (act === "pick-target") return openExpDialog(btn.dataset.target);
     if (act === "pick-target-from-drawer") {
       targetDrawer?.close();
       return openExpDialog(btn.dataset.target);
     }
-    if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target);
+    if (act === "inspect-target") return void openTargetDrawer(btn.dataset.target, btn.dataset.scope);
     if (act === "copy-skill-prompt") return void copyText(skillTestPrompt(btn.dataset.skill || ""));
     if (act === "open-extract-bench") return void openExtractBenchDialog();
-    if (act === "toggle-session-detail") {
-      return void toggleSessionDetail(btn.dataset.sourceId, btn.dataset.sessionId);
+    if (act === "open-seed-exp") {
+      const picked = pickedSessions();
+      if (!picked.length) {
+        announce("请先勾选至少一个会话");
+        return;
+      }
+      return void openExpDialog("", undefined, picked.map((s) => s.session_id));
     }
-    if (act === "run-stage" || act === "run-auto" || act === "run-recommended-stage") {
+    if (act === "open-session") {
+      const key = btn.closest("[data-session-key]").dataset.sessionKey;
+      const session = state.recent_sessions.find((s) => sessionRowKey(s) === key);
+      if (session) openTrace(session);
+      return;
+    }
+    if (act === "pause-run") {
+      const exp = state?.active_experiment;
+      if (!exp) return;
+      return void runAction(async () => {
+        await api(
+          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/pause`,
+          { method: "POST", body: {} },
+        );
+        announce("已请求暂停当前实验运行，正在保存已完成进度…");
+      });
+    }
+    if (act === "run-auto" || act === "run-recommended-stage") {
       const exp = state?.active_experiment;
       if (!exp) return;
       const round = activeRound(exp);
-      const avail = state?.session?.features?.experiment_stages ?? {};
+      const avail = stageFeaturesFor(exp);
       let stageKey = "auto";
-      if (act === "run-stage") {
-        stageKey = STAGES[selectedStageIdx]?.key ?? "diagnose_eval";
-      } else if (act === "run-recommended-stage") {
+      if (act === "run-recommended-stage") {
         const nextAction = deriveRoundNextAction(exp, round, avail);
-        selectedStageIdx = nextAction.recommendedStageIdx;
-        userStageSelection = {
-          stateKey: `${exp.exp_id}:${round?.round ?? 0}:${nextAction.recommendedStageIdx}`,
-          idx: nextAction.recommendedStageIdx,
-        };
         stageKey = STAGES[nextAction.recommendedStageIdx]?.key ?? "diagnose_eval";
       }
       return void runAction(async () => {
-        const r = await api(
-          `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${exp.current_round}/stages/${encodeURIComponent(stageKey)}/run`,
-          { method: "POST", body: {} },
-        );
-        if (!canvasView || field("astra").hidden) announce(`已启动 ${stageKey} (${r.run_id})`);
-        else notice.hidden = true;
+        await runExperimentStage(exp, stageKey);
+        notice.hidden = true;
       });
     }
     if (act === "next-round") {
@@ -2426,8 +2071,8 @@ if (isBrowser) {
     }
     if (act === "export-proof-bundle") {
       const exp = state?.active_experiment;
-      const round = activeRound(exp);
-      if (!exp || !round) return;
+      const round = exp?.rounds?.find((r) => r.round === Number(btn.dataset.round));
+      if (!round?.proof_sha256) return;
       return void runAction(async () => {
         const bundle = await api(
           `/experiments/${encodeURIComponent(exp.exp_id)}/rounds/${round.round}/proof-bundle`,
@@ -2450,34 +2095,7 @@ if (isBrowser) {
       if (!exp || !restoreRef || !round?.candidate_hash) return;
       if (!confirm("确定将当前 Target 或 Skill 回滚到写回前版本？")) return;
       return void runAction(async () => {
-        if (
-          round?.write_receipt?.applied_version ||
-          (exp.target_kind && exp.target_kind !== "skill") ||
-          (exp.operation && exp.operation !== "bind_artifact")
-        ) {
-          const applied = round.write_receipt?.applied_version || {
-            binding_id: exp.binding_id || exp.skill_name,
-            digest: round.candidate_hash,
-            generation: (round.base_binding?.generation ?? 0) + 1,
-          };
-          await api(`/sources/${encodeURIComponent(exp.source_id)}/targets/rollback`, {
-            method: "POST",
-            body: {
-              binding_id: applied.binding_id,
-              restore_ref: restoreRef,
-              expected_current: applied,
-              reason: "workbench_rollback",
-            },
-          });
-        } else {
-          await api(`/sources/${encodeURIComponent(exp.source_id)}/skills/rollback`, {
-            method: "POST",
-            body: {
-              backup_id: restoreRef,
-              expected_current_hashes: { [exp.skill_name]: round.candidate_hash },
-            },
-          });
-        }
+        await rollbackExperiment(exp, round, restoreRef);
         announce("已完成回滚");
       });
     }
@@ -2501,13 +2119,9 @@ if (isBrowser) {
 
   document.addEventListener("change", (ev) => {
     const el = ev.target;
-    if (el.id === "source-select") {
-      void runAction(() => api("/selection", { body: { selected_source_id: el.value, selected_exp_id: null } }));
-    } else if (el.id === "exp-select") {
-      void runAction(() => api("/selection", { body: { selected_exp_id: el.value } }));
-    } else if (el.id === "sessions-skill-filter") {
+    if (el.id === "sessions-skill-filter") {
       sessionsSkillFilter = el.value;
-      renderWorkbench();
+      canvasView?.render();
     } else if (el.id === "sessions-select-all") {
       const filtered = filteredSessions();
       for (const sess of filtered) {
@@ -2530,7 +2144,7 @@ if (isBrowser) {
         const rubricEl = article.querySelector(".extract-rubric");
         if (stmtEl) stmtEl.value = turn.userText;
         if (rubricEl) {
-          rubricEl.value = starterRubricFromSession(entry.detail, turn.userText, turn.assistantText);
+          rubricEl.value = starterRubricFromTurn(turn);
         }
       }
     } else if (el.matches("[data-session-check]")) {
@@ -2552,19 +2166,32 @@ if (isBrowser) {
     }, 0);
   });
 
-  loadUiState();
   void refresh();
   pollTimer = setInterval(() => {
     void refresh();
+    if (leaseActive && ++pollTickCount % 4 === 0) {
+      void sendStackHeartbeat();
+    }
   }, 1500);
-  window.addEventListener("beforeunload", () => {
+  const handleUnload = () => {
     if (pollTimer) clearInterval(pollTimer);
-    if (activeEventSource) activeEventSource.close();
+    closeSseSubscription();
+    if (leaseActive) releaseStackLease();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && leaseActive) {
+      void sendStackHeartbeat();
+      void refresh();
+    }
   });
+  window.addEventListener("pagehide", handleUnload);
+  window.addEventListener("beforeunload", handleUnload);
 }
 
 globalThis.__RSI_WB_MODEL__ = {
   STAGES,
+  extractConversationTurns,
+  starterRubricFromTurn,
   deriveReadiness,
   deriveRoundNextAction,
   resolveSelectedStageIdx,

@@ -139,7 +139,10 @@ export function createClaudeHooks(options: ClaudeHooksOptions): ClaudeHooks {
     handler: ClaudeHookHandler,
   ): { next: Record<string, unknown>; changes: string[] } {
     const next = structuredClone(doc);
-    if (!isRecord(next.hooks)) next.hooks = {};
+    if (next.hooks === undefined) next.hooks = {};
+    if (!isRecord(next.hooks)) {
+      throw new RsiError("hook_config_corrupted", "hooks must be an object.", { phase: "hook" });
+    }
     const hooks = next.hooks as Record<string, unknown>;
     if (hooks[request.event] === undefined) hooks[request.event] = [];
     if (!Array.isArray(hooks[request.event])) {
@@ -287,7 +290,7 @@ export function createClaudeHooks(options: ClaudeHooksOptions): ClaudeHooks {
               configAfterSha256: bytes === null ? null : sha256Prefixed(bytes),
               stage: "installed",
             };
-      if (row !== existing) db.queue.upsertHook(row);
+      if (row !== existing && !request.dry_run) db.queue.upsertHook(row);
       return {
         changed: false,
         dry_run: request.dry_run === true,

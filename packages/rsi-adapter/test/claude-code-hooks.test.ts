@@ -50,6 +50,14 @@ describe("Claude Code settings.json hooks", () => {
           sourceId: "src-hooks",
         }),
     });
+    const original = readFileSync(settings, "utf8");
+    const invalid = '{"hooks":["keep"]}';
+    writeFileSync(settings, invalid);
+    await expect(hooks.install({
+      hook_id: "stop", event: "Stop", delivery: { mode: "local_buffer" },
+    })).rejects.toMatchObject({ code: "hook_config_corrupted" });
+    expect(readFileSync(settings, "utf8")).toBe(invalid);
+    writeFileSync(settings, original);
     const installed = await hooks.install({
       hook_id: "stop",
       event: "Stop",

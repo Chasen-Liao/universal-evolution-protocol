@@ -8,16 +8,15 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import readline from "node:readline";
 
 const work = process.argv[2];
 const home = process.argv[3];
 
-await new Promise((resolve) => {
-  const rl = readline.createInterface({ input: process.stdin });
-  rl.on("line", () => undefined);
-  rl.on("close", () => resolve(undefined));
-});
+let prompt = "";
+for await (const chunk of process.stdin) prompt += chunk;
+if (prompt !== "--model test\nsay hello" || process.argv.length !== 4) {
+  throw new Error("Expected the exact prompt on stdin only");
+}
 
 function hasNeedle(rel, needle) {
   if (home === undefined || rel === undefined || rel === "") return false;

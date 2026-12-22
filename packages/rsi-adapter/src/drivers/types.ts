@@ -4,6 +4,7 @@
  * Hooks and eval are absent unless the driver actually implements them.
  */
 import type {
+  AdapterExtensionInfo,
   EvalJob,
   EvalJobAccepted,
   EvalRunResult,
@@ -26,13 +27,8 @@ export type RevisionAssigner = (
   metadataSha256: string,
 ) => number;
 
-export interface ListTracesArgs extends TracesListRequest {
-  agent_id?: string;
-}
-
-export interface PullTraceArgs extends TracesPullRequest {
-  agent_id?: string;
-}
+export type ListTracesArgs = TracesListRequest;
+export type PullTraceArgs = TracesPullRequest;
 
 export interface HarnessHookControl {
   install(body: unknown): Promise<HookInstallResponse>;
@@ -45,9 +41,12 @@ export interface TargetRoots {
   skillsDir: string;
   promptsDir?: string;
   loopFile?: string;
+  agentsRoot?: string;
+  agentsOnly?: boolean;
 }
 
 export interface HarnessDriver {
+  readonly adapterInfo?: AdapterExtensionInfo;
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
   readonly codexCell?: { version: string; model: string };
@@ -61,6 +60,9 @@ export interface HarnessDriver {
   listTraces(req: ListTracesArgs): Promise<TracesListResponse>;
   pullTrace(req: PullTraceArgs, assignRevision: RevisionAssigner): Promise<TracesPullResponse>;
   resolveSkillsDir(agentId: string, phase: RsiErrorPhase): Promise<string>;
+  /** Additional host-registered scopes. Requires an explicit target root resolver. */
+  readonly targetScopes?: readonly string[];
+  readonly supportsAgentsFile?: boolean;
   resolveTargetRoots?(agentId: string, scope: string, phase: RsiErrorPhase): Promise<TargetRoots>;
   hooks?: HarnessHookControl;
   /** A synchronous result, or `{ job_id }` when the request asked for a job. */

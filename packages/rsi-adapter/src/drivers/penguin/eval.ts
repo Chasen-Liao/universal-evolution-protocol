@@ -82,7 +82,7 @@ export function copyPenguinProjectConfig(input: {
 }
 
 /** Last JSON object on stdout that carries `sessionId`, matching `penguin run --json`. */
-export function parsePenguinSessionId(stdout: string): string | null {
+function penguinResult(stdout: string): { sessionId: string; text: string | null } | null {
   const chunks = stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -93,13 +93,24 @@ export function parsePenguinSessionId(stdout: string): string | null {
     try {
       const parsed = JSON.parse(chunks[i]!) as unknown;
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
-      const sessionId = (parsed as { sessionId?: unknown }).sessionId;
-      if (typeof sessionId === "string" && sessionId !== "") return sessionId;
+      const { sessionId, text } = parsed as Record<string, unknown>;
+      if (typeof sessionId === "string" && sessionId !== "") {
+        return { sessionId, text: typeof text === "string" ? text : null };
+      }
     } catch {
       continue;
     }
   }
   return null;
+}
+
+export function parsePenguinSessionId(stdout: string): string | null {
+  return penguinResult(stdout)?.sessionId ?? null;
+}
+
+export function parsePenguinFinalOutput(stdout: string, sessionId: string): string | null {
+  const result = penguinResult(stdout);
+  return result?.sessionId === sessionId ? result.text : null;
 }
 
 export function penguinDockerCommand(input: {

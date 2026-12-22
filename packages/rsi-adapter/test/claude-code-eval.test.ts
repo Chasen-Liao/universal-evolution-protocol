@@ -78,7 +78,6 @@ describe("Claude Code eval", () => {
       work: "/work",
       home: "/home",
       tmp: "/tmp",
-      prompt: "grade this",
       user: "1000:1000",
       env: {},
     });
@@ -97,7 +96,8 @@ describe("Claude Code eval", () => {
       "--permission-mode",
     ]);
     expect(command.args).toContain("bypassPermissions");
-    expect(command.args.at(-1)).toBe("grade this");
+    expect(command.args.at(-1)).toBe("bypassPermissions");
+    expect(command.args).toContain("-i");
   });
 
   it("places the candidate skill and credentials, then returns the fake session", async () => {
@@ -124,7 +124,7 @@ describe("Claude Code eval", () => {
     expect(driver.capabilities().hooks.install).toBe(true);
     const result = await driver.evalRun?.({
       case_id: "case-1",
-      prompt: "say hello",
+      prompt: "--model test\nsay hello",
       candidate_skills: [skillBundle()],
     });
     expect(result).toMatchObject({

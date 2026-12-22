@@ -2,11 +2,16 @@
  * Read Claude Code's `projects/<dir>/<session-id>.jsonl` transcripts.
  * Lines are split on `\n` only: a line separator inside a JSON string must not break the record.
  */
+import type { BigIntStats } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { claudeProjectsDir } from "./paths.js";
 
 const SESSION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.jsonl$/;
+
+function fileVersion(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`;
+}
 
 export interface ClaudeSessionFile {
   sessionId: string;
@@ -65,7 +70,7 @@ export async function discoverClaudeSessions(configDir: string): Promise<ClaudeS
         projectDir,
         mtimeMs: Number(fileInfo.mtimeMs),
         size: Number(fileInfo.size),
-        identity: `${String(fileInfo.dev)}:${String(fileInfo.ino)}`,
+        identity: fileVersion(fileInfo),
       });
     }
   }
@@ -78,7 +83,7 @@ export async function claudeFileState(
 ): Promise<{ identity: string; size: number } | null> {
   try {
     const info = await lstat(filePath, { bigint: true });
-    return { identity: `${String(info.dev)}:${String(info.ino)}`, size: Number(info.size) };
+    return { identity: fileVersion(info), size: Number(info.size) };
   } catch {
     return null;
   }
@@ -121,7 +126,7 @@ export async function readClaudeTranscript(filePath: string): Promise<ClaudeTran
       droppedLines,
       tornTail,
       byteOffset: size,
-      identity: `${String(info.dev)}:${String(info.ino)}`,
+      identity: fileVersion(info),
     };
   } finally {
     await handle.close();

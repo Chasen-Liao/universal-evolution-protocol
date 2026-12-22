@@ -11,6 +11,7 @@ import type { EvalBackend } from "@prismshadow/rsi-eval-cell";
 import { resolveConfig } from "../src/config.js";
 import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import {
+  parsePenguinFinalOutput,
   parsePenguinSessionId,
   penguinDockerCommand,
 } from "../src/drivers/penguin/eval.js";
@@ -73,6 +74,13 @@ function fakeBackend(): EvalBackend {
 }
 
 describe("Penguin eval", () => {
+  it("keeps the answer bound to the final session and tolerates missing text", () => {
+    const stdout = '{"sessionId":"a","text":"prior"}\n{"sessionId":"b","text":"answer"}';
+    expect(parsePenguinFinalOutput(stdout, "b")).toBe("answer");
+    expect(parsePenguinFinalOutput(stdout, "a")).toBeNull();
+    expect(parsePenguinFinalOutput('{"sessionId":"b"}', "b")).toBeNull();
+  });
+
   it("parses penguin run --json and builds the documented docker command", () => {
     expect(parsePenguinSessionId('noise\n{"sessionId":"ses-1","status":"completed","text":"hi"}\n')).toBe(
       "ses-1",
@@ -136,7 +144,11 @@ describe("Penguin eval", () => {
       prompt: "say hello",
       candidate_skills: [skillBundle()],
     });
-    expect(result).toMatchObject({ status: "completed", session_id: "ses_mock_penguin" });
+    expect(result).toMatchObject({
+      status: "completed",
+      session_id: "ses_mock_penguin",
+      final_output: "企鹅回答",
+    });
     if (result === undefined || !("workspace_diff" in result)) {
       throw new Error("expected a completed eval result");
     }

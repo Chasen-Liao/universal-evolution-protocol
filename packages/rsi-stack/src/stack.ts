@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
+import { harborProfileRevision, restrictOwnerOnly, writeOwnerOnlyFile } from "@prismshadow/rsi-server";
 import {
   assertImplementedDriver,
   driverSettingOptions,
@@ -271,11 +271,7 @@ function resolveHandoffFile(
   return path.join(l3DataDir, "workbench-handoff.json");
 }
 
-function loopbackL3Url(port: number): string {
-  return `http://127.0.0.1:${port}`;
-}
-
-function loopbackL2Url(port: number): string {
+function loopbackUrl(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
 
@@ -324,7 +320,22 @@ function readAdapterLockPid(text: string): number | null {
 }
 
 type ExpectedServiceHealth =
-  { service: "rsi-server"; codexModel?: string } | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
+  | { service: "rsi-server"; codexModel?: string; harborRevision?: string | null; diagnosticPolicy?: string }
+  | { service: "rsi-adapter"; harnessType?: ResolvedDriver };
+
+function expectedServer(env: NodeJS.ProcessEnv): ExpectedServiceHealth {
+  const model = env.RSI_EXPERIMENT_MODEL;
+  const configured = model || env.RSI_EXPERIMENT_MODEL_DRIVER || env.RSI_EXPERIMENT_MODEL_URL ||
+    env.RSI_EXPERIMENT_DRIVERS_MODULE;
+  return {
+    service: "rsi-server",
+    diagnosticPolicy: env.RSI_DIAGNOSTIC_POLICY,
+    codexModel: env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" ? model : undefined,
+    harborRevision: env.RSI_EXPERIMENT_ENV_FILE
+      ? harborProfileRevision(env.RSI_EXPERIMENT_ENV_FILE, model ?? "", env.RSI_HARBOR_CODEX_VERSION || undefined)
+      : configured ? null : undefined,
+  };
+}
 
 const DEFAULT_HOOK_INSTALLS = [
   { hook_id: "stop", event: "Stop", delivery: { mode: "local_buffer" as const } },
@@ -337,18 +348,26 @@ async function probeServiceHealth(
   fx: RsiStackEffects,
 ): Promise<"healthy" | "wrong_service" | "down"> {
   try {
-    const res = await fx.fetch(url, { signal: AbortSignal.timeout(2_000) });
+    const res = await fx.fetch(url, { redirect: "error", signal: AbortSignal.timeout(2_000) });
     if (!res.ok) return "down";
     const body = (await res.json()) as {
       ok?: boolean;
       service?: string;
+      protocol_version?: string;
       harness_type?: string;
       codex_model?: string;
+      harbor_profile_revision?: string;
+      diagnostic_policy?: string;
     };
     if (body.ok !== true) return "down";
-    if (body.service !== expected.service) return "wrong_service";
-    if (expected.service === "rsi-server" && expected.codexModel &&
-        body.codex_model !== expected.codexModel) return "wrong_service";
+    if (body.service !== expected.service || body.protocol_version !== "v1") return "wrong_service";
+    if (expected.service === "rsi-server") {
+      if (expected.codexModel && body.codex_model !== expected.codexModel) return "wrong_service";
+      if (expected.harborRevision !== undefined &&
+          (body.harbor_profile_revision ?? null) !== expected.harborRevision) return "wrong_service";
+      if (expected.diagnosticPolicy &&
+          (body.diagnostic_policy ?? "auto") !== expected.diagnosticPolicy) return "wrong_service";
+    }
     if (expected.service === "rsi-adapter" && expected.harnessType !== undefined) {
       if (body.harness_type !== expected.harnessType) return "wrong_service";
     }
@@ -371,43 +390,18 @@ async function waitForServiceHealth(
   return false;
 }
 
-async function adminFetch(
+function authenticatedFetch(
   fx: RsiStackEffects,
   url: string,
-  adminToken: string,
-  init: RequestInit,
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${adminToken}`);
-  if (init.body !== undefined && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  return fx.fetch(url, { ...init, headers });
-}
-
-async function consoleFetch(
-  fx: RsiStackEffects,
-  url: string,
-  consoleToken: string,
+  token: string,
   init: RequestInit = {},
 ): Promise<Response> {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${consoleToken}`);
-  return fx.fetch(url, { ...init, headers });
-}
-
-async function controlFetch(
-  fx: RsiStackEffects,
-  url: string,
-  controlToken: string,
-  init: RequestInit,
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${controlToken}`);
+  headers.set("Authorization", `Bearer ${token}`);
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  return fx.fetch(url, { ...init, headers });
+  return fx.fetch(url, { ...init, headers, redirect: "error" });
 }
 
 async function installDefaultHooks(
@@ -418,14 +412,11 @@ async function installDefaultHooks(
   const errors: string[] = [];
   for (const body of DEFAULT_HOOK_INSTALLS) {
     try {
-      const res = await controlFetch(fx, `${l2Url}/v1/hooks`, controlToken, {
+      const res = await authenticatedFetch(fx, `${l2Url}/v1/hooks`, controlToken, {
         method: "POST",
         body: JSON.stringify(body),
       });
-      if (!res.ok) {
-        const text = await res.text();
-        errors.push(`${body.hook_id}: HTTP ${res.status} ${text.trim()}`);
-      }
+      if (!res.ok) errors.push(`${body.hook_id}: HTTP ${res.status}`);
     } catch (err) {
       errors.push(`${body.hook_id}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -453,11 +444,16 @@ async function ensureL3Running(
   detail?: string;
 }> {
   const healthUrl = `${l3Url}/healthz`;
-  const expected = {
-    service: "rsi-server" as const,
-    codexModel: fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
-      ? fx.env.RSI_EXPERIMENT_MODEL : undefined,
-  };
+  let expected: ExpectedServiceHealth;
+  try {
+    expected = expectedServer(fx.env);
+  } catch (err) {
+    return {
+      ok: false,
+      status: "not_started",
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
   const lockPath = path.join(l3DataDir, "server.lock");
   const lockText = await fx.readTextFile(lockPath);
   const lock = lockText === null ? null : parseServerLock(lockText);
@@ -468,7 +464,7 @@ async function ensureL3Running(
     return {
       ok: false,
       status: "not_started",
-      detail: `Port ${l3Port} is in use by another service (expected rsi-server)`,
+      detail: `Port ${l3Port} is in use by another service or runtime configuration (expected rsi-server)`,
     };
   } else if (lock !== null && fx.isPidAlive(lock.pid)) {
     const ready = await waitForServiceHealth(healthUrl, expected, fx);
@@ -593,11 +589,17 @@ async function ensureL2Running(
     serveArgs.push("--watch-parent-pid", String(opts.watchParentPid));
   }
   const logFile = path.join(opts.l2StateDir, "rsi-adapter.log");
+  const adapterEnv = { ...fx.env };
+  delete adapterEnv.RSI_EXPERIMENT_ENV_FILE;
+  delete adapterEnv.RSI_EXPERIMENT_MODEL_API_KEY;
+  if (adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
+    adapterEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
+  }
   const spawned = await fx.spawnDetached({
     command: binary.command,
     args: buildSpawnArgs(binary, serveArgs),
     env: {
-      ...fx.env,
+      ...adapterEnv,
       RSI_INGEST_TOKEN: opts.ingestToken,
       RSI_CONTROL_TOKEN: opts.controlToken,
       ...(opts.trustedPublisherKeysPath !== undefined
@@ -651,10 +653,6 @@ async function saveLocalCredentials(
   );
 }
 
-function defaultCapabilitiesForDriver(driver: ResolvedDriver): ReturnType<typeof staticCapabilities> {
-  return staticCapabilities(driver);
-}
-
 interface AdapterInfo {
   capabilities?: unknown;
   defaultVisibility?: unknown;
@@ -669,7 +667,7 @@ async function fetchAdapterInfo(
   controlToken: string,
 ): Promise<AdapterInfo | null> {
   try {
-    const res = await controlFetch(fx, `${expected.l2Url}/v1/info`, controlToken, {
+    const res = await authenticatedFetch(fx, `${expected.l2Url}/v1/info`, controlToken, {
       method: "GET",
       signal: AbortSignal.timeout(3_000),
     });
@@ -713,20 +711,27 @@ async function upsertSource(
     harness_type: fields.driver,
     access_level: fields.accessLevel ?? "black_box",
     connection_modes: fields.connectionModes ?? ["push", "pull"],
-    capabilities: fields.capabilities ?? defaultCapabilitiesForDriver(fields.driver),
+    capabilities: fields.capabilities ?? staticCapabilities(fields.driver),
     endpoint_url: fields.l2Url,
     default_visibility: fields.defaultVisibility,
     harness_version: fields.harnessVersion,
     control_token: fields.controlToken,
   };
-  const res = await adminFetch(fx, `${l3Url}/admin/v1/sources`, adminToken, {
+  const res = await authenticatedFetch(fx, `${l3Url}/admin/v1/sources`, adminToken, {
     method: "POST",
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`source upsert failed (${res.status}): ${text}`);
+  if (!res.ok) throw new Error(`source upsert failed (${res.status})`);
+}
+
+async function issuedToken(res: Response, role: string): Promise<string> {
+  if (!res.ok) throw new Error(`mint ${role} token failed (${res.status})`);
+  // JSON parser errors can include a credential from the response body.
+  const body = await res.json().catch(() => null) as { secret?: string } | null;
+  if (typeof body?.secret !== "string" || !body.secret.trim()) {
+    throw new Error(`mint ${role} token returned no secret`);
   }
+  return body.secret;
 }
 
 async function mintSourceToken(
@@ -737,7 +742,7 @@ async function mintSourceToken(
   role: "ingest" | "control",
   scopes: readonly string[],
 ): Promise<string> {
-  const res = await adminFetch(fx, `${l3Url}/admin/v1/sources/${sourceId}/tokens`, adminToken, {
+  const res = await authenticatedFetch(fx, `${l3Url}/admin/v1/sources/${sourceId}/tokens`, adminToken, {
     method: "POST",
     body: JSON.stringify({
       role,
@@ -745,15 +750,7 @@ async function mintSourceToken(
       scopes: [...scopes],
     }),
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`mint ${role} token failed (${res.status}): ${text}`);
-  }
-  const body = (await res.json()) as { secret?: string };
-  if (typeof body.secret !== "string" || body.secret === "") {
-    throw new Error(`mint ${role} token returned no secret`);
-  }
-  return body.secret;
+  return issuedToken(res, role);
 }
 
 async function sourceTokensActive(
@@ -763,11 +760,13 @@ async function sourceTokensActive(
   creds: LocalL2Credentials,
 ): Promise<boolean> {
   const url = `${opts.l3Url}/admin/v1/sources/${encodeURIComponent(opts.sourceId)}/tokens`;
-  const res = await adminFetch(fx, url, adminToken, { method: "GET" });
+  const res = await authenticatedFetch(fx, url, adminToken, { method: "GET" });
   if (res.status === 404) return false;
   if (!res.ok) throw new Error(`source token lookup failed (${res.status})`);
   type Token = { role: string; prefix: string; revoked_at: string | null; expires_at: string | null };
-  const { tokens } = (await res.json()) as { tokens: Token[] };
+  const body = await res.json().catch(() => null) as { tokens: Token[] } | null;
+  if (!Array.isArray(body?.tokens)) throw new Error("Invalid source token list.");
+  const { tokens } = body;
   const now = fx.now().getTime();
   return (["ingest", "control"] as const).every((role) =>
     tokens.some((t) =>
@@ -820,91 +819,173 @@ async function ensureSourceTokens(
   return { ingestToken, controlToken };
 }
 
-function handoffMatches(handoff: LocalRsiHandoff, opts: StackOptions): boolean {
-  return handoff.version === 1 && handoff.l3_url === opts.l3Url &&
-    handoff.project_id === opts.projectId && handoff.agent_id === opts.agentId &&
-    handoff.source_id === opts.sourceId && handoff.driver === opts.driver &&
-    typeof handoff.console_token === "string" && handoff.console_token !== "";
-}
-
-async function verifyConsoleToken(
+async function verifyConsoleSession(
   fx: RsiStackEffects,
-  l3Url: string,
+  opts: StackOptions,
   consoleToken: string,
-): Promise<boolean> {
+) {
   try {
-    const res = await consoleFetch(fx, `${l3Url}/console/v1/session`, consoleToken);
-    return res.ok;
+    const res = await authenticatedFetch(fx, `${opts.l3Url}/console/v1/session`, consoleToken, {
+      signal: AbortSignal.timeout(3_000),
+    });
+    const body = res.ok ? (await res.json()) as Record<string, unknown> : null;
+    if (
+      body?.project_id === opts.projectId && body.agent_id === opts.agentId &&
+      Array.isArray(body.scopes) && body.scopes.includes("experiment:read")
+    ) {
+      const features = body.features as
+        | { experiment_stages?: { diagnose_eval?: boolean } }
+        | undefined;
+      return {
+        consoleToken,
+        proofKeys: Array.isArray(body.proof_keys) ? body.proof_keys : [],
+        publisherKeys: Array.isArray(body.publisher_keys) ? body.publisher_keys : [],
+        stagesDisabled: features?.experiment_stages?.diagnose_eval === false,
+      };
+    }
   } catch {
-    return false;
+    // Never include credentials or untrusted response text in CLI errors.
   }
+  throw new Error("Unable to verify the Console handoff. Check the project, agent and experiment:read scope.");
 }
 
-async function mintConsoleToken(
+async function existingConsoleSession(fx: RsiStackEffects, opts: StackOptions, text: string | null) {
+  if (text === null) return null;
+  let handoff: LocalRsiHandoff;
+  try {
+    handoff = JSON.parse(text) as LocalRsiHandoff;
+  } catch {
+    throw new Error("Invalid Console handoff JSON.");
+  }
+  // Only a missing file allows minting a new default token. Never replace a scoped
+  // credential when changing ports, sources or projects.
+  if (
+    handoff?.version !== 1 || typeof handoff.console_token !== "string" || !handoff.console_token.trim() ||
+    handoff.l3_url !== opts.l3Url || handoff.project_id !== opts.projectId ||
+    handoff.agent_id !== opts.agentId || handoff.source_id !== opts.sourceId ||
+    handoff.driver !== opts.driver
+  ) {
+    throw new Error("Console handoff mismatch. Check the stack settings or use a separate --handoff-file.");
+  }
+  return verifyConsoleSession(fx, opts, handoff.console_token);
+}
+
+async function mintConsoleSession(
   fx: RsiStackEffects,
-  l3Url: string,
+  opts: StackOptions,
   adminToken: string,
-  projectId: string,
-  agentId: string | null,
-): Promise<string> {
-  const res = await adminFetch(fx, `${l3Url}/admin/v1/console-tokens`, adminToken, {
+) {
+  const res = await authenticatedFetch(fx, `${opts.l3Url}/admin/v1/console-tokens`, adminToken, {
     method: "POST",
     body: JSON.stringify({
-      project_id: projectId,
-      agent_id: agentId,
+      project_id: opts.projectId,
+      agent_id: opts.agentId,
       name: "penguin-cli-local",
       scopes: [...CONSOLE_SCOPES],
     }),
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`mint console token failed (${res.status}): ${text}`);
-  }
-  const body = (await res.json()) as { secret?: string };
-  if (typeof body.secret !== "string" || body.secret === "") {
-    throw new Error("mint console token returned no secret");
-  }
-  return body.secret;
+  return verifyConsoleSession(fx, opts, await issuedToken(res, "console"));
 }
 
-async function fetchProofKeys(
-  fx: RsiStackEffects,
-  l3Url: string,
-  consoleToken: string,
-): Promise<{ proofKeys: unknown[]; publisherKeys: unknown[] }> {
-  const res = await consoleFetch(fx, `${l3Url}/console/v1/session`, consoleToken);
-  if (!res.ok) return { proofKeys: [], publisherKeys: [] };
-  const body = (await res.json()) as { proof_keys?: unknown; publisher_keys?: unknown };
-  const proofKeys = Array.isArray(body.proof_keys) ? body.proof_keys : [];
-  const publisherKeys = Array.isArray(body.publisher_keys) ? body.publisher_keys : [];
-  return { proofKeys, publisherKeys };
+const SUPPORTED_EXPERIMENT_CLIENT_TYPES = new Set([
+  "openai-chat",
+  "openai-chat-vllm-adapter",
+  "zai-official",
+  "moonshot-official",
+  "mmsp",
+]);
+
+function parseTomlStringField(block: string, key: string): string | undefined {
+  const re = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m");
+  return re.exec(block)?.[1]?.trim() || undefined;
 }
 
-async function prepareHandoff(fx: RsiStackEffects, opts: StackOptions, adminToken: string) {
-  let consoleToken = "";
-  const existingText = await fx.readTextFile(opts.handoffFile);
-  if (existingText !== null) {
-    try {
-      const existing = JSON.parse(existingText) as LocalRsiHandoff;
-      if (handoffMatches(existing, opts) && await verifyConsoleToken(fx, opts.l3Url, existing.console_token)) {
-        consoleToken = existing.console_token;
-      }
-    } catch {
-      // Treat corrupt handoff as missing.
+export function parsePenguinProjectExperimentModel(
+  tomlText: string,
+): { url: string; model: string; apiKey: string } | null {
+  const defaultBlock = /^\s*default_model\s*=\s*\{([^}]+)\}/m.exec(tomlText)?.[1] ?? "";
+  const defaultProvider = /provider\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
+  const defaultModelId = /model_id\s*=\s*"([^"]+)"/.exec(defaultBlock)?.[1]?.trim();
+
+  const providers = new Map<string, { baseUrl: string; apiKey: string; clientType: string }>();
+  const sections = tomlText.split(/^\s*(?=\[)/m);
+  for (const section of sections) {
+    const header = /^\s*\[providers\.([^\].\s]+)\]\s*$/m.exec(section);
+    if (!header?.[1]) continue;
+    const baseUrl = parseTomlStringField(section, "base_url");
+    const apiKey = parseTomlStringField(section, "api_key");
+    const clientType = parseTomlStringField(section, "client_type") ?? "openai-chat";
+    if (baseUrl && apiKey && SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(clientType)) {
+      providers.set(header[1].trim(), { baseUrl, apiKey, clientType });
     }
   }
+  if (providers.size === 0) return null;
 
-  if (!consoleToken) {
-    consoleToken = await mintConsoleToken(
-      fx,
-      opts.l3Url,
-      adminToken,
-      opts.projectId,
-      opts.agentId,
-    );
+  const normalizeProviderModel = (
+    p: { baseUrl: string; apiKey: string; clientType: string },
+    modelId: string,
+  ): { url: string; model: string; apiKey: string } => {
+    if (p.clientType === "mmsp" && p.baseUrl.includes("go.penguin.ooo")) {
+      return {
+        url: "https://go.penguin.ooo/api/openai",
+        model: "deepseek-flash",
+        apiKey: p.apiKey,
+      };
+    }
+    return {
+      url: p.clientType === "mmsp" ? `${p.baseUrl.replace(/\/+$/, "")}/stream` : p.baseUrl,
+      model: modelId,
+      apiKey: p.apiKey,
+    };
+  };
+
+  if (defaultProvider && defaultModelId) {
+    const p = providers.get(defaultProvider);
+    if (p) return normalizeProviderModel(p, defaultModelId);
   }
 
-  const { proofKeys, publisherKeys } = await fetchProofKeys(fx, opts.l3Url, consoleToken);
+  for (const section of sections) {
+    if (!/^\s*\[\[models\]\]\s*$/m.test(section)) continue;
+    const prov = parseTomlStringField(section, "provider");
+    const modelId = parseTomlStringField(section, "model_id");
+    const modelClientType = parseTomlStringField(section, "client_type");
+    if (!prov || !modelId) continue;
+    const p = providers.get(prov);
+    if (!p) continue;
+    const effectiveType = modelClientType ?? p.clientType;
+    if (!SUPPORTED_EXPERIMENT_CLIENT_TYPES.has(effectiveType)) continue;
+    const baseUrl = parseTomlStringField(section, "base_url") ?? p.baseUrl;
+    return normalizeProviderModel({ baseUrl, apiKey: p.apiKey, clientType: effectiveType }, modelId);
+  }
+  return null;
+}
+
+async function resolveProjectExperimentModel(
+  projectId: string,
+  fx: RsiStackEffects,
+): Promise<{ url: string; model: string; apiKey: string } | null> {
+  const candidates = [
+    fx.env.PENGUIN_HOME?.trim()
+      ? path.join(fx.env.PENGUIN_HOME.trim(), "projects", projectId, ".project_config.toml")
+      : null,
+    path.join(fx.homedir(), ".penguin", "data", "projects", projectId, ".project_config.toml"),
+    path.join(fx.homedir(), ".penguin", "dev-data", "projects", projectId, ".project_config.toml"),
+  ].filter((c): c is string => Boolean(c));
+  for (const filePath of candidates) {
+    const text = await fx.readTextFile(filePath).catch(() => null);
+    if (!text) continue;
+    const parsed = parsePenguinProjectExperimentModel(text);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+async function prepareHandoff(
+  fx: RsiStackEffects,
+  opts: StackOptions,
+  session: Awaited<ReturnType<typeof verifyConsoleSession>>,
+) {
+  const { consoleToken, proofKeys, publisherKeys } = session;
   let trustedKeysPath: string | undefined;
   let trustedPublisherKeysPath: string | undefined;
   if (proofKeys.length > 0) {
@@ -941,7 +1022,7 @@ async function fetchActiveSkills(
   sourceId: string,
 ): Promise<number | undefined> {
   try {
-    const res = await consoleFetch(
+    const res = await authenticatedFetch(
       fx,
       `${l3Url}/console/v1/sources/${encodeURIComponent(sourceId)}/health`,
       consoleToken,
@@ -994,8 +1075,8 @@ function resolveUpOptions(
     sourceId,
     l3Port,
     l2Port,
-    l3Url: loopbackL3Url(l3Port),
-    l2Url: loopbackL2Url(l2Port),
+    l3Url: loopbackUrl(l3Port),
+    l2Url: loopbackUrl(l2Port),
     l3DataDir,
     l2StateDir,
     installHooks,
@@ -1033,13 +1114,14 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
   const liveLock = pid !== null && fx.isPidAlive(pid);
   const saved = creds !== null && matchesSavedBinding(creds, opts);
   // Legacy credentials cannot establish ownership on an idle or incorrect port.
-  const conflict = (server && fx.isPidAlive(server.pid) && server.port !== opts.l3Port) ||
+  const serverConflict = server !== null && fx.isPidAlive(server.pid) && server.port !== opts.l3Port;
+  const conflict = serverConflict ||
     (liveLock && !saved && health !== "healthy") ||
     ((liveLock || health === "healthy") && !saved && creds?.l2_url !== undefined);
   const verified = !conflict && health === "healthy" && !!creds?.control_token &&
     await fetchAdapterInfo(fx, opts, creds.control_token) !== null;
   return {
-    server, pid: liveLock ? pid : null, creds, verified,
+    server, serverConflict, pid: liveLock ? pid : null, creds, verified,
     conflict: conflict || (health !== "down" && !verified),
   };
 }
@@ -1074,11 +1156,31 @@ export async function rsiUp(
   }
 
   const env = effects.env;
-  const serverEffects =
+  let serverEnv: NodeJS.ProcessEnv =
     env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" && !env.RSI_EXPERIMENT_CODEX_HOME
-      ? { ...effects, env: { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome } }
-      : effects;
-  const l3 = await ensureL3Running(
+      ? { ...env, RSI_EXPERIMENT_CODEX_HOME: resolved.codexHome }
+      : { ...env };
+  if (serverEnv.RSI_ALLOW_HOST_CODEX_EVAL === undefined) {
+    serverEnv.RSI_ALLOW_HOST_CODEX_EVAL = "true";
+  }
+  if (
+    !serverEnv.RSI_EXPERIMENT_MODEL &&
+    !serverEnv.RSI_EXPERIMENT_MODEL_URL &&
+    !serverEnv.RSI_EXPERIMENT_DRIVERS_MODULE &&
+    serverEnv.RSI_EXPERIMENT_MODEL_DRIVER !== "codex-cli"
+  ) {
+    const autoModel = await resolveProjectExperimentModel(resolved.projectId, effects);
+    if (autoModel) {
+      serverEnv = {
+        ...serverEnv,
+        RSI_EXPERIMENT_MODEL_URL: autoModel.url,
+        RSI_EXPERIMENT_MODEL: autoModel.model,
+        RSI_EXPERIMENT_MODEL_API_KEY: autoModel.apiKey,
+      };
+    }
+  }
+  const serverEffects = { ...effects, env: serverEnv };
+  let l3 = await ensureL3Running(
     l3Url,
     resolved.l3Port,
     resolved.l3DataDir,
@@ -1095,7 +1197,7 @@ export async function rsiUp(
     };
   }
 
-  const adminToken =
+  let adminToken =
     effects.env.RSI_ADMIN_TOKEN?.trim() ||
     (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
     "";
@@ -1111,8 +1213,37 @@ export async function rsiUp(
 
   let tokens, prepared;
   try {
+    const handoffText = await effects.readTextFile(resolved.handoffFile);
+    let existing = await existingConsoleSession(effects, resolved, handoffText);
     tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
-    prepared = await prepareHandoff(effects, resolved, adminToken);
+    let session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+    if (
+      l3.status === "already_running" &&
+      session.stagesDisabled &&
+      Boolean(serverEnv.RSI_EXPERIMENT_MODEL)
+    ) {
+      const stopped = await stopByLockPid(path.join(resolved.l3DataDir, "server.lock"), effects);
+      if (stopped) {
+        const restarted = await ensureL3Running(
+          l3Url,
+          resolved.l3Port,
+          resolved.l3DataDir,
+          serverEffects,
+          resolved.watchParentPid,
+        );
+        if (restarted.ok) {
+          l3 = restarted;
+          adminToken =
+            effects.env.RSI_ADMIN_TOKEN?.trim() ||
+            (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
+            adminToken;
+          existing = await existingConsoleSession(effects, resolved, handoffText);
+          tokens = await ensureSourceTokens(effects, resolved, adminToken, adapter);
+          session = existing ?? await mintConsoleSession(effects, resolved, adminToken);
+        }
+      }
+    }
+    prepared = await prepareHandoff(effects, resolved, session);
   } catch (err) {
     return {
       ...base,
@@ -1181,36 +1312,33 @@ export async function rsiStatus(
 ): Promise<RsiStatusResult> {
   const resolved = resolveUpOptions(options, fx);
   const { l3Url, l2Url } = resolved;
-  const l3Healthy =
-    (await probeServiceHealth(`${l3Url}/healthz`, { service: "rsi-server" }, fx)) === "healthy";
-  const { verified: l2Healthy, server: l3Lock, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
+  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
+  let expected: ExpectedServiceHealth | null = null;
+  try {
+    expected = expectedServer(fx.env);
+  } catch {
+    expected = null;
+  }
+  const l3Healthy = !serverConflict && expected !== null &&
+    (await probeServiceHealth(`${l3Url}/healthz`, expected, fx)) === "healthy";
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
-  const handoffPresent = handoffText !== null;
-  let handoffValid = false;
-  let consoleToken = "";
-  if (handoffText !== null) {
-    try {
-      const handoff = JSON.parse(handoffText) as LocalRsiHandoff;
-      if (handoffMatches(handoff, resolved)) {
-        handoffValid = await verifyConsoleToken(fx, l3Url, handoff.console_token);
-        if (handoffValid) consoleToken = handoff.console_token;
-      }
-    } catch {
-      handoffValid = false;
-    }
-  }
+  const session = l3Healthy
+    ? await existingConsoleSession(fx, resolved, handoffText).catch(() => null)
+    : null;
 
   let activeSkills: number | undefined;
   let sessionCount: number | undefined;
-  if (l3Healthy && handoffValid && consoleToken) {
-    activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId);
+  if (session !== null) {
+    const { consoleToken } = session;
+    // Source health makes L3 send its control token to the registered L2 endpoint.
+    if (l2Healthy) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId);
     try {
       const qs = new URLSearchParams({
         limit: "1",
         source_id: resolved.sourceId,
       });
-      const res = await consoleFetch(fx, `${l3Url}/console/v1/sessions?${qs}`, consoleToken);
+      const res = await authenticatedFetch(fx, `${l3Url}/console/v1/sessions?${qs}`, consoleToken);
       if (res.ok) {
         const body = (await res.json()) as { total?: number };
         if (typeof body.total === "number") sessionCount = body.total;
@@ -1233,7 +1361,7 @@ export async function rsiStatus(
       pid: l2AlivePid,
       port: l2Healthy ? resolved.l2Port : null,
     },
-    handoff: { present: handoffPresent, valid: handoffValid },
+    handoff: { present: handoffText !== null, valid: session !== null },
     l3_url: l3Url,
     l2_url: l2Url,
     source_id: resolved.sourceId,
