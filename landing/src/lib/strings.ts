@@ -304,7 +304,7 @@ export const zh = {
     contract: {
       title: "协议契约与核心模型",
       subtitle:
-        "浏览 16 个 HTTP 操作与 4 个核心模型。多个权限满足其一即可。调用前请通过 /v1/info 确认能力。",
+        "浏览 18 个 HTTP 操作与 4 个核心模型。多个权限满足其一即可。调用前请通过 /v1/info 确认能力。",
       choose: "选择契约条目",
       families: {
         discovery: "能力发现",
@@ -526,6 +526,26 @@ export const zh = {
             "response.candidate_hashes": "已应用的候选 Skill 名称到整包摘要的映射。",
             "response.job_id": "异步受理（202）时返回的任务标识。",
             "response.state": "异步受理时的初始状态 queued 或 running。",
+          },
+        },
+        "project.catalog": {
+          summary: "列出项目适配器中的本地 Skill 和会话元数据。",
+          fields: {
+            "request.cwd": "工作树内的相对目录。",
+            "request.range": "仅当前目录或整个工作树的会话。",
+            "request.page": "从 1 开始的页码。",
+            "response.targets": "Skill 路径和绑定版本。",
+            "response.sessions": "仅会话元数据。",
+            "response.has_more": "是否还有下一页。",
+          },
+        },
+        "project.excerpts": {
+          summary: "预览用户消息需要单独权限，完整会话保留在本地。",
+          fields: {
+            "request.cwd": "工作树内的相对目录。",
+            "request.range": "仅当前目录或整个工作树的会话。",
+            "request.session_id": "从项目目录选择会话。",
+            "response.excerpts": "可选择的用户消息片段。",
           },
         },
         "targets.list": {

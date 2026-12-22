@@ -51,6 +51,18 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
     await next();
   });
 
+  app.get("/v1/project/catalog", requireControl(tokens, { scope: "control:read", phase: "discovery" }),
+    rejectBody("discovery"), async c => {
+      if (!driver.project) throw unsupported("discovery", "This adapter is not bound to a project.");
+      return c.json(await driver.project.catalog({ ...readQuery(c, "discovery", ["cwd", "range", "page"]) }));
+    });
+  app.get("/v1/project/excerpts", requireControl(tokens, { scope: "project:preview", phase: "pull_traces" }),
+    rejectBody("pull_traces"), async c => {
+      if (!driver.project) throw unsupported("pull_traces", "This adapter does not provide project previews.");
+      const query = readQuery(c, "pull_traces", ["cwd", "range", "page", "session_id"]);
+      return c.json({ excerpts: await driver.project.excerpts({ ...query }) });
+    });
+
   app.get(
     "/v1/info",
     requireControl(tokens, { scope: "control:read", phase: "discovery" }),
@@ -320,6 +332,7 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     capabilities: capabilitiesForSource(driver, options.targets),
     default_visibility: options.defaultVisibility,
     extensions: {
+      ...(driver.project ? { project: { version: "1" as const, worktree_id: driver.project.worktreeId } } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
@@ -478,6 +491,9 @@ async function readObjectBody(c: Context, phase: RsiErrorPhase): Promise<Obj> {
 }
 
 interface ResourceQuery {
+  cwd?: string;
+  range?: string;
+  session_id?: string;
   agent_id?: string;
   workspace?: string;
   page?: number;

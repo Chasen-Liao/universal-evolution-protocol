@@ -76,6 +76,8 @@ function schema(type, nested = true) {
 
 // GET and DELETE use these request fields as parameters. POST sends the request as JSON.
 const messages = {
+  "project.catalog": ["ProjectQuery", "ProjectCatalog"],
+  "project.excerpts": ["ProjectExcerptsRequest", "ProjectExcerptsResponse"],
   "harness.info": [null, "HarnessInfo"],
   "traces.list": ["TracesListRequest", "TracesListResponse"],
   "traces.pull": ["TracesPullRequest", "TracesPullResponse"],
@@ -132,10 +134,11 @@ for (const [operationId, op] of Object.entries(operations)) {
       if (params.some(p => p.name === name)) continue;
       if (["limit", "page", "page_size"].includes(name)) {
         Object.assign(value, { type: "integer", minimum: 1,
-          maximum: name === "page" ? Number.MAX_SAFE_INTEGER : 200 });
+          maximum: name === "page" ? (operationId.startsWith("project.") ? 100000 : Number.MAX_SAFE_INTEGER) : 200 });
       }
-      if (["hook_id", "agent_id", "scope"].includes(name)) value.minLength = 1;
+      if (["hook_id", "agent_id", "scope", "cwd", "session_id"].includes(name)) value.minLength = 1;
       const param = { name, in: "query", schema: value };
+      if (schemas[request]?.required?.includes(name)) param.required = true;
       if (name === "names") Object.assign(param, {
         style: "form", explode: true, allowEmptyValue: true,
         description: "Repeat names for multiple skills. Omit for all, send names= for none.",

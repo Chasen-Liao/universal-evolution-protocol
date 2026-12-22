@@ -189,6 +189,9 @@ function additionalScopes(driver: HarnessDriver): readonly string[] {
 }
 
 function resolveScope(driver: HarnessDriver, raw: unknown, phase: RsiErrorPhase): string {
+  if (driver.project && (typeof raw !== "string" || !driver.project.scopes().includes(raw))) {
+    throw new RsiError("invalid_request", "Select a discovered project scope.", { phase });
+  }
   if (raw === undefined) return DEFAULT_SCOPE;
   if (typeof raw !== "string" || raw.trim() === "") {
     throw new RsiError("invalid_request", "scope must be a non-empty string.", { phase });
@@ -245,13 +248,13 @@ function capabilitiesFor(driver: HarnessDriver, options: TargetEngineOptions, sc
   const { skills, eval: evaluation } = driver.capabilities();
   const publisher = !options.strictWrites || Object.keys(options.trustedPublisherKeys ?? {}).length > 0;
   const verifier = !options.strictWrites || Object.keys(options.trustedVerifierKeys ?? {}).length > 0;
-  const writable = skills.push && skills.writable && publisher && verifier;
+  const writable = (driver.project || (skills.push && skills.writable)) && publisher && verifier;
   return {
     observe: true,
     // Default targets can also run in L3's platform mirror without an L2 runner.
-    experiment: scope === "default" || evaluation.run,
+    experiment: !!driver.project || scope === "default" || evaluation.run,
     publish: writable,
-    rollback: skills.rollback && skills.writable && publisher,
+    rollback: (!!driver.project || (skills.rollback && skills.writable)) && publisher,
   };
 }
 
@@ -259,6 +262,7 @@ async function discoverSkillBindings(
   skillsDir: string,
   scope: string,
   phase: RsiErrorPhase,
+  project: boolean,
 ): Promise<DiscoveredBinding[]> {
   const names = await listInstalledSkillNames(skillsDir);
 
@@ -266,7 +270,7 @@ async function discoverSkillBindings(
   for (const name of names) {
     let installed: Awaited<ReturnType<typeof readInstalledSkillBundle>>;
     try {
-      installed = await readInstalledSkillBundle(skillsDir, name, phase);
+      installed = await readInstalledSkillBundle(skillsDir, name, phase, project);
     } catch {
       continue;
     }
@@ -513,6 +517,7 @@ async function readDigest(slot: AssetSlot): Promise<string> {
 export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   const now = options.now ?? (() => new Date());
   const { db, driver, sourceId, stateDir } = options;
+  if (driver.project) options = { ...options, strictWrites: true };
   const requireSignature = options.strictWrites ? true : options.requireProofSignature;
   const requireGrant = options.strictWrites || (options.requirePublishGrant ??
     Object.keys(options.trustedPublisherKeys ?? {}).length > 0);
@@ -522,7 +527,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     }
   }
 
-  const journal = createTargetJournal(db, stateDir, sourceId, now, readDigest);
+  const journal = createTargetJournal(db, stateDir, sourceId, now, readDigest, driver.project);
 
   function replay(
     agentId: string,
@@ -569,7 +574,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       ? await readAgentsFile(roots.agentsRoot, scope) : [];
     if (roots.agentsOnly) return agents;
     const [skills, prompts, loops] = await Promise.all([
-      kind && kind !== "skill" ? [] : discoverSkillBindings(roots.skillsDir, scope, phase),
+      kind && kind !== "skill" ? [] : discoverSkillBindings(roots.skillsDir, scope, phase, !!driver.project),
       kind && kind !== "prompt" ? [] : discoverPromptBindings(roots.promptsDir, scope),
       kind && kind !== "loop" ? [] : discoverLoopBinding(roots.loopFile, scope),
     ]);
@@ -739,7 +744,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       const scopes = additionalScopes(driver);
       return {
         version: "1",
-        kinds: driver.supportsAgentsFile && driver.resolveTargetRoots ? ["skill", "prompt", "loop", "context_memory"] : ["skill", "prompt", "loop"],
+        kinds: driver.project ? ["skill"] : driver.supportsAgentsFile && driver.resolveTargetRoots ? ["skill", "prompt", "loop", "context_memory"] : ["skill", "prompt", "loop"],
         ...(options.strictWrites ? { strict_writes: true } : {}),
         proof_formats: ["target-proof/1"],
         eval_bindings: {
@@ -747,8 +752,8 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           candidate: driver.capabilities().eval.run,
         },
         limits: { ...TARGETS_EXTENSION_LIMITS },
-        scopes: [DEFAULT_SCOPE, ...scopes],
-        default_scope: DEFAULT_SCOPE,
+        scopes: driver.project ? [...scopes] : [DEFAULT_SCOPE, ...scopes],
+        default_scope: driver.project ? "" : DEFAULT_SCOPE,
         ...(scopes.length ? { scoped_subjects: true } : {}),
       };
     },
@@ -888,8 +893,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
 
     async push(body, defaultAgentId) {
       const phase = "push" as const;
-      const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.push || !skillsCap.writable || !capabilitiesFor(driver, options).publish) {
+      if (!capabilitiesFor(driver, options).publish) {
         throw new RsiError("target_write_denied", "This source's targets are read-only.", {
           phase,
         });
@@ -1070,6 +1074,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
           candidate.change,
           opSpec,
         );
+        driver.project?.validateUpdate(found.binding.asset, synthesized);
         if (synthesized.digest !== candidate.candidate_digest) {
           throw new RsiError(
             "verification_gate_failed",
@@ -1101,8 +1106,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
 
     async rollback(body, defaultAgentId) {
       const phase = "rollback" as const;
-      const skillsCap = driver.capabilities().skills;
-      if (!skillsCap.rollback || !skillsCap.writable || !capabilitiesFor(driver, options).rollback) {
+      if (!capabilitiesFor(driver, options).rollback) {
         throw new RsiError("target_write_denied", "Target rollback is not permitted.", { phase });
       }
 

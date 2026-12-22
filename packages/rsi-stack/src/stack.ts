@@ -4,6 +4,8 @@
  */
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import { randomBytes } from "node:crypto";
+import { projectServiceProof } from "@prismshadow/rsi-adapter";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -348,18 +350,23 @@ async function probeServiceHealth(
   fx: RsiStackEffects,
 ): Promise<"healthy" | "wrong_service" | "down"> {
   try {
-    const res = await fx.fetch(url, { redirect: "error", signal: AbortSignal.timeout(2_000) });
+    const instance = fx.env.RSI_LOCAL_PROJECT_INSTANCE;
+    const nonce = instance && randomBytes(16).toString("hex");
+    const res = await fx.fetch(url, { redirect: "error", signal: AbortSignal.timeout(2_000),
+      ...(nonce ? { headers: { "x-uep-nonce": nonce } } : {}) });
     if (!res.ok) return "down";
     const body = (await res.json()) as {
       ok?: boolean;
       service?: string;
       protocol_version?: string;
       harness_type?: string;
+      project_instance?: string;
       codex_model?: string;
       harbor_profile_revision?: string;
       diagnostic_policy?: string;
     };
     if (body.ok !== true) return "down";
+    if (body.project_instance !== (instance && projectServiceProof(instance, expected.service, nonce))) return "wrong_service";
     if (body.service !== expected.service || body.protocol_version !== "v1") return "wrong_service";
     if (expected.service === "rsi-server") {
       if (expected.codexModel && body.codex_model !== expected.codexModel) return "wrong_service";
@@ -667,6 +674,10 @@ async function fetchAdapterInfo(
   controlToken: string,
 ): Promise<AdapterInfo | null> {
   try {
+    if (fx.env.RSI_LOCAL_PROJECT_ID) {
+      const live = parseAdapterLock(await fx.readTextFile(path.join(expected.l2StateDir, "adapter.lock")) ?? "");
+      if (!live || !fx.isPidAlive(live.pid) || (expected.watchParentPid && live.parentPid !== expected.watchParentPid)) return null;
+    }
     const res = await authenticatedFetch(fx, `${expected.l2Url}/v1/info`, controlToken, {
       method: "GET",
       signal: AbortSignal.timeout(3_000),
@@ -674,8 +685,10 @@ async function fetchAdapterInfo(
     if (!res.ok) return null;
     const body = (await res.json()) as Record<string, unknown>;
     const cell = (body.extensions as { codex_cell?: { model?: string } })?.codex_cell;
-    if (expected.driver === "codex" && fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" &&
+    if (!fx.env.RSI_LOCAL_PROJECT_ID && expected.driver === "codex" && fx.env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" &&
         cell?.model !== fx.env.RSI_EXPERIMENT_MODEL) return null;
+    const project = (body.extensions as { project?: { worktree_id: string } })?.project;
+    if (project?.worktree_id !== fx.env.RSI_LOCAL_PROJECT_ID) return null;
     const binding = (body.extensions as { binding?: { project_id?: unknown; agent_id?: unknown } })?.binding;
     if (
       body.protocol_version !== "v1" ||
@@ -797,7 +810,8 @@ async function ensureSourceTokens(
   const mint = (role: "control" | "ingest", scopes: readonly string[]) =>
     mintSourceToken(fx, l3Url, adminToken, sourceId, role, scopes);
   const ingestToken = reusable ? creds.ingest_token : await mint("ingest", ["traces:push"]);
-  const controlToken = reusable ? creds.control_token : await mint("control", CONTROL_SCOPES);
+  const controlToken = reusable ? creds.control_token : await mint("control",
+    fx.env.RSI_LOCAL_PROJECT_ID ? ["control:read", "project:preview", "targets:write"] : CONTROL_SCOPES);
 
   if (!reusable || !matchesSavedBinding(creds, opts)) {
     await saveLocalCredentials(l2StateDir, {
@@ -881,7 +895,9 @@ async function mintConsoleSession(
       project_id: opts.projectId,
       agent_id: opts.agentId,
       name: "penguin-cli-local",
-      scopes: [...CONSOLE_SCOPES],
+      scopes: fx.env.RSI_LOCAL_PROJECT_ID
+        ? ["experiment:read", "project:preview", "project:run", "project:publish"]
+        : [...CONSOLE_SCOPES],
     }),
   });
   return verifyConsoleSession(fx, opts, await issuedToken(res, "console"));
@@ -1115,7 +1131,9 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
   const saved = creds !== null && matchesSavedBinding(creds, opts);
   // Legacy credentials cannot establish ownership on an idle or incorrect port.
   const serverConflict = server !== null && fx.isPidAlive(server.pid) && server.port !== opts.l3Port;
-  const conflict = serverConflict ||
+  const wrongParent = !!fx.env.RSI_LOCAL_PROJECT_ID && (health === "healthy" || liveLock) &&
+    (!liveLock || !server || !fx.isPidAlive(server.pid) || parseAdapterLock(adapterText ?? "")?.parentPid !== server.pid);
+  const conflict = serverConflict || wrongParent ||
     (liveLock && !saved && health !== "healthy") ||
     ((liveLock || health === "healthy") && !saved && creds?.l2_url !== undefined);
   const verified = !conflict && health === "healthy" && !!creds?.control_token &&
@@ -1197,6 +1215,14 @@ export async function rsiUp(
     };
   }
 
+  if (effects.env.RSI_LOCAL_PROJECT_ID) {
+    const lock = parseServerLock(await effects.readTextFile(path.join(resolved.l3DataDir, "server.lock")) ?? "");
+    if (!lock || lock.port !== resolved.l3Port || !effects.isPidAlive(lock.pid)) {
+      throw new Error("Local project server ownership could not be established.");
+    }
+    // Only the dedicated adapter watches the independent server, never the client process.
+    resolved.watchParentPid = lock.pid;
+  }
   let adminToken =
     effects.env.RSI_ADMIN_TOKEN?.trim() ||
     (await effects.readTextFile(path.join(resolved.l3DataDir, "admin-token")))?.trim() ||
@@ -1292,9 +1318,8 @@ export async function rsiUp(
     hooks = { status: "skipped", detail: "installHooks disabled" };
   }
 
-  const activeSkills = await fetchActiveSkills(
-    effects, l3Url, handoff.console_token, resolved.sourceId,
-  );
+  const activeSkills = effects.env.RSI_LOCAL_PROJECT_ID ? undefined :
+    await fetchActiveSkills(effects, l3Url, handoff.console_token, resolved.sourceId);
 
   return {
     ...base,
@@ -1319,7 +1344,7 @@ export async function rsiStatus(
   } catch {
     expected = null;
   }
-  const l3Healthy = !serverConflict && expected !== null &&
+  const l3Healthy = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid))) && expected !== null &&
     (await probeServiceHealth(`${l3Url}/healthz`, expected, fx)) === "healthy";
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
@@ -1332,7 +1357,7 @@ export async function rsiStatus(
   if (session !== null) {
     const { consoleToken } = session;
     // Source health makes L3 send its control token to the registered L2 endpoint.
-    if (l2Healthy) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId);
+    if (l2Healthy && !fx.env.RSI_LOCAL_PROJECT_ID) activeSkills = await fetchActiveSkills(fx, l3Url, consoleToken, resolved.sourceId);
     try {
       const qs = new URLSearchParams({
         limit: "1",

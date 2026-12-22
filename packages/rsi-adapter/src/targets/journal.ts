@@ -22,7 +22,7 @@ import {
 } from "@prismshadow/rsi-protocol";
 import { assetSlot, claimCoordinator, type AssetSlot } from "../asset-locks.js";
 import type { AdapterDatabase } from "../db.js";
-import type { TargetRoots } from "../drivers/types.js";
+import type { HarnessDriver, TargetRoots } from "../drivers/types.js";
 import { candidateSkillsRoots, readInstalledSkillBundle, resolveSkillRoot } from "../skills/engine.js";
 import { toWireWriteReceipt, type TargetWriteReceiptRow } from "./store.js";
 
@@ -189,6 +189,7 @@ export function createTargetJournal(
   sourceId: string,
   now: () => Date,
   readDigest: (slot: AssetSlot) => Promise<string>,
+  project?: HarnessDriver["project"],
 ) {
   const backupPath = (ref: string) => path.join(stateDir, "target-backups", `${ref}.json`);
   const stageDir = (slot: AssetSlot, id: string) => path.join(slot.root, ".rsi-staging", id);
@@ -374,7 +375,10 @@ export function createTargetJournal(
       pending = !dryRun;
       const row = db.targets.getReceipt(sourceId, agentId, scope, requestId)!;
       if (dryRun) return toWireWriteReceipt(row);
-      if (!noContentChange) {
+      if (!noContentChange && project) {
+        await project.replace(scope, bindingId, previousVersion.digest, plan.asset, action);
+        await syncDirectory(path.join(slot.root, slot.name));
+      } else if (!noContentChange) {
         const destination = path.join(slot.root, slot.name);
         if (slot.kind === "skill" && previousVersion.digest !== "absent") {
           const parked = path.join(stage, "previous");

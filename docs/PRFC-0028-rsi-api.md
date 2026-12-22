@@ -102,7 +102,7 @@ All `RsiError` responses converge via `code`, `phase`, `retryable`, and redacted
 
 ### Standard methods, routes, and auth conventions
 
-The `/v1` catalog lists 16 HTTP operations. L3 receives `traces.push` and L2 serves the other 15. Paths below are relative to `/v1`. Any one of the listed scopes suffices for the scope check. Fields use `snake_case` and timestamps use UTC ISO 8601.
+The `/v1` catalog lists 18 HTTP operations. L3 receives `traces.push` and L2 serves the other 17. Paths below are relative to `/v1`. Any one of the listed scopes suffices for the scope check. Fields use `snake_case` and timestamps use UTC ISO 8601.
 
 #### Migrating L2 clients
 
@@ -122,6 +122,8 @@ The [read-only adapter example](../examples/trace-adapter/README.md) explains ho
 | Hooks | `hooks.status` | Adapter | `GET /hooks` | Idempotent | `hooks:read` | Return four-state `status`, native `trust_status`, `DeliveryStatus`, `action_required` |
 | Hooks | `hooks.uninstall` | Adapter | `DELETE /hooks/{hook_id}` | Idempotent | `hooks:manage` | Remove `hook_id` and restore config; keep buffer unless `purge_buffer: true` |
 | Traces | `traces.list` | Adapter | `GET /traces` | Idempotent | `control:read` | Page-based discovery ordered by `(source_updated_at DESC, source_id ASC, session_id ASC)` |
+| Project | `project.catalog` | Adapter | `GET /project/catalog` | Idempotent | `control:read` | List local Skill versions and session metadata for a relative `cwd` and `range` (directory or tree), with optional `page` |
+| Project | `project.excerpts` | Adapter | `GET /project/excerpts` | Idempotent | `project:preview` | Preview user excerpts for `session_id` in the same directory or worktree without importing the transcript |
 | Traces | `traces.pull` | Adapter | `GET /traces/{session_id}` | Idempotent | `control:read` | Pure read returning full `SessionSnapshot` by `{session_id}` |
 | Traces | `traces.push` | **RSI receiver** | `POST /traces/push` | `revision` + dual hashes | `traces:push` | Ingest `delta` or `snapshot`, committing DB transaction before ack |
 | Skills | `skills.pull` | Adapter | `GET /skills` | Idempotent | `control:read` | Pull complete `SkillBundle[]` directories to pin baseline `v0` |

@@ -1191,7 +1191,7 @@ function createWorkbench() {
              ? command("正在启动服务…", "start-local-rsi", "primary", true)
              : command("启动本机 RSI", "start-local-rsi", "primary")
        }
-       ${state.session ? command("接入外部 Agent", "open-agent-onboard", "flat") : command("配置连接", "open-l3", "flat")}
+       ${command("接入外部 Agent", "open-agent-onboard", "flat")}${state.session ? "" : command("配置连接", "open-l3", "flat")}
        </div>`;
 
     const phase = progress?.run

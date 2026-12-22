@@ -1,9 +1,10 @@
 // Local Console client for the portable UEP skill. Never print raw Console responses.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
-import { commands, parseCommand } from "./commands.mjs";
+import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -113,7 +114,48 @@ function report(exp, run = exp.active_run ?? exp.latest_run) {
   };
 }
 
+// Keep project policy in the installed runtime. Never evaluate commands or read a handoff for this mode.
+function packageName(dir) {
+  try { return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name; }
+  catch { return null; }
+}
+
+function installedRuntime() {
+  const checkout = fileURLToPath(new URL("../../../", import.meta.url));
+  const stack = join(checkout, "packages", "rsi-stack");
+  const bin = join(stack, "dist", "bin.js");
+  if (packageName(checkout) === "universal-evolution-protocol" &&
+      packageName(stack) === "@prismshadow/rsi-stack" && existsSync(bin)) return bin;
+  let tree = realpathSync(process.cwd());
+  while (dirname(tree) !== tree && !existsSync(join(tree, ".git"))) tree = dirname(tree);
+  if (dirname(tree) === tree) tree = realpathSync(process.cwd());
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(dir)) continue;
+    const file = process.platform === "win32"
+      ? join(dir, "node_modules", "@prismshadow", "rsi-stack", "dist", "bin.js")
+      : join(dir, "uep-rsi");
+    if (!existsSync(file) || file.split(sep).includes(".bin")) continue;
+    const entry = realpathSync(file);
+    const rel = relative(tree, entry);
+    if (!isAbsolute(rel) && !rel.startsWith(".." + sep)) continue;
+    const folder = dirname(dirname(entry));
+    if (entry === join(folder, "dist", "bin.js") && packageName(folder) === "@prismshadow/rsi-stack") return entry;
+  }
+}
+
+function projectCommand(args) {
+  const configured = process.env.UEP_RSI_BIN;
+  const bin = configured ?? installedRuntime();
+  requireValue(Number(process.versions.node.split(".")[0]) >= 24, "UEP project mode requires Node 24 or newer.");
+  requireValue(bin && isAbsolute(bin) && existsSync(bin),
+    "Build the UEP checkout or install a project-capable @prismshadow/rsi-stack. UEP_RSI_BIN can point to its absolute dist/bin.js.");
+  const result = spawnSync(process.execPath, [bin, ...args], { stdio: "inherit" });
+  requireValue(!result.error, "Cannot start the UEP project runtime.");
+  process.exitCode = result.status ?? 1;
+}
+
 async function main() {
+  const { commands, parseCommand } = await import("./commands.mjs");
   if (process.argv.length === 3 && process.argv[2] === "--help") return commands;
   const { positionals, values } = parseCommand(process.argv.slice(2));
   const [action, id, arg, benchmark] = positionals;
@@ -328,7 +370,8 @@ async function main() {
 }
 
 try {
-  console.log(JSON.stringify(await main()));
+  if (process.argv[2] === "project") projectCommand(process.argv.slice(2));
+  else console.log(JSON.stringify(await main()));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

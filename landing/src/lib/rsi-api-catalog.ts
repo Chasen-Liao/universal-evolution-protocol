@@ -1,5 +1,5 @@
 /**
- * Structured contract catalog for `/rsi-api`: 16 operations + 4 core models, grouped
+ * Structured contract catalog for `/rsi-api`: 18 operations + 4 core models, grouped
  * into 6 families (`RSI_CATALOG_GROUPS`), with HTTP metadata, illustrative JSON excerpts,
  * field specs (`path`, `type`, `required`, `example?`), and structured reference tables for the
  * 8-step `VerificationProof` checklist, 3-branch `SessionSnapshot` revision merge, and 6 `RsiError`
@@ -33,7 +33,7 @@ export const RSI_CATALOG_GROUPS: readonly CatalogGroup[] = [
   { id: "hooks", items: ["hooks.install", "hooks.status", "hooks.uninstall"] },
   { id: "traces", items: ["traces.list", "traces.pull", "traces.push"] },
   { id: "skills", items: ["skills.pull", "skills.push", "skills.rollback"] },
-  { id: "extension", items: ["eval.run", "eval.jobs.get", "targets.list", "targets.pull", "targets.push", "targets.rollback"] },
+  { id: "extension", items: ["eval.run", "eval.jobs.get", "project.catalog", "project.excerpts", "targets.list", "targets.pull", "targets.push", "targets.rollback"] },
   {
     id: "model",
     items: ["SessionSnapshot", "SkillBundle", "VerificationProof", "RsiError"],
@@ -833,6 +833,42 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
         example: '"job_eval_20261127_04"',
       },
       { path: "response.state", type: '"queued" | "running"', required: false, example: '"queued"' },
+    ],
+  },
+
+  "project.catalog": {
+    id: "project.catalog",
+    ...operation("project.catalog"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: { cwd: ".", range: "directory", page: 1 },
+      response: { cwd: ".", targets: [], sessions: [], has_more: false },
+    },
+    fields: [
+      { path: "request.cwd", type: "string", required: true },
+      { path: "request.range", type: "string", required: true },
+      { path: "request.page", type: "number", required: false },
+      { path: "response.targets", type: "ProjectCatalog[\"targets\"]", required: true },
+      { path: "response.sessions", type: "ProjectCatalog[\"sessions\"]", required: true },
+      { path: "response.has_more", type: "boolean", required: true },
+    ],
+  },
+
+  "project.excerpts": {
+    id: "project.excerpts",
+    ...operation("project.excerpts"),
+    family: "extension",
+    idempotency: "idempotent",
+    example: {
+      request: { cwd: ".", range: "directory", session_id: "ses_demo" },
+      response: { excerpts: [] },
+    },
+    fields: [
+      { path: "request.cwd", type: "string", required: true },
+      { path: "request.range", type: "string", required: true },
+      { path: "request.session_id", type: "string", required: true },
+      { path: "response.excerpts", type: "ProjectExcerpt[]", required: true },
     ],
   },
 

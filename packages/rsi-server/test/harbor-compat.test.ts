@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  computeSkillBundleSha256,
+  computeSkillBundleSha256, computeTargetEvidenceSha256,
   type SkillBundle,
   type HarnessInfo,
 } from "@prismshadow/rsi-protocol";
@@ -16,6 +16,8 @@ import type { AdapterClient } from "../src/client/adapter-client.js";
 import { openRsiDatabase } from "../src/db.js";
 import { createHarborExperimentDrivers, type HarborJobRunInput } from "../src/experiments/drivers/harbor.js";
 import { ExperimentEngine } from "../src/experiments/engine.js";
+import { projectOperation } from "../src/project/operations.js";
+import type { ConsoleDeps } from "../src/http/console-routes.js";
 import { RunEventBus } from "../src/experiments/events.js";
 import type { ExperimentModelClient } from "../src/experiments/model/client.js";
 import type { ConsoleAuthContext } from "../src/http/console-auth.js";
@@ -199,7 +201,7 @@ describe("harbor compatibility layer", () => {
           task_dir,
           category: "sql",
           split: task_id.includes("diag") ? "train" : "test",
-          instruction: `Instruction for ${task_id}`,
+          instruction: `Write query for ${task_id}`,
           task_toml: `[metadata]\nrsi_task_id = "${task_id}"\n`,
         })),
       },
@@ -244,8 +246,10 @@ describe("harbor compatibility layer", () => {
     ).rejects.toMatchObject({ name: "BenchmarkError" });
   });
 
-  it.each(["legacy", "isolated", "require_improvement", "failed_holdout"])("enforces Harbor gates in %s mode", async (mode) => {
+  it.each(["legacy", "isolated", "require_improvement", "failed_holdout", "project", "fixed_project", "unconfirmed_project"])("enforces Harbor gates in %s mode", async (mode) => {
     const isolated = mode !== "legacy";
+    const local = mode.endsWith("project");
+    const comparison = mode === "fixed_project";
     const dataDir = mkTemp("rsi-harbor-e2e-");
     const harborRoot = mkTemp("rsi-harbor-bench-");
     const taskDirs = writeFakeHarborTasks(harborRoot);
@@ -256,7 +260,7 @@ describe("harbor compatibility layer", () => {
       const blobs = new RsiBlobStore(dataDir);
     const ingest = new RsiIngestService({ repo, blobs, now: () => NOW });
     const proofKeys = ProofKeyStore.loadOrCreate(dataDir, () => NOW);
-    const benchmarks = new BenchmarkStore(dataDir);
+    const benchmarks = new BenchmarkStore(dataDir, local);
     const eventBus = new RunEventBus();
     const auth = makeAuth();
 
@@ -279,8 +283,8 @@ describe("harbor compatibility layer", () => {
           task_id,
           task_dir,
           category: "sql",
-          split: task_id.includes("diag") ? "train" : "test",
-          instruction: `Instruction for ${task_id}`,
+          split: task_id.includes("diag") || (comparison && task_id === "sql-hold-fail") ? "train" : "test",
+          instruction: `Write query for ${task_id}`,
           task_toml: `[metadata]\nrsi_task_id = "${task_id}"\n`,
         })),
       },
@@ -444,6 +448,100 @@ describe("harbor compatibility layer", () => {
       diagnosticPolicy: mode === "require_improvement" ? mode : "auto",
     });
 
+    if (local) {
+      const scope = "project_" + "a".repeat(64);
+      const target_id = "skill:" + v0.name;
+      const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
+      const target = { scope, target_id, path: ".agents/skills/" + v0.name + "/SKILL.md", version };
+      // Harbor scores alone cannot prove Skill usage. Only this synthetic runner supplies
+      // action records. The unmodified runner must keep the project read-only.
+      if (mode === "project") {
+        const evaluate = drivers.evaluateSide!;
+        drivers.evaluateSide = async ctx => {
+          const output = await evaluate(ctx);
+          const digest = output.agent_state_version;
+          for (const item of output.case_scores) for (const run of item.runs) {
+            const run_id = run.session_id;
+            const entries = (["configured", "bound", "triggered", "acted"] as const).map(coverage => ({
+              run_id, target_id, binding_id: version.binding_id, actual_digest: digest, expected_digest: digest,
+              coverage, ...(coverage === "acted" ? { call_id: "fixture", record_index: 0 } : {}),
+            }));
+            run.run_id = run_id;
+            run.target_run = {
+              actual_binding: { ...version, digest }, target_evidence: entries,
+              target_evidence_sha256: computeTargetEvidenceSha256(entries),
+            };
+          }
+          return output;
+        };
+      }
+      Object.assign(adapterClient, {
+        getInfo: async () => ({
+          source_id: "codex-local", capabilities: { eval: { run: false } },
+          extensions: {
+            project: { version: "1", worktree_id: auth.projectId },
+            targets: { version: "1", scoped_subjects: true, scopes: [scope], kinds: ["skill"] },
+          },
+        }),
+        projectCatalog: async () => ({ targets: [target] }),
+        pullTarget: async () => ({
+          target: { ...target, kind: "skill", locator: "skills/" + v0.name, contract_version: "1", binding_id: v0.name, current_version: version,
+            capabilities: { observe: true, experiment: true }, operations: [{ type: "bind_artifact", schema: {} }] },
+          asset: { kind: "skill", format: "skill-bundle/1", body: v0, digest: v0.content_sha256 },
+          binding_version: version,
+        }),
+      });
+      const ctx = {
+        deps: { ...deps, experiments: engine, ingest, masterKey: Buffer.alloc(32), ssrfPolicy: {} } as ConsoleDeps,
+        auth, source: repo.getSource("codex-local")!, query: { cwd: ".", range: "directory" as const },
+        runtime: { runner: "harbor", provider: "openai", model_id: "deepseek-flash", revision: "test" },
+      };
+      const selection = { scope, target_id, benchmark_id: "office-sql-smoke" };
+      if (comparison) {
+        expect(await projectOperation(ctx, "plan", selection)).toMatchObject({ can_start: false, reason: "comparison_only" });
+        await expect(engine.createExperiment(auth, {
+          source_id: "codex-local", benchmark_id: selection.benchmark_id, skill_name: v0.name,
+        })).rejects.toMatchObject({ code: "comparison_only" });
+      } else proposalCount = 1;
+      const input = comparison ? { ...selection, candidate: v1.files[0]!.content } : selection;
+      const instruction = path.join(taskDirs["sql-hold-pass"]!, "instruction.md");
+      const original = fs.readFileSync(instruction);
+      fs.copyFileSync(path.join(taskDirs["sql-diag-pass"]!, "instruction.md"), instruction);
+      await expect(projectOperation(ctx, "plan", input)).rejects.toMatchObject({ code: "benchmark_drift" });
+      fs.writeFileSync(instruction, original);
+      expect(await projectOperation({ ...ctx, runtime: { ...ctx.runtime, ready: false } }, "plan", input))
+        .toMatchObject({ can_start: false, reason: "missing_runner" });
+      const preview = await projectOperation(ctx, "plan", input);
+      expect(preview).toMatchObject({ diagnostic: comparison ? 3 : 2, holdout: comparison ? 1 : 2,
+        can_start: true, max_trials: 16 });
+      const request = { ...input, max_trials: 16, plan_id: preview.plan_id };
+      const grader = path.join(taskDirs["sql-hold-pass"]!, "verifier.py");
+      fs.writeFileSync(grader, "# changed after planning");
+      await expect(projectOperation(ctx, "start", request)).rejects.toMatchObject({ code: "project_changed" });
+      fs.unlinkSync(grader);
+      const { exp_id } = await projectOperation(ctx, "start", request);
+      await engine.flushActiveRuns();
+      const result = await projectOperation(ctx, "review", { exp_id });
+      expect(repo.listRoundRuns(String(exp_id), 1)[0]?.error).toBeFalsy();
+      if (mode === "unconfirmed_project") {
+        expect(result).toMatchObject({ status: "completed", completed: 16, gate: "inconclusive",
+          proof_issued: false, can_apply: false, reasons: ["target_execution_unconfirmed"] });
+        expect(trialSeq).toBe(16);
+        return;
+      }
+      expect(result).toMatchObject({ status: "completed", completed: 16, proof_issued: !comparison,
+        gate: comparison ? null : "approved", candidate: (comparison ? v1 : v2).files[0]!.content });
+      expect(adapterClient.pullSkills).not.toHaveBeenCalled();
+      expect(trialSeq).toBe(16);
+      if (comparison) {
+        expect(model.completeJson).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ can_apply: false, result: "compared", regressions: [{ split: "holdout" }] });
+      } else {
+        expect(diagnosePrompts[0]).toContain("Expected 12.5 got 12");
+        expect(diagnosePrompts[0]).not.toContain("sql-hold");
+      }
+      return;
+    }
     const created = await engine.createExperiment(auth, {
       source_id: "codex-local",
       benchmark_id: "office-sql-smoke",

@@ -401,6 +401,9 @@ async function evaluateCases(
       ctx.experiment.benchmarkId,
       caseInput.case_id,
     );
+    if (ctx.experiment.state?.project && detail.workspace.some(file => file.truncated || file.encoding === null)) {
+      throw new RsiError("unsupported_data", "A project benchmark input exceeds the execution limit.", { phase: "eval" });
+    }
     const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
     for (let run = 0; run < runsPerCase; run += 1) {
       // A rerun of the same round must not retrieve the prior candidate's cached job.
@@ -418,7 +421,7 @@ async function evaluateCases(
           { phase: "eval" },
         );
       }
-      if (subject === undefined && ctx.splitName === "holdout") {
+      if (subject === undefined && (ctx.experiment.state?.project || ctx.splitName === "holdout")) {
         const hashes = result.candidate_hashes;
         const name = ctx.experiment.skillName;
         const matched = hashes && Object.keys(hashes).every((key) => key === name) &&
@@ -625,6 +628,7 @@ export function createReferenceExperimentDrivers(
       const recorded = await recordedModelJson<DiagnosisReply>(deps.model, {
         system: DIAGNOSE_SYSTEM_PROMPT,
         user: JSON.stringify({
+          selected_user_excerpts: ctx.projectExcerpts,
           cases: ctx.baselineEval.case_scores.map((item) => ({
             ...item,
             ...statements.get(item.case_id),
@@ -748,7 +752,8 @@ export function createReferenceExperimentDrivers(
         outputSchema: SKILL_PROPOSAL_SCHEMA,
         user: JSON.stringify({
           skill_name: ctx.experiment.skillName,
-          current_files: ctx.baseBundle?.files ?? [],
+          current_files: ctx.projectExcerpts ? ctx.baseBundle?.files.filter(f => f.rel_path === "SKILL.md") : ctx.baseBundle?.files ?? [],
+          selected_user_excerpts: ctx.projectExcerpts,
           clusters: ctx.clusters,
         }),
       });

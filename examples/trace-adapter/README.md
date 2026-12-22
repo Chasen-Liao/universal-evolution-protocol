@@ -27,7 +27,7 @@ The source advertises `custom`, pull-only traces and the optional adapter identi
 
 Run `pnpm --filter @prismshadow/rsi-protocol build` and copy the two standalone JSON files from `packages/rsi-protocol/dist/`. An installed protocol package containing these exports also makes them available as `@prismshadow/rsi-protocol/l2.openapi.json` and `@prismshadow/rsi-protocol/l2.schema.json`.
 
-- The OpenAPI 3.1 document describes all 15 L2 operations. Authenticate with a control Bearer token with any one of the listed `x-any-scope` values. Check capabilities and extensions before enabling optional operations.
+- The OpenAPI 3.1 document describes all 17 L2 operations. Authenticate with a control Bearer token with any one of the listed `x-any-scope` values. Check capabilities and extensions before enabling optional operations.
 - The JSON Schema 2020-12 document is a definitions library. Reference the desired message, e.g. `l2.schema.json#/$defs/TracesPullResponse`, or `l2.schema.json#/$defs/RsiErrorEnvelope` for errors.
 - For a read-only source, start with the three GET calls above. Use `page` and `page_size` (1–200 items), advance while `has_more` is true, and encode each resource ID once as a single path segment. Encode `#` as `%23` in target IDs. GET and DELETE carry no body. Use lowercase `true` and `false`. Only `names` can repeat.
 - The old L2 action routes have been removed. Upgrade callers and adapters together and smoke-test listing and pulling a trace. Old implementations can still answer discovery with `protocol_version: "v1"`. The L3 ingest route remains `POST /v1/traces/push`.

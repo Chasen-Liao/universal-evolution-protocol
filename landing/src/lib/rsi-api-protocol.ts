@@ -34,6 +34,8 @@ export type RsiMethodId =
   | "skills.push"
   | "skills.rollback"
   | "eval.run"
+  | "project.catalog"
+  | "project.excerpts"
   | "targets.list"
   | "targets.pull"
   | "targets.push"
@@ -43,7 +45,7 @@ export type RsiMethodId =
 /** All 4 core payload/envelope models documented in the contract browser. */
 export type RsiModelId = "SessionSnapshot" | "SkillBundle" | "VerificationProof" | "RsiError";
 
-/** All 20 entries shown in the interactive contract browser. */
+/** All 22 entries shown in the interactive contract browser. */
 export type CatalogItemId = RsiMethodId | RsiModelId;
 
 /** Three scripted scenarios replayed by the hero player. */

@@ -6,7 +6,7 @@
  *   and 8-step `VerificationProof` / optimistic lock / rollback receipts.
  * - `ARCHITECTURE_PROFILES` covers `white_box`, `gray_box`, `black_box` across all 6 steps and 5
  *   domains, with `black_box` rejecting steps 3/5/6 (`unsupported_501`) and skill attribution.
- * - `RSI_CATALOG_GROUPS` & `RSI_CATALOG_DOCS` cover all 16 operations + 4 models (20 entries) with
+ * - `RSI_CATALOG_GROUPS` & `RSI_CATALOG_DOCS` cover all 18 operations + 4 models (22 entries) with
  *   valid JSON examples, complete `VerificationProof` required fields, and resolvable field docs.
  * - `RSI_SERVER_URL`, `RSI_ADAPTER_URL`, `RSI_CURL_FLOW`, `RSI_TS_ADAPTER`, and `RSI_CURL_RESPONSE`
  *   match the standalone `/v1` contract (L3 :7373, L2 :7374).
@@ -228,6 +228,8 @@ describe("RSI_CATALOG_GROUPS and RSI_CATALOG_DOCS", () => {
     "skills.rollback",
     "eval.run",
     "eval.jobs.get",
+    "project.catalog",
+    "project.excerpts",
     "targets.list",
     "targets.pull",
     "targets.push",
@@ -238,10 +240,10 @@ describe("RSI_CATALOG_GROUPS and RSI_CATALOG_DOCS", () => {
     "RsiError",
   ];
 
-  it("covers all 16 operations + 4 models without duplicates or omissions", () => {
+  it("covers all 18 operations + 4 models without duplicates or omissions", () => {
     const grouped = RSI_CATALOG_GROUPS.flatMap((g) => [...g.items]);
-    expect(grouped).toHaveLength(20);
-    expect(new Set(grouped).size).toBe(20);
+    expect(grouped).toHaveLength(22);
+    expect(new Set(grouped).size).toBe(22);
     expect(grouped.sort()).toEqual([...expectedIds].sort());
     expect(Object.keys(RSI_CATALOG_DOCS).sort()).toEqual([...expectedIds].sort());
   });

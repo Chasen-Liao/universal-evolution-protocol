@@ -6,6 +6,7 @@ import { HOOK_EVENTS, type EvalSubject, type HarnessCapabilities } from "@prisms
 import type { AdapterConfig } from "../config.js";
 import type { AdapterDatabase } from "../db.js";
 import { createClaudeCodeStack } from "./claude-code/setup.js";
+import { CodexDriver } from "./codex/driver.js";
 import { createCodexStack } from "./codex/setup.js";
 import {
   type HarnessDriverName,
@@ -70,6 +71,9 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     usesCodexHome: true,
     dataDir: (config) => config.codexHome,
     create: (ctx) => {
+      if (ctx.config.projectRoot) {
+        return { driver: new CodexDriver({ config: ctx.config, db: ctx.db, evalAvailable: false }) };
+      }
       const stack = createCodexStack(ctx.config, ctx.db, {
         ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),
         ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),

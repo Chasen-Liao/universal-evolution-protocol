@@ -8,6 +8,8 @@ version: 2026.12.16.1
 
 Check `penguin exec rsi.status --json` first. Reuse the existing stack and binding. For a status request, stop after inspection. Start with `penguin exec rsi.up --json` only when authorized, since startup may install hooks or synchronize sessions. Keep credentials in the local handoff.
 
+For a request to improve a Skill in the current working directory, use the **uep** skill or `uep-rsi project open` from that directory. This opens the project-specific Workbench with local Codex metadata only. Do not start the bulk workflow below for a project request. If the project command is unavailable, explain that it requires the standalone project-capable UEP runtime.
+
 ## Import only the requested data
 
 Use the selected source and authorized session. The Workbench bridge accepts `POST /workbench/sessions/ingest` with `source_id`, `harness_type`, `session_id`, `workspace`, `active_skills` and `messages` containing `role` and `text`. Use `POST /workbench/sync` only if broader synchronization was requested. Do not copy Skills between harnesses or upload unrelated history without authorization.

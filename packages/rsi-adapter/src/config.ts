@@ -3,7 +3,7 @@
  * over the defaults. Paths stay absolute so a later cwd change cannot move the database.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -26,6 +26,7 @@ export const FULL_VISIBILITY: VisibilityMap = {
 
 export const CONTROL_SCOPES = [
   "control:read",
+  "project:preview",
   "skills:write",
   "targets:read",
   "targets:write",
@@ -46,6 +47,7 @@ const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export type AdapterDriverKind = HarnessDriverName;
 
 export interface AdapterOptions {
+  projectRoot?: string;
   driver?: AdapterDriverKind;
   profile?: string;
   codexHome?: string;
@@ -86,6 +88,7 @@ export interface AdapterOptions {
 }
 
 export interface AdapterConfig {
+  projectRoot?: string;
   driver: AdapterDriverKind;
   profile?: string;
   codexHome: string;
@@ -195,15 +198,21 @@ export function resolveConfig(
         : driver === "claude_code"
           ? defaultClaudeSourceId(claudeConfigDir, profile)
           : defaultSourceId(penguinDataDir, profile);
+  const projectRoot = blankToUndefined(options.projectRoot ?? env.RSI_ADAPTER_PROJECT_ROOT);
+  if (projectRoot && (driver !== "codex" || host !== "127.0.0.1")) {
+    throw new Error("Project mode requires a local Codex adapter.");
+  }
   return {
     driver,
+    ...(projectRoot ? { projectRoot: realpathSync.native(projectRoot) } : {}),
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
-    ...(driver === "codex" ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
+    ...(driver === "codex" && !projectRoot ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
     claudeConfigDir,
     host,
     port,
-    stateDir,
+    stateDir: projectRoot && !env.RSI_LOCAL_PROJECT_ID ? path.join(stateDir, "project-" + createHash("sha256")
+      .update(normalizePathForHash(realpathSync.native(projectRoot))).digest("hex").slice(0, 24)) : stateDir,
     penguinDataDir,
     sourceId: blankToUndefined(options.sourceId) ?? defaultSource,
     projectId: options.projectId ?? "default_project",
@@ -214,14 +223,15 @@ export function resolveConfig(
     ingestToken: blankToUndefined(options.ingestToken ?? env.RSI_INGEST_TOKEN),
     visibility: options.visibility ?? FULL_VISIBILITY,
     statusOverlay: options.statusOverlay ?? penguinServerUrl !== undefined,
-    connectionModes,
+    connectionModes: projectRoot ? ["pull"] : connectionModes,
     accessLevel: "white_box",
     harnessVersion: options.harnessVersion,
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
-    strictWrites,
+    strictWrites: !!projectRoot || strictWrites,
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
+    ...(projectRoot ? { requireProofSignature: true, requirePublishGrant: true } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
     penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
     claudeEvalImage: blankToUndefined(options.claudeEvalImage ?? env.RSI_CLAUDE_EVAL_IMAGE),

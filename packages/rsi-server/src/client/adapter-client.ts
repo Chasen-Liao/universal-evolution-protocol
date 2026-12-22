@@ -1,8 +1,10 @@
 import http from "node:http";
+import { randomBytes } from "node:crypto";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import {
-  RSI_ERROR_META,
+  RSI_ERROR_META, projectServiceProof,
+  type ProjectQuery, type ProjectCatalog, type ProjectExcerpt,
   RsiError,
   type EvalJob,
   type EvalJobAccepted,
@@ -89,6 +91,7 @@ export async function getBoundAdapterInfo(client: Pick<AdapterClient, "getInfo">
 
 export interface AdapterClientOptions {
   masterKey: Buffer;
+  projectInstance?: string;
   ssrfPolicy?: SsrfPolicy;
   caCert?: string | Buffer;
   timeoutMs?: number;
@@ -97,6 +100,7 @@ export interface AdapterClientOptions {
 
 export class AdapterClient {
   private readonly masterKey: Buffer;
+  private readonly projectInstance?: string;
   private readonly ssrfPolicy: SsrfPolicy;
   private readonly caCert?: string | Buffer;
   private readonly timeoutMs: number;
@@ -104,6 +108,7 @@ export class AdapterClient {
 
   constructor(options: AdapterClientOptions) {
     this.masterKey = options.masterKey;
+    this.projectInstance = options.projectInstance;
     this.ssrfPolicy = options.ssrfPolicy ?? {};
     this.caCert = options.caCert;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -112,6 +117,18 @@ export class AdapterClient {
 
   async getInfo(source: RsiSourceRow): Promise<HarnessInfo> {
     return this.request<HarnessInfo>(source, "GET", "/v1/info", "discovery");
+  }
+
+  async projectCatalog(source: RsiSourceRow, body: ProjectQuery) {
+    return this.request<ProjectCatalog>(
+      source, "GET", queryPath("/v1/project/catalog", { ...body }), "discovery",
+    );
+  }
+
+  async projectExcerpts(source: RsiSourceRow, query: ProjectQuery, sessionId: string) {
+    return this.request<{ excerpts: ProjectExcerpt[] }>(
+      source, "GET", queryPath("/v1/project/excerpts", { ...query, session_id: sessionId }), "pull_traces",
+    );
   }
 
   async listTraces(source: RsiSourceRow, args: TracesListRequest = {}): Promise<TracesListResponse> {
@@ -259,6 +276,19 @@ export class AdapterClient {
     const baseUrl = validateAdapterUrl(source.endpointUrl, this.ssrfPolicy);
     const resolved = await resolveAndValidateHost(baseUrl, this.ssrfPolicy, this.lookup);
     const targetUrl = new URL(routePath.replace(/^\//, ""), ensureTrailingSlash(baseUrl));
+    // Check a freshly challenged listener before disclosing a token after an adapter restart.
+    if (this.projectInstance) {
+      const nonce = randomBytes(16).toString("hex");
+      const response = await dispatchPinnedRequest({
+        url: new URL("/healthz", baseUrl), pinned: resolved, method: "GET",
+        headers: { "x-uep-nonce": nonce }, caCert: this.caCert, timeoutMs: 2000, maxBytes: 4096, phase,
+      });
+      let proof: unknown;
+      try { proof = JSON.parse(response.bodyText).project_instance; } catch { /* fail closed */ }
+      if (response.statusCode !== 200 || proof !== projectServiceProof(this.projectInstance, "rsi-adapter", nonce)) {
+        throw new RsiError("source_unavailable", "Reconnect the project adapter.", { phase });
+      }
+    }
     const authToken =
       source.controlTokenEnc !== null && source.controlTokenEnc !== undefined
         ? decryptControlToken(this.masterKey, source.sourceId, source.controlTokenEnc)

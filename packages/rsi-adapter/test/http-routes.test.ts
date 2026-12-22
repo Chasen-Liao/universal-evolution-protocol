@@ -258,6 +258,7 @@ describe("adapter HTTP routes", () => {
       tokens: [
         controlCredential(FULL, [
           "control:read",
+          "project:preview",
           "skills:write",
           "hooks:read",
           "hooks:manage",

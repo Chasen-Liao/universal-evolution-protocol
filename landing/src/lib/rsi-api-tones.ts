@@ -100,6 +100,8 @@ const METHOD_FAMILY: Record<RsiMethodId, RsiDomainFamily> = {
   "skills.push": "skills",
   "skills.rollback": "skills",
   "eval.run": "extension",
+  "project.catalog": "extension",
+  "project.excerpts": "extension",
   "targets.list": "extension",
   "targets.pull": "extension",
   "targets.push": "extension",

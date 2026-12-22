@@ -1,4 +1,5 @@
 import { serve } from "@hono/node-server";
+import { createHash } from "node:crypto";
 import {
   dockerBackend,
   hostCodexBackend,
@@ -25,6 +26,7 @@ import { createReferenceExperimentDrivers } from "./experiments/drivers/referenc
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
 import { recoverInterruptedRuns } from "./experiments/recovery.js";
+import { ProjectLifetime, type LocalBinding } from "./project/lifecycle.js";
 import { createRsiApp } from "./http/app.js";
 import {
   acquireServerLock,
@@ -40,6 +42,7 @@ import { RsiBlobStore } from "./store/blob-store.js";
 import { RsiRepo } from "./store/repo.js";
 
 export interface StartRsiServerOptions extends RsiServerOptions {
+  localProject?: LocalBinding;
   now?: () => Date;
   experimentDrivers?: Partial<ExperimentDrivers>;
   experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
@@ -47,6 +50,7 @@ export interface StartRsiServerOptions extends RsiServerOptions {
 }
 
 export interface RunningRsiServer {
+  project?: ProjectLifetime;
   url: string;
   host: string;
   port: number;
@@ -86,6 +90,7 @@ function listen(server: ListeningServer): Promise<void> {
 
 export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<RunningRsiServer> {
   const config = resolveConfig(opts);
+  if (opts.localProject && config.host !== "127.0.0.1") throw new Error("Local projects require loopback.");
   if (config.harborProfile && opts.experimentDrivers) {
     throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
   }
@@ -113,9 +118,9 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       allowedHosts: config.allowedAdapterHosts,
     };
     const now = opts.now ?? (() => new Date());
-    const adapterClient = new AdapterClient({ masterKey, ssrfPolicy, caCert });
+    const adapterClient = new AdapterClient({ masterKey, ssrfPolicy, caCert, projectInstance: opts.localProject?.instance });
     const proofKeys = ProofKeyStore.loadOrCreate(config.dataDir, now);
-    const benchmarks = new BenchmarkStore(config.dataDir);
+    const benchmarks = new BenchmarkStore(config.dataDir, !!opts.localProject);
     eventBus = new RunEventBus();
     const repo = new RsiRepo(db);
     const ingest = new RsiIngestService({
@@ -127,6 +132,8 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       ...(opts.experimentAlgorithms ?? {}),
     };
     let experimentDrivers = opts.experimentDrivers;
+    let projectReady = true;
+    let cell: { image: string; version: string } | undefined;
     if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
       const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
         dataDir: config.dataDir,
@@ -145,6 +152,9 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
         opts.experimentEvalIsolation,
       );
       experimentDrivers = defaults?.drivers;
+      cell = defaults?.cell;
+      // A plain HTTP grader does not identify the model actually used by an unpinned mirror.
+      projectReady = !!config.harborProfile || !!cell;
       if (defaults?.algorithms) {
         for (const [name, algoDrivers] of Object.entries(defaults.algorithms)) {
           if (algorithms[name] === undefined) algorithms[name] = algoDrivers;
@@ -176,7 +186,24 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       },
       diagnosticPolicy: config.diagnosticPolicy,
     });
+    const project = opts.localProject
+      ? new ProjectLifetime(opts.localProject, () => experiments!.hasActiveRuns(),
+        {
+          ready: projectReady && experiments.stageAvailability().auto,
+          runner: config.experimentDriversModule ? "custom" : "platform_mirror",
+          provider: config.experimentModelUrl ? "openai-compatible" : "custom",
+          model_id: config.experimentModel ?? "custom",
+          ...experiments.runtimeProfile(),
+          ...(cell && { codex_version: cell.version }),
+          endpoint: config.experimentModelUrl && new URL(config.experimentModelUrl).host,
+          revision: config.harborProfile?.revision ?? createHash("sha256").update(JSON.stringify([
+            config.experimentModelUrl, config.experimentModelDriver, config.experimentEvalImage, cell,
+            config.experimentDriversModule, config.experimentDriversModule && fs.statSync(config.experimentDriversModule).mtimeMs,
+          ])).digest("hex"),
+        })
+      : undefined;
     const app = createRsiApp({
+      project,
       codexModel,
       harborProfileRevision: config.harborProfile?.revision,
       repo,
@@ -237,6 +264,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       adminToken,
       dataDir: config.dataDir,
       app,
+      project,
       runGcNow: () => gcHandle.runOnce(),
       close,
     };
@@ -268,6 +296,7 @@ function createDefaultExperimentDrivers(
   isolationOverride?: IsolationReport,
 ):
   | {
+      cell?: { image: string; version: string };
       drivers: Partial<ExperimentDrivers>;
       algorithms: Record<string, Partial<ExperimentDrivers>>;
     }
@@ -284,11 +313,12 @@ function createDefaultExperimentDrivers(
       (allowHostEval && fs.existsSync(path.join(config.experimentEvalCodexHome, "config.toml"))))
       ? config.experimentEvalCodexHome
       : undefined;
-  let backend, model, codexCell;
+  let backend, model, codexCell, cell;
   if (config.experimentModelDriver === "codex-cli") {
     if (!codexHomeSource) throw new Error("codex-cli requires a Codex home with auth.json.");
     try {
       backend = matchedCodexBackend(config.experimentModel, image);
+      cell = { image: backend.imageId, version: backend.runtime.version };
     } catch (err) {
       if (allowHostEval) {
         backend = hostCodexBackend({
@@ -355,5 +385,5 @@ function createDefaultExperimentDrivers(
     benchmarks: deps.benchmarks,
     model,
   });
-  return { drivers, algorithms };
+  return { drivers, algorithms, cell };
 }

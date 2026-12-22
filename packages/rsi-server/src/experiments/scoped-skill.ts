@@ -24,6 +24,7 @@ export async function pullScopedSkill(
   identity: ScopedTarget,
   expected?: BindingVersion,
   action: "experiment" | "publish" = "experiment",
+  worktreeId?: string,
 ) {
   if (!source.connectionModes.includes("pull") || !source.endpointUrl ||
       identity.targetKind !== "skill" || identity.targetId.split("#")[0] !== "skill:" + identity.bindingId) {
@@ -31,9 +32,14 @@ export async function pullScopedSkill(
   }
   const info = await getBoundAdapterInfo(client, source);
   const extension = info.extensions?.targets;
+  // Project evaluation runs in L3. Match the dedicated loopback adapter before using its Skill.
+  const project = worktreeId !== undefined && info.extensions?.project?.worktree_id === worktreeId;
+  if (worktreeId !== undefined && !project) {
+    throw new ConsoleError(409, "binding_conflict", "Project adapter identity changed.");
+  }
   if (extension?.version !== "1" || !extension.scoped_subjects ||
       !extension.scopes.includes(identity.scope) || !extension.kinds.includes("skill") ||
-      !extension.eval_bindings.baseline || !extension.eval_bindings.candidate) {
+      (!project && (!extension.eval_bindings.baseline || !extension.eval_bindings.candidate))) {
     throw new ConsoleError(409, "unsupported_capability", "Scoped evaluation is unavailable.");
   }
   const pulled = await client.pullTarget(source, {

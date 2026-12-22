@@ -304,7 +304,7 @@ export const en: Strings = {
     contract: {
       title: "Protocol contract and core models",
       subtitle:
-        "Browse 16 HTTP operations and 4 core models. Check /v1/info for capabilities. Where multiple scopes appear, any one suffices.",
+        "Browse 18 HTTP operations and 4 core models. Check /v1/info for capabilities. Where multiple scopes appear, any one suffices.",
       choose: "Choose a contract item",
       families: {
         discovery: "Discovery",
@@ -559,6 +559,26 @@ export const en: Strings = {
             "response.candidate_hashes": "Applied candidate skill names mapped to bundle digests.",
             "response.job_id": "Job identifier returned by an asynchronous 202 response.",
             "response.state": "Initial state queued or running for an asynchronous job.",
+          },
+        },
+        "project.catalog": {
+          summary: "List local Skills and session metadata on a project adapter.",
+          fields: {
+            "request.cwd": "Worktree-relative directory.",
+            "request.range": "Sessions in this directory or the entire tree.",
+            "request.page": "One-based page number.",
+            "response.targets": "Skill paths and binding versions.",
+            "response.sessions": "Session metadata only.",
+            "response.has_more": "Whether another page exists.",
+          },
+        },
+        "project.excerpts": {
+          summary: "Preview user excerpts with separate permission. The full transcript stays local.",
+          fields: {
+            "request.cwd": "Worktree-relative directory.",
+            "request.range": "Sessions in this directory or the entire tree.",
+            "request.session_id": "Choose a session from the catalog.",
+            "response.excerpts": "User messages available for selection.",
           },
         },
         "targets.list": {

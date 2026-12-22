@@ -102,7 +102,7 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 
 ### 标准方法、HTTP 路由与鉴权约定
 
-当前 `/v1` 有 16 个 HTTP 操作。L3 接收 `traces.push`，L2 提供其余 15 项。表中路径相对 `/v1`，多个权限满足其一即可。字段使用 `snake_case`，时间采用 UTC ISO 8601。
+当前 `/v1` 有 18 个 HTTP 操作。L3 接收 `traces.push`，L2 提供其余 17 项。表中路径相对 `/v1`，多个权限满足其一即可。字段使用 `snake_case`，时间采用 UTC ISO 8601。
 
 #### L2 客户端迁移
 
@@ -122,6 +122,8 @@ PenguinHarness 已经通过 AMSP（[PRFC-0018](https://github.com/Prism-Shadow/p
 | Hook 管理 | `hooks.status` | Adapter | `GET /hooks` | 幂等 | `hooks:read` | 返回四态 `status`、原生 `trust_status`、`DeliveryStatus` 与 `action_required` |
 | Hook 管理 | `hooks.uninstall` | Adapter | `DELETE /hooks/{hook_id}` | 幂等 | `hooks:manage` | 按 `hook_id` 摘除并恢复配置；默认保留本地缓冲，显式 `purge_buffer: true` 才清空 |
 | 轨迹发现 | `traces.list` | Adapter | `GET /traces` | 幂等 | `control:read` | 按 `(source_updated_at DESC, source_id ASC, session_id ASC)` 页码分页（无公开 cursor） |
+| 项目 | `project.catalog` | Adapter | `GET /project/catalog` | 幂等 | `control:read` | 按相对路径 `cwd` 和范围 `range`（directory 或 tree）列出项目 Skill 版本和会话元数据，可传 `page` |
+| 项目 | `project.excerpts` | Adapter | `GET /project/excerpts` | 幂等 | `project:preview` | 在相同目录或工作树范围内按 `session_id` 预览用户选段，不导入整段会话 |
 | 轨迹读取 | `traces.pull` | Adapter | `GET /traces/{session_id}` | 幂等 | `control:read` | 按 `{session_id}` 纯读返回完整 `SessionSnapshot` |
 | 轨迹写入 | `traces.push` | **RSI 接收端** | `POST /traces/push` | `revision` + 双摘要 | `traces:push` | 接收 `delta` 或 `snapshot`，事务提交后返回 ack |
 | Skill 拉取 | `skills.pull` | Adapter | `GET /skills` | 幂等 | `control:read` | 拉取完整目录包 `SkillBundle[]` 锁定基线 `v0` |

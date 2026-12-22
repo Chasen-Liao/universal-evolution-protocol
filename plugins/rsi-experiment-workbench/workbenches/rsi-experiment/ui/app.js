@@ -126,53 +126,18 @@ let extractedTurnsByIdx = [];
 let extractedPresetSkill = "";
 let pendingSeedSessionIds = [];
 
-function buildAgentOnboardingPrompt(opts = {}) {
-  const harnessType = opts.harnessType || "claude_code";
-  const sourceId =
-    opts.sourceId ||
-    state?.selection?.selected_source_id ||
-    `${harnessType.replace(/_/g, "-")}-local`;
-  const l3Url = state?.connection?.l3_url || "http://127.0.0.1:7373";
+function buildAgentOnboardingPrompt({ harnessType, sourceId } = {}) {
+  const harness = /^[a-z_]+$/.test(harnessType ?? "") ? harnessType : "custom";
+  const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId ?? "") ? sourceId : `${harness.replace(/_/g, "-")}-local`;
   return [
-    `请帮我将当前 Agent 环境连接至本机 RSI 实验工作台（${l3Url}），并将我们刚刚的会话轨迹（包括卡顿步骤、耗时或工具调用记录）以及用到的本地 Skill 导入 UEP，以便进行诊断与 RSI 优化。`,
-    "",
-    "### 方式 A：使用内置 `$uep` Skill CLI（推荐）",
-    "如果当前仓库包含 `skills/uep/scripts/uep.mjs`：",
-    "```bash",
-    "# 1. 将当前会话导出为轻量 JSON（含 session_id、active_skills、summary、records）并导入：",
-    `node skills/uep/scripts/uep.mjs import-session ${sourceId} ./session.json`,
-    "# 2. 导入公有题库目录或编写 mini-bench JSON：",
+    `请检查当前 ${harness} 的 UEP Adapter 和 RSI 工作台连接。目标 Source ID 为 ${id}。`,
+    "先告诉我工作台目的地和可以同步的范围，等我确认哪些会话和 Skills 可以发送。",
+    "使用已经授权的 Adapter。不要读取管理令牌、复制全局 Skill 或上传其他项目内容。没有合适的连接时请停下并说明。",
+    "以下是完整工作台的命令示例，仅在确认来源、导入范围和创建实验的授权后使用。项目看板无需导入整段会话。",
+    `node skills/uep/scripts/uep.mjs import-session ${id} ./session.json`,
     "node skills/uep/scripts/uep.mjs import-bench mini-bench-v1 ./mini-bench.json",
-    "# 3. 用本地 Skill、种子会话和 pareto 门禁创建实验。启动评测需另行授权。",
-    `node skills/uep/scripts/uep.mjs create ${sourceId} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
-    "```",
-    "",
-    "### 方式 B：零依赖直连 `/console/v1/sessions/import` 上传当前对话",
-    "若在外部工作目录运行，可直接读取本机 `~/.penguin/rsi-server/workbench-handoff.json` 上传会话：",
-    "```bash",
-    "node -e '",
-    'const fs = require("node:fs"), os = require("node:os"), path = require("node:path");',
-    "(async () => {",
-    '  const home = process.env.RSI_SERVER_HOME || path.join(os.homedir(), ".penguin", "rsi-server");',
-    '  const handoff = JSON.parse(fs.readFileSync(path.join(home, "workbench-handoff.json"), "utf8"));',
-    `  const sourceId = handoff.source_id || ${JSON.stringify(sourceId)};`,
-    '  const sessionId = "sess-" + Date.now();',
-    "  const res = await fetch(handoff.l3_url + \"/console/v1/sessions/import\", {",
-    '    method: "POST",',
-    '    headers: { authorization: "Bearer " + handoff.console_token, "content-type": "application/json" },',
-    "    body: JSON.stringify({",
-    "      source_id: sourceId,",
-    "      session_id: sessionId,",
-    '      active_skills: ["<填入用到的 Skill 名称>"],',
-    "      records: [",
-    '        { id: "r1", ts: new Date().toISOString(), type: "model_msg", payload: { role: "user", type: "text", text: "<填入用户任务>" } },',
-    '        { id: "r2", ts: new Date().toISOString(), type: "model_msg", payload: { role: "assistant", type: "text", text: "<填入执行过程与瓶颈说明>" } }',
-    "      ]",
-    "    })",
-    "  }).then(r => r.json());",
-    '  console.log("Session imported:", JSON.stringify(res));',
-    "})().catch(e => { console.error(e); process.exit(1); });'",
-    "```",
+    `node skills/uep/scripts/uep.mjs create ${id} <SKILL_NAME> mini-bench-v1 --skill-dir <SKILL_DIR> --seed-session <SESSION_ID> --gate pareto`,
+    "在创建实验后停止，运行和写回分别需要确认。",
   ].join("\n");
 }
 
@@ -1933,6 +1898,7 @@ if (isBrowser) {
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
+    if (act === "copy-project-instruction") return void copyText(field("project-instruction").value);
     if (act === "copy-onboard-modal-prompt") {
       const preview = field("onboard-prompt-preview");
       return void copyText(preview?.value || buildAgentOnboardingPrompt());

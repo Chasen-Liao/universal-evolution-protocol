@@ -77,7 +77,13 @@ try {
     return value;
   });
   const adapterOps = Object.entries(operations).filter(([, op]) => op.service === "rsi-adapter");
-  assert.equal(adapterOps.length, 15);
+  assert.equal(adapterOps.length, 17);
+  for (const resource of ["catalog", "excerpts"]) {
+    const params = api.paths["/v1/project/" + resource].get.parameters;
+    assert.deepEqual(params.filter(p => p.required).map(p => p.name).sort(),
+      resource === "catalog" ? ["cwd", "range"] : ["cwd", "range", "session_id"]);
+    assert.equal(params.find(p => p.name === "page").schema.maximum, 100000);
+  }
   assert.equal(Object.values(api.paths).flatMap(Object.keys).length, adapterOps.length);
   for (const [name, { path, method, any_scope }] of adapterOps) {
     const route = api.paths[path][method.toLowerCase()];
@@ -167,6 +173,9 @@ try {
     stopped = cli("down", ...flags).ok;
     assert(stopped);
   }
+  execFileSync(process.execPath, [path.join(root, "scripts/check-project.mjs"), bin], {
+    cwd, env, stdio: "inherit", timeout: 120000,
+  });
   console.log("Standalone packages passed install, startup, catalog import, restart and shutdown.");
 } finally {
   if (!stopped) console.error("Shutdown unconfirmed, retained state at", cwd);
