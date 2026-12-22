@@ -93,6 +93,8 @@ function writeHarborTrial(args: {
   reward: number;
   verifierOutput: string;
   modelName: string;
+  readSkill?: string;
+  extraToolCalls?: Array<{ tool_call_id: string; function_name: string; arguments: unknown }>;
 }): void {
   const trialDir = path.join(args.jobDir, args.trialName);
   fs.mkdirSync(path.join(trialDir, "agent", "sessions", "2026", "12"), { recursive: true });
@@ -117,6 +119,27 @@ function writeHarborTrial(args: {
     `rollout-${args.sessionId}.jsonl`,
   );
   fs.writeFileSync(rolloutPath, '{"type":"session_meta"}\n', "utf8");
+  const toolCalls = [
+    ...(args.readSkill
+      ? [
+          {
+            tool_call_id: "call_read_skill",
+            function_name: "exec_command",
+            arguments: { cmd: `cat /root/.agents/skills/${args.readSkill}/SKILL.md` },
+          },
+        ]
+      : []),
+    ...(args.extraToolCalls ?? []),
+    {
+      tool_call_id: "call_1",
+      function_name: "exec_command",
+      arguments: { cmd: "sqlite3 /workspace/database.sqlite .tables" },
+    },
+  ];
+  const results = toolCalls.map((tc) => ({
+    source_call_id: tc.tool_call_id,
+    content: tc.tool_call_id === "call_read_skill" ? "# skill instructions" : "orders\ncustomers",
+  }));
   fs.writeFileSync(
     path.join(trialDir, "agent", "trajectory.json"),
     JSON.stringify({
@@ -136,15 +159,9 @@ function writeHarborTrial(args: {
           source: "agent",
           reasoning_content: "Inspect schema first",
           message: "Checked tables and wrote solution.sql",
-          tool_calls: [
-            {
-              tool_call_id: "call_1",
-              function_name: "exec_command",
-              arguments: { cmd: "sqlite3 /workspace/database.sqlite .tables" },
-            },
-          ],
+          tool_calls: toolCalls,
           observation: {
-            results: [{ source_call_id: "call_1", content: "orders\ncustomers" }],
+            results,
           },
         },
       ],
@@ -391,6 +408,7 @@ describe("harbor compatibility layer", () => {
             reward,
             verifierOutput: reward === 1 ? "PASS: exact match" : "FAIL: Expected 12.5 got 12",
             modelName: input.config.agents[0]!.model_name,
+            ...(mode !== "unconfirmed_project" && hasSkill ? { readSkill: v0.name } : {}),
           });
         }
       }
@@ -453,28 +471,6 @@ describe("harbor compatibility layer", () => {
       const target_id = "skill:" + v0.name;
       const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
       const target = { scope, target_id, path: ".agents/skills/" + v0.name + "/SKILL.md", version };
-      // Harbor scores alone cannot prove Skill usage. Only this synthetic runner supplies
-      // action records. The unmodified runner must keep the project read-only.
-      if (mode === "project") {
-        const evaluate = drivers.evaluateSide!;
-        drivers.evaluateSide = async ctx => {
-          const output = await evaluate(ctx);
-          const digest = output.agent_state_version;
-          for (const item of output.case_scores) for (const run of item.runs) {
-            const run_id = run.session_id;
-            const entries = (["configured", "bound", "triggered", "acted"] as const).map(coverage => ({
-              run_id, target_id, binding_id: version.binding_id, actual_digest: digest, expected_digest: digest,
-              coverage, ...(coverage === "acted" ? { call_id: "fixture", record_index: 0 } : {}),
-            }));
-            run.run_id = run_id;
-            run.target_run = {
-              actual_binding: { ...version, digest }, target_evidence: entries,
-              target_evidence_sha256: computeTargetEvidenceSha256(entries),
-            };
-          }
-          return output;
-        };
-      }
       Object.assign(adapterClient, {
         getInfo: async () => ({
           source_id: "codex-local", capabilities: { eval: { run: false } },
@@ -869,4 +865,305 @@ describe("harbor compatibility layer", () => {
       }),
     ).rejects.toMatchObject({ code: "unsupported_capability" });
   });
+
+  it.each(["positive", "non_read_only", "missing_single_trial", "digest_mismatch", "duplicate_run_id"] as const)(
+    "verifies Harbor target_run evidence in %s case",
+    async (variant) => {
+      const dataDir = mkTemp("rsi-harbor-ev-");
+      const harborRoot = mkTemp("rsi-harbor-ev-bench-");
+      const taskDirs = writeFakeHarborTasks(harborRoot);
+      const db = openRsiDatabase(path.join(dataDir, "rsi.db"));
+      try {
+        const repo = new RsiRepo(db);
+        const blobs = new RsiBlobStore(dataDir);
+        const ingest = new RsiIngestService({ repo, blobs, now: () => NOW });
+        const proofKeys = ProofKeyStore.loadOrCreate(dataDir, () => NOW);
+        const benchmarks = new BenchmarkStore(dataDir, true);
+        const eventBus = new RunEventBus();
+        const auth: ConsoleAuthContext = {
+          ...makeAuth(),
+          scopes: ["experiment:read", "project:preview", "project:run", "project:publish"],
+        };
+        repo.upsertSource(
+          source("codex-local", "p1", {
+            connectionModes: ["push", "pull"],
+            endpointUrl: "http://127.0.0.1:19999",
+            defaultVisibility: { ...AVAILABLE },
+          }),
+        );
+        await benchmarks.importBenchmark(
+          "p1",
+          {
+            format: "harbor_ref",
+            benchmark_id: "office-sql-smoke",
+            source_dir: harborRoot,
+            runs: 2,
+            tasks: Object.entries(taskDirs).map(([task_id, task_dir]) => ({
+              task_id,
+              task_dir,
+              category: "sql",
+              split: task_id.includes("diag") ? "train" : "test",
+              instruction: `Write query for ${task_id}`,
+              task_toml: `[metadata]\nrsi_task_id = "${task_id}"\n`,
+            })),
+          },
+          NOW.toISOString(),
+          () => false,
+        );
+
+        const v0 = skillBundle("office-sql-analysis-v0", "1. Look at tables.\n2. Write query.");
+        const v2 = skillBundle(
+          "office-sql-analysis-v0",
+          "1. Inspect sqlite_master schema.\n2. Cast floats with 1.0*.\n3. Verify /workspace/solution.sql.",
+        );
+        const scope = "project_" + "b".repeat(64);
+        const target_id = "skill:" + v0.name;
+        const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
+        const target = { scope, target_id, path: ".agents/skills/" + v0.name + "/SKILL.md", version };
+
+        let trialSeq = 0;
+        const profile = {
+          model: "deepseek-flash",
+          codexVersion: "0.178.0",
+          apiKey: "test-only-key",
+          url: "https://provider.invalid/openai",
+          revision: "test",
+        };
+        const runHarborJob = vi.fn(async (input: HarborJobRunInput) => {
+          const skillMdPath = path.join(input.config.agents[0]!.skills![0]!, "SKILL.md");
+          const skillMd = fs.readFileSync(skillMdPath, "utf8");
+          const isV2 = skillMd.includes("Cast floats");
+          for (const t of input.config.tasks) {
+            const taskId = path.basename(t.path);
+            for (let a = 0; a < input.config.n_attempts; a += 1) {
+              trialSeq += 1;
+              const reward = taskId.endsWith("pass") ? 1 : isV2 ? 1 : 0;
+              const sessionId =
+                variant === "duplicate_run_id" && trialSeq === 16
+                  ? "harbor-ev-sess-1"
+                  : `harbor-ev-sess-${trialSeq}`;
+              const omitRead =
+                variant === "non_read_only" ||
+                (variant === "missing_single_trial" && trialSeq === 16);
+              writeHarborTrial({
+                jobDir: input.jobDir,
+                taskDir: t.path,
+                trialName: `${taskId}__attempt${a + 1}`,
+                sessionId,
+                reward,
+                verifierOutput: reward === 1 ? "PASS" : "FAIL",
+                modelName: input.config.agents[0]!.model_name,
+                ...(!omitRead ? { readSkill: v0.name } : {}),
+                ...(variant === "non_read_only"
+                  ? {
+                      extraToolCalls: [
+                        {
+                          tool_call_id: "call_ls",
+                          function_name: "exec_command",
+                          arguments: { cmd: `ls -la /root/.agents/skills/${v0.name}/SKILL.md` },
+                        },
+                        {
+                          tool_call_id: "call_rm",
+                          function_name: "exec_command",
+                          arguments: { cmd: `rm -f /root/.agents/skills/${v0.name}/SKILL.md` },
+                        },
+                        {
+                          tool_call_id: "call_other",
+                          function_name: "read_file",
+                          arguments: { path: "/root/.agents/skills/other-skill/SKILL.md" },
+                        },
+                      ],
+                    }
+                  : {}),
+              });
+              if (variant === "digest_mismatch" && trialSeq === 16) {
+                const trialSkillDir = path.join(
+                  input.jobDir,
+                  `${taskId}__attempt${a + 1}`,
+                  "skills",
+                  v0.name,
+                );
+                fs.mkdirSync(trialSkillDir, { recursive: true });
+                fs.writeFileSync(path.join(trialSkillDir, "SKILL.md"), skillMd + "\ntampered\n", "utf8");
+              }
+            }
+          }
+          await input.onPoll?.();
+          return { exitCode: 0, stdout: "", stderr: "" };
+        });
+
+        const model: ExperimentModelClient = {
+          completeJson: vi.fn(async (args) => {
+            if (args.system.includes("diagnose")) {
+              return {
+                summary: "Fix float cast",
+                clusters: [{ label: "float", severity: "high", case_ids: ["CASE-001-sql-diag-fail"], evidence_summary: "FAIL" }],
+              } as never;
+            }
+            return { rationale: "Use v2", files: v2.files } as never;
+          }),
+        };
+
+        const adapterClient = {
+          getInfo: async () => ({
+            source_id: "codex-local",
+            capabilities: { eval: { run: false } },
+            extensions: {
+              project: { version: "1", worktree_id: auth.projectId },
+              targets: { version: "1", scoped_subjects: true, scopes: [scope], kinds: ["skill"] },
+            },
+          }),
+          projectCatalog: async () => ({ targets: [target] }),
+          pullTarget: async () => ({
+            target: {
+              ...target,
+              kind: "skill",
+              locator: "skills/" + v0.name,
+              contract_version: "1",
+              binding_id: v0.name,
+              current_version: version,
+              capabilities: { observe: true, experiment: true, publish: true, rollback: true },
+              operations: [{ type: "bind_artifact", schema: {} }],
+            },
+            asset: { kind: "skill", format: "skill-bundle/1", body: v0, digest: v0.content_sha256 },
+            binding_version: version,
+          }),
+          pullSkills: vi.fn(),
+        } as unknown as AdapterClient;
+
+        const drivers = createHarborExperimentDrivers({
+          dataDir,
+          benchmarks,
+          adapterClient,
+          model,
+          ingest,
+          now: () => NOW,
+          runHarborJob,
+          profile,
+          fallback: {
+            proposeCandidate: async () => ({ skill_bundle: v2, rationale: "Use v2" }),
+          },
+        });
+        const engine = new ExperimentEngine({
+          repo,
+          benchmarks,
+          proofKeys,
+          adapterClient,
+          eventBus,
+          now: () => NOW,
+          drivers,
+          isolatedHarbor: profile,
+        });
+        const ctx = {
+          deps: {
+            repo,
+            benchmarks,
+            proofKeys,
+            adapterClient,
+            eventBus,
+            now: () => NOW,
+            drivers,
+            experiments: engine,
+            ingest,
+            masterKey: Buffer.alloc(32),
+            ssrfPolicy: {},
+          } as ConsoleDeps,
+          auth,
+          source: repo.getSource("codex-local")!,
+          query: { cwd: ".", range: "directory" as const },
+          runtime: { runner: "harbor", provider: "openai", model_id: "deepseek-flash", revision: "test" },
+        };
+        const selection = { scope, target_id, benchmark_id: "office-sql-smoke" };
+        const preview = await projectOperation(ctx, "plan", selection);
+        const { exp_id } = await projectOperation(ctx, "start", {
+          ...selection,
+          max_trials: 16,
+          plan_id: preview.plan_id,
+        });
+        await engine.flushActiveRuns();
+        const result = await projectOperation(ctx, "review", { exp_id });
+
+        if (variant === "positive") {
+          expect(result).toMatchObject({
+            status: "completed",
+            completed: 16,
+            gate: "approved",
+            proof_issued: true,
+            proof_valid: true,
+            can_apply: true,
+          });
+          const expRow = repo.getExperiment(String(exp_id))!;
+          const round1 = (expRow.state as { rounds: Record<string, Record<string, unknown>> }).rounds["1"]!;
+          const seenRunIds = new Set<string>();
+          for (const [slot, expectedDigest] of [
+            ["diagnostic_baseline", v0.content_sha256],
+            ["diagnostic_candidate", v2.content_sha256],
+            ["holdout_baseline", v0.content_sha256],
+            ["holdout_candidate", v2.content_sha256],
+          ] as const) {
+            const side = round1[slot] as { case_scores: Array<{ runs: Array<Record<string, unknown>> }> };
+            for (const c of side.case_scores) {
+              for (const run of c.runs) {
+                expect(typeof run.run_id).toBe("string");
+                expect(seenRunIds.has(String(run.run_id))).toBe(false);
+                seenRunIds.add(String(run.run_id));
+                const tr = run.target_run as {
+                  actual_binding: { binding_id: string; digest: string; generation: number };
+                  target_evidence: Array<{ coverage: string; call_id?: string; record_index?: number }>;
+                  target_evidence_sha256: string;
+                };
+                expect(tr.actual_binding).toEqual({
+                  binding_id: v0.name,
+                  digest: expectedDigest,
+                  generation: 1,
+                });
+                expect(tr.target_evidence.map((e) => e.coverage)).toEqual([
+                  "configured",
+                  "bound",
+                  "triggered",
+                  "acted",
+                ]);
+                const acted = tr.target_evidence.find((e) => e.coverage === "acted")!;
+                expect(acted.call_id).toBe("call_read_skill");
+                expect(acted.record_index).toBe(5);
+                expect(tr.target_evidence_sha256).toBe(
+                  computeTargetEvidenceSha256(tr.target_evidence as never),
+                );
+              }
+            }
+          }
+          expect(seenRunIds.size).toBe(16);
+          return;
+        }
+
+        if (variant === "duplicate_run_id") {
+          expect(result).toMatchObject({
+            status: "failed",
+            error: "revision_conflict",
+            proof_issued: false,
+            can_apply: false,
+          });
+          await expect(projectOperation(ctx, "apply", { exp_id, confirm: "any" })).rejects.toMatchObject({
+            code: "project_changed",
+          });
+          return;
+        }
+
+        expect(result).toMatchObject({
+          status: "completed",
+          completed: 16,
+          gate: "inconclusive",
+          reasons: ["target_execution_unconfirmed"],
+          proof_issued: false,
+          proof_valid: false,
+          can_apply: false,
+        });
+        await expect(projectOperation(ctx, "apply", { exp_id, confirm: "any" })).rejects.toMatchObject({
+          code: "project_changed",
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
 });

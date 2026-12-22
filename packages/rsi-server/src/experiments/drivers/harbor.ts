@@ -15,11 +15,15 @@ import {
 import {
   computeSessionContentSha256,
   computeSessionMetadataSha256,
+  computeSkillBundleSha256,
+  computeTargetEvidenceSha256,
   RsiError,
   validateAndDecodeSkillBundle,
+  type BindingVersion,
   type ProofDataCoverage,
   type SkillBundle,
   type SnapshotHeader,
+  type TargetEvidenceEntry,
   type TracesPushPayload,
   type VisibilityGap,
   type VisibilityMap,
@@ -90,6 +94,7 @@ export interface HarborTrialSummary {
   task_id: string;
   trial_dir: string;
   session_id: string;
+  run_id: string;
   score: number;
   duration_ms: number;
   cost_usd: number | null;
@@ -99,6 +104,7 @@ export interface HarborTrialSummary {
   verifier_tail: string;
   last_agent_message: string;
   tool_calls: string[];
+  target_run: NonNullable<SideEvalOutput["case_scores"][number]["runs"][number]["target_run"]>;
 }
 
 export interface HarborDriverDeps {
@@ -446,6 +452,160 @@ function formatToolCallSummary(fnName: string, rawArgs: unknown, rawObs: unknown
   if (clippedArg === "" && clippedObs === "") return fnName;
   if (clippedObs === "") return `${fnName}: ${clippedArg}`;
   return `${fnName}: ${clippedArg} => ${clippedObs}`;
+}
+
+const SKILL_MD_READ_PATH =
+  /(?:^|[\s"'`(=:])(?:[^\s"'`]*[\\/])?skills[\\/]([A-Za-z0-9][A-Za-z0-9_-]{0,63})[\\/]SKILL\.md(?=$|[\s"'`),;:])/gi;
+
+const SHELL_READ_VERB =
+  /\b(?:cat|head|tail|sed|less|more|bat|nl|awk|rg|grep|type|get-content|gc)\b/i;
+
+const READ_FILE_TOOL_NAMES = new Set([
+  "read",
+  "read_file",
+  "view_file",
+  "open_file",
+  "get_file",
+  "cat",
+  "view",
+  "read_text_file",
+]);
+
+const SHELL_TOOL_NAMES = new Set([
+  "shell",
+  "exec_command",
+  "bash",
+  "powershell",
+  "terminal",
+  "run_command",
+  "local_shell",
+  "command_execution",
+]);
+
+function extractShellCommand(rawArgs: string): string {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      if (typeof rec.cmd === "string") return rec.cmd;
+      if (typeof rec.command === "string") return rec.command;
+    }
+  } catch {
+    /* use raw serialized args */
+  }
+  return rawArgs;
+}
+
+function matchesSkillMdPath(text: string, skillName: string): boolean {
+  for (const match of text.matchAll(SKILL_MD_READ_PATH)) {
+    if (match[1] === skillName) return true;
+  }
+  return false;
+}
+
+function findSkillReadAction(
+  records: readonly AmspRecord[],
+  skillName: string,
+): { callId: string; recordIndex: number } | null {
+  const completedCalls = new Set<string>();
+  for (const record of records) {
+    if (record.type !== "model_msg") continue;
+    const payload = record.payload as unknown as Record<string, unknown>;
+    if (
+      payload.type === "tool_call_output" &&
+      payload.status === "completed" &&
+      typeof payload.tool_call_id === "string" &&
+      payload.tool_call_id.trim() !== ""
+    ) {
+      completedCalls.add(payload.tool_call_id.trim());
+    }
+  }
+  for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
+    const record = records[recordIndex]!;
+    if (record.type !== "model_msg") continue;
+    const payload = record.payload as unknown as Record<string, unknown>;
+    if (payload.type !== "tool_call" || typeof payload.name !== "string") continue;
+    const callId = typeof payload.tool_call_id === "string" ? payload.tool_call_id.trim() : "";
+    if (callId === "" || !completedCalls.has(callId)) continue;
+    const rawName = payload.name;
+    const baseName = (rawName.includes(".") ? rawName.slice(rawName.lastIndexOf(".") + 1) : rawName).toLowerCase();
+    const argsText = typeof payload.arguments === "string" ? payload.arguments : asString(payload.arguments);
+    if (READ_FILE_TOOL_NAMES.has(baseName)) {
+      if (matchesSkillMdPath(argsText, skillName)) return { callId, recordIndex };
+      continue;
+    }
+    if (!SHELL_TOOL_NAMES.has(baseName)) continue;
+    const command = extractShellCommand(argsText);
+    if (!SHELL_READ_VERB.test(command)) continue;
+    if (/\b(?:rm|mv|cp|del|remove-item|ri)\b/i.test(command) && /skills[\\/][^\\/\s"'`]+[\\/]SKILL\.md/i.test(command)) {
+      continue;
+    }
+    if (matchesSkillMdPath(command, skillName)) return { callId, recordIndex };
+  }
+  return null;
+}
+
+async function readMountedSkillDigest(
+  trialDir: string,
+  jobSkillDir: string | undefined,
+  bundle: SkillBundle | null,
+): Promise<string> {
+  if (!bundle || !jobSkillDir) return "absent";
+  const trialSkillDir = path.join(trialDir, "skills", bundle.name);
+  const root = existsSync(trialSkillDir) ? trialSkillDir : jobSkillDir;
+  const files: Array<{ rel_path: string; bytes: Buffer }> = [];
+  for (const file of bundle.files) {
+    const abs = path.resolve(root, ...file.rel_path.split("/"));
+    if (!existsSync(abs)) return "missing";
+    files.push({ rel_path: file.rel_path, bytes: await readFile(abs) });
+  }
+  return computeSkillBundleSha256(files);
+}
+
+function buildHarborTargetRun(args: {
+  runId: string;
+  targetId: string;
+  bindingId: string;
+  generation: number;
+  expectedDigest: string;
+  actualDigest: string;
+  bundle: SkillBundle | null;
+  records: readonly AmspRecord[];
+}): NonNullable<SideEvalOutput["case_scores"][number]["runs"][number]["target_run"]> {
+  const actualBinding: BindingVersion = {
+    binding_id: args.bindingId,
+    digest: args.actualDigest,
+    generation: args.generation,
+  };
+  const entries: TargetEvidenceEntry[] = [];
+  if (args.bundle !== null && args.expectedDigest !== "absent") {
+    const baseFields = {
+      run_id: args.runId,
+      target_id: args.targetId,
+      binding_id: args.bindingId,
+      expected_digest: args.expectedDigest,
+      actual_digest: args.actualDigest,
+    };
+    entries.push({ ...baseFields, coverage: "configured" });
+    if (args.actualDigest === args.expectedDigest) {
+      entries.push({ ...baseFields, coverage: "bound" });
+      const readAction = findSkillReadAction(args.records, args.bundle.name);
+      if (readAction !== null) {
+        entries.push({ ...baseFields, coverage: "triggered" });
+        entries.push({
+          ...baseFields,
+          coverage: "acted",
+          call_id: readAction.callId,
+          record_index: readAction.recordIndex,
+        });
+      }
+    }
+  }
+  return {
+    actual_binding: actualBinding,
+    target_evidence: entries,
+    target_evidence_sha256: computeTargetEvidenceSha256(entries),
+  };
 }
 
 function stampRecord<T extends AmspRecord>(record: T, timestamp: string): T {
@@ -873,6 +1033,10 @@ export function createHarborExperimentDrivers(
       const toolCounts = new Map<string, number>();
       const seenSessions = new Set<string>();
 
+      const targetId = ctx.experiment.targetId ?? `skill:${ctx.experiment.skillName}`;
+      const bindingId = ctx.baseBinding?.binding_id ?? ctx.experiment.bindingId ?? ctx.experiment.skillName;
+      const generation = ctx.baseBinding?.generation ?? 0;
+
       for (let idx = 0; idx < trialDirs.length; idx += 1) {
         const trialDir = trialDirs[idx]!;
         const taskPath = await readTrialTaskPath(trialDir);
@@ -938,6 +1102,18 @@ export function createHarborExperimentDrivers(
           cacheTokens,
         });
 
+        const actualDigest = await readMountedSkillDigest(trialDir, skillDir, bundle);
+        const targetRun = buildHarborTargetRun({
+          runId: sessionId,
+          targetId,
+          bindingId,
+          generation,
+          expectedDigest: version,
+          actualDigest,
+          bundle,
+          records: built.records,
+        });
+
         if (deps.ingest !== undefined) {
           await ingestTrialSession({
             ingest: deps.ingest,
@@ -957,6 +1133,7 @@ export function createHarborExperimentDrivers(
           task_id: mapped.task_id,
           trial_dir: trialDir,
           session_id: sessionId,
+          run_id: sessionId,
           score,
           duration_ms: durationMs,
           cost_usd: costUsd,
@@ -966,6 +1143,7 @@ export function createHarborExperimentDrivers(
           verifier_tail: verifierTail,
           last_agent_message: built.lastAgentMessage,
           tool_calls: built.toolCalls.slice(-20),
+          target_run: targetRun,
         };
         trialsByCase.get(mapped.case_id)!.push(summary);
         allSummaries.push(summary);
@@ -1007,6 +1185,8 @@ export function createHarborExperimentDrivers(
             cost: item.cost_usd,
             duration_ms: item.duration_ms,
             session_id: item.session_id,
+            run_id: item.run_id,
+            target_run: item.target_run,
           })),
         });
         if (!notifiedCases.has(caseItem.case_id)) {

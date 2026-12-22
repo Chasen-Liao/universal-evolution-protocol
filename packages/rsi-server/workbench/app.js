@@ -25,6 +25,7 @@ const errors = {
   unauthorized: "连接已失效。请在原项目让 UEP 重新打开看板。",
   permission_denied: "这个连接没有相应权限。请在发起任务的对话中操作。",
   project_changed: "目标、证据或运行状态已变化。请刷新后重新核对，再决定下一步。",
+  binding_conflict: "文件版本已变化，已停止替换。请保留本地编辑，重新选择目标。",
   version_conflict: "文件版本已变化，已停止替换。请保留本地编辑，重新选择目标。",
   session_not_found: "会话已移动或不属于这个范围。请重新选择。",
   source_unavailable: "本地适配器离线，请在项目目录重新打开 UEP。",

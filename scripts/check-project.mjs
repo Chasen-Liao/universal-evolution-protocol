@@ -7,6 +7,7 @@ import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { runControlledScenarioMatrix } from "./fixtures/project-scenarios.mjs";
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const bin = process.argv[2] ?? path("../packages/rsi-stack/dist/bin.js");
@@ -304,8 +305,12 @@ try {
   assert(!blocked.can_apply && !blocked.proof_issued && !blocked.confirm);
   assert.throws(() => call("apply", { exp_id: blocked.exp_id, confirm: ready.confirm }));
   assert.equal(text(skill), ready.before);
+  await runControlledScenarioMatrix({
+    call, until, fixture, home, root, cwd, l3,
+    benchmarkDir: path("../benchmarks/public/demo-codex-skill"),
+  });
   assert.equal(call("stop").stopped, true);
-  console.log("UEP project check passed. Two processes, scoped discovery, review, resume, regression guard, apply and rollback.");
+  console.log("UEP project check passed. Two processes, scoped discovery, review, resume, regression guard, apply, rollback, and all 9 A0 controlled scenarios.");
 } finally {
   if (state && existsSync(join(state, "l3/server.lock"))) {
     try { call("stop"); } catch { /* keep state for diagnosis if still in use */ }
