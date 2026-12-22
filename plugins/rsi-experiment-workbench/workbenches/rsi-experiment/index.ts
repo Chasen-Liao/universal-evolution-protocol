@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/api";
+import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
 
 // Penguin injects the host described by this workbench's manifest. Keep the
 // required surface small so the bridge and the test host use the same contract.
