@@ -23,6 +23,8 @@ export type {
 } from "./drivers/types.js";
 export { PenguinDriver } from "./drivers/penguin/driver.js";
 export type { PenguinDriverOptions } from "./drivers/penguin/driver.js";
+export { OpenCodeDriver } from "./drivers/opencode/driver.js";
+export type { OpenCodeDriverOptions } from "./drivers/opencode/driver.js";
 export {
   HARNESS_DRIVER_NAMES,
   IMPLEMENTED_DRIVER_NAMES,

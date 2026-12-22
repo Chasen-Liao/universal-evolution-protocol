@@ -14,6 +14,7 @@ import {
   type VisibilityMap,
 } from "@prismshadow/rsi-protocol";
 import { HARNESS_DRIVER_NAMES, isHarnessDriverName, type HarnessDriverName } from "./drivers/names.js";
+import { resolveOpenCodeLocations } from "./drivers/opencode/paths.js";
 
 export const FULL_VISIBILITY: VisibilityMap = {
   messages: "available",
@@ -75,6 +76,10 @@ export interface AdapterOptions {
   evalImage?: string;
   penguinEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir?: string;
+  opencodeConfigDir?: string;
+  opencodeDbPath?: string;
+  opencodeEvalImage?: string;
 }
 
 export interface AdapterConfig {
@@ -106,6 +111,12 @@ export interface AdapterConfig {
   evalImage?: string;
   penguinEvalImage?: string;
   codexEvalModel?: string;
+  opencodeDataDir: string;
+  opencodeConfigDir: string;
+  /** Null when OpenCode is pointed at `:memory:` and there is no database file. */
+  opencodeDbPath: string | null;
+  opencodeSkillsDir: string;
+  opencodeEvalImage?: string;
 }
 
 export function resolveConfig(
@@ -134,6 +145,13 @@ export function resolveConfig(
       blankToUndefined(env.CODEX_HOME) ??
       defaultCodexHome(),
   );
+  const opencode = resolveOpenCodeLocations({
+    dataDir:
+      blankToUndefined(options.opencodeDataDir) ?? blankToUndefined(env.RSI_OPENCODE_DATA_DIR),
+    configDir: blankToUndefined(options.opencodeConfigDir),
+    dbPath: blankToUndefined(options.opencodeDbPath),
+    env,
+  });
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
   const controlTokens =
     options.controlTokens ??
@@ -161,7 +179,9 @@ export function resolveConfig(
   const defaultSource =
     driver === "codex"
       ? defaultCodexSourceId(codexHome, profile)
-      : defaultSourceId(penguinDataDir, profile);
+      : driver === "opencode"
+        ? defaultOpenCodeSourceId(opencode.dataDir, profile)
+        : defaultSourceId(penguinDataDir, profile);
   return {
     driver,
     ...(profile !== undefined ? { profile } : {}),
@@ -193,6 +213,11 @@ export function resolveConfig(
     codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
       ? env.RSI_EXPERIMENT_MODEL ?? ""
       : undefined),
+    opencodeDataDir: opencode.dataDir,
+    opencodeConfigDir: opencode.configDir,
+    opencodeDbPath: opencode.dbPath,
+    opencodeSkillsDir: opencode.skillsDir,
+    opencodeEvalImage: blankToUndefined(options.opencodeEvalImage ?? env.RSI_OPENCODE_EVAL_IMAGE),
   };
 }
 
@@ -214,6 +239,13 @@ function parseCodexRepos(raw?: string): NonNullable<AdapterConfig["codexRepos"]>
     // Do not include the configured filesystem paths in errors.
   }
   throw new Error("RSI_ADAPTER_CODEX_REPOS must be a JSON object keyed by repository ID.");
+}
+
+function defaultOpenCodeSourceId(dataDir: string, profile?: string): string {
+  const digest = createHash("sha256")
+    .update(`opencode\0${os.hostname()}\0${normalizePathForHash(dataDir)}\0${profile ?? ""}`)
+    .digest("hex");
+  return `opencode-${digest.slice(0, 16)}`;
 }
 
 function defaultCodexSourceId(codexHome: string, profile?: string): string {
