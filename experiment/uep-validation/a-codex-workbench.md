@@ -1,6 +1,6 @@
 # 实验 A　UEP 能否从 Codex 的 SQL 任务失败中自主改进 Skill？
 
-[返回实验总览](README.md) · [阶段 1–2 实测报告（A0 与 Harbor 证据）](stage1-a0-harbor-report.md) · **A0 与 Harbor 受控验收已通过，A1 待启动**。本方案仅供评审，不能挂载到答题或优化环境。启动、写回和回滚分别确认。
+[返回实验总览](README.md) · [阶段 1–2 实测报告（A0 与 Harbor 证据）](stage1-a0-harbor-report.md) · [阶段 3 实测报告（A1 真机闭环）](stage3-a1-codex-workbench-report.md) · **实验 A（A0 + A1）已全部完成**。本方案仅供评审，不能挂载到答题或优化环境。启动、写回和回滚分别确认。
 
 ## 1. A1 要验证什么
 
