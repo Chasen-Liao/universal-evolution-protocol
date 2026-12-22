@@ -4,6 +4,7 @@ import {
   computeLoopAssetSha256,
   computePromptAssetSha256,
   computeSkillBundleSha256,
+  computeTargetEvidenceSha256,
   DOMAIN_NAMES,
   extractMarkdownSections,
   extractTargetValue,
@@ -55,6 +56,7 @@ import {
 } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
+import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiRepo } from "../store/repo.js";
 import type {
   RsiExperimentRow, RsiExperimentRunRow, RsiSessionRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
@@ -93,6 +95,11 @@ export interface SideEvalOutput {
       duration_ms: number;
       session_id: string;
       run_id?: string;
+      target_run?: {
+        actual_binding: EvalRunResult["actual_binding"];
+        target_evidence: EvalRunResult["target_evidence"];
+        target_evidence_sha256: EvalRunResult["target_evidence_sha256"];
+      };
       diagnostic?: {
         final_output: string | null;
         grader_reason: string | null;
@@ -205,7 +212,7 @@ export interface ExperimentRoundState {
   delta?: { score: number; cost_usd?: number | null; duration_ms?: number | null };
   regressions?: Array<{ case_id: string; baseline_score: number; candidate_score: number }>;
   pareto_improved?: boolean;
-  gate_status?: "pending" | "approved" | "rejected" | "overridden";
+  gate_status?: "inconclusive" | "pending" | "approved" | "rejected" | "overridden";
   gate_reasons?: string[];
   comparability_warnings?: string[];
   verification_proof?: VerificationProof;
@@ -235,6 +242,8 @@ export interface ExperimentState {
   superseded?: Record<string, ExperimentRoundState>;
   /** Per-experiment split snapshot; the benchmark-level split is only the initial template. */
   split?: BenchmarkSplit;
+  target_trigger_cases?: string[];
+  strict_skill?: boolean;
 }
 
 export interface CaseRunWorkspaceDiff {
@@ -616,7 +625,55 @@ function experimentTargetOf(exp: RsiExperimentRow): {
 
 function isUnifiedTargetExperiment(exp: RsiExperimentRow): boolean {
   const t = experimentTargetOf(exp);
-  return t.targetKind !== "skill" || t.operation !== "bind_artifact";
+  return t.targetKind !== "skill" || t.operation !== "bind_artifact" || exp.state.strict_skill === true;
+}
+
+// Recheck all four frozen sides on issuance, deployment (including overrides) and export.
+// Old evaluators inferred "acted" from arbitrary tool activity without a host record index.
+export function hasTargetEvidence(
+  exp: RsiExperimentRow, round: ExperimentRoundState, split: BenchmarkSplit,
+): boolean {
+  if (!isUnifiedTargetExperiment(exp)) return true;
+  const triggers = (exp.state as Partial<ExperimentState>).target_trigger_cases ?? [];
+  const base = round.base_binding;
+  const target = experimentTargetOf(exp);
+  const ids = [...split.diagnostic, ...split.holdout];
+  if (!base || base.binding_id !== target.bindingId || !round.candidate_hash ||
+      !triggers.length || triggers.some((id) => !ids.includes(id))) return false;
+
+  const generation = base.generation;
+  const seenRuns = new Set<string>();
+  function matches(side: SideEvalOutput | undefined, cases: string[], digest: string): boolean {
+    if (!side || side.agent_state_version !== digest || !cases.some((id) => triggers.includes(id))) {
+      return false;
+    }
+    return cases.every((id) => {
+      const item = side.case_scores.find((c) => c.case_id === id);
+      if (!item || item.runs.length !== exp.runsPerCase) return false;
+      return item.runs.every((run) => {
+        const result = run.target_run;
+        const actual = result?.actual_binding;
+        if (!run.run_id || seenRuns.has(run.run_id) || !actual || actual.binding_id !== target.bindingId ||
+            actual.digest !== digest || actual.generation !== generation) return false;
+        seenRuns.add(run.run_id);
+        if (!triggers.includes(id) || digest === "absent") return true;
+        const entries = result?.target_evidence;
+        if (!entries?.length || entries.some((entry) =>
+          entry.run_id !== run.run_id || entry.target_id !== target.targetId ||
+          entry.binding_id !== target.bindingId || entry.actual_digest !== digest ||
+          entry.expected_digest !== digest) ||
+          computeTargetEvidenceSha256(entries) !== result.target_evidence_sha256) return false;
+        return ["configured", "bound", "triggered"].every((level) =>
+          entries.some((entry) => entry.coverage === level)) &&
+          entries.some((entry) => entry.coverage === "acted" && entry.call_id?.trim() &&
+            Number.isSafeInteger(entry.record_index) && entry.record_index! >= 0);
+      });
+    });
+  }
+  return matches(round.diagnostic_baseline, split.diagnostic, base.digest) &&
+    matches(round.diagnostic_candidate, split.diagnostic, round.candidate_hash) &&
+    matches(round.holdout_baseline, split.holdout, base.digest) &&
+    matches(round.holdout_candidate, split.holdout, round.candidate_hash);
 }
 
 function defaultTargetMeta(t: ReturnType<typeof experimentTargetOf>) {
@@ -862,6 +919,43 @@ export class ExperimentEngine {
     };
   }
 
+  private async pullStrictSkill(
+    row: RsiExperimentRow, source: RsiSourceRow, expected?: BindingVersion,
+    action: "experiment" | "publish" = "experiment",
+  ) {
+    const { scope, bindingId, targetId } = experimentTargetOf(row);
+    const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
+    const ext = info.extensions?.targets;
+    if (scope !== "default" || targetId !== "skill:" + bindingId || bindingId !== row.skillName ||
+        ext?.version !== "1" || !ext.strict_writes || !ext.kinds.includes("skill") ||
+        !ext.scopes.includes(scope) || !ext.proof_formats.includes("target-proof/1") ||
+        (row.evalEnvironment === "target_harness" &&
+          (!ext.eval_bindings.baseline || !ext.eval_bindings.candidate))) {
+      throw new ConsoleError(409, "unsupported_capability", "Strict Skill evaluation is unavailable.");
+    }
+    const pulled = await this.deps.adapterClient.pullTarget(source, {
+      ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+      scope, target_id: targetId,
+    });
+    const { target, binding_version: base, asset } = pulled;
+    const absent = asset.digest === "absent" && asset.body === null;
+    const decoded = validateAndDecodeSkillBundle(asset.body);
+    if (target.scope !== scope || target.target_id !== targetId || target.binding_id !== bindingId ||
+        target.kind !== "skill" || asset.kind !== "skill" || asset.format !== "skill-bundle/1" ||
+        (!absent && (!decoded.ok || decoded.name !== bindingId || decoded.content_sha256 !== asset.digest)) ||
+        base.binding_id !== bindingId || base.digest !== asset.digest ||
+        !Number.isSafeInteger(base.generation) || base.generation < 1 ||
+        [target.current_version, expected ?? base].some(v => v.binding_id !== bindingId ||
+          v.digest !== base.digest || v.generation !== base.generation)) {
+      throw new ConsoleError(409, "binding_conflict", "Skill identity or baseline changed.");
+    }
+    if (!target.capabilities.observe || !target.capabilities[action] ||
+        !target.operations.some(op => op.type === "bind_artifact")) {
+      throw new ConsoleError(409, "unsupported_capability", "Whole-Skill binding is unavailable.");
+    }
+    return { ...pulled, target_value: extractTargetValue(asset, targetId) };
+  }
+
   private async assertRuntime(row: RsiExperimentRow, source: RsiSourceRow): Promise<void> {
     const profile = this.runtimeProfile();
     const binding = this.stateOf(row).isolated_harbor;
@@ -939,6 +1033,9 @@ export class ExperimentEngine {
     };
 
     const identity = inferTargetIdentity(body);
+    if (benchmark.manifest.targetTriggerCases?.some((id) => !benchmark.case_ids.includes(id))) {
+      throw new ConsoleError(400, "invalid_request", "Unknown target trigger case.");
+    }
     let seededSkillBundle: SkillBundle | undefined;
     if (body.skill_bundle !== undefined) {
       const decoded = validateAndDecodeSkillBundle(body.skill_bundle);
@@ -980,6 +1077,7 @@ export class ExperimentEngine {
       ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       rounds: { "1": round1 },
       split: benchmark.split,
+      target_trigger_cases: benchmark.manifest.targetTriggerCases ?? benchmark.case_ids,
     };
     const row: RsiExperimentRow = {
       expId,
@@ -1481,10 +1579,22 @@ export class ExperimentEngine {
       }
 
       await this.loadCurrentBenchmark(row);
+      const identity = experimentTargetOf(row);
+      const negotiateSkill = identity.scope === "default" && identity.targetKind === "skill" &&
+        identity.operation === "bind_artifact" && (stage === "auto" || stage === "diagnose_eval");
+      const info = (mode === "first_start" || negotiateSkill) &&
+        source.connectionModes.includes("pull") && source.endpointUrl &&
+        typeof this.deps.adapterClient.getInfo === "function"
+        ? await getBoundAdapterInfo(this.deps.adapterClient, source)
+        : undefined;
+      if (negotiateSkill) {
+        const strict = info?.extensions?.targets?.strict_writes === true;
+        if (row.state.strict_skill !== undefined && row.state.strict_skill !== strict) {
+          throw new ConsoleError(409, "unsupported_capability", "Skill write policy changed. Start a new experiment.");
+        }
+        row.state.strict_skill = strict;
+      }
       if (mode === "first_start") {
-        const info = source.connectionModes.includes("pull") && source.endpointUrl
-          ? await getBoundAdapterInfo(this.deps.adapterClient, source)
-          : undefined;
         const hasSeededBundle = Boolean(current?.base_bundle ?? this.stateOf(row).seeded_skill_bundle);
         if (!isUnifiedTargetExperiment(row) && !hasSeededBundle && info?.capabilities?.skills?.pull === false) {
           throw new ConsoleError(409, "unsupported_capability", "The source cannot read Skills.");
@@ -1492,6 +1602,7 @@ export class ExperimentEngine {
         await drivers.checkEvaluation?.({ experiment: row, source, info });
       }
 
+      if (negotiateSkill) await this.saveExperiment(row, this.deps.now().toISOString());
       const runId = `run_${randomBytes(10).toString("base64url")}`;
       const nowIso = this.deps.now().toISOString();
       this.pausedExpIds.delete(row.expId);
@@ -1637,7 +1748,20 @@ export class ExperimentEngine {
       digest: baseHash,
       generation: 0,
     };
+    if (!hasTargetEvidence(row, roundState, split)) {
+      throw new RsiError("verification_gate_failed", "Missing target execution evidence.", { phase: "push" });
+    }
     let proof: VerificationProof;
+    const requestId =
+      body.request_id ?? `dep-${row.expId}-r${round}-${roundState.candidate_hash.slice(0, 12)}`;
+    const key = {
+      action: "push" as const,
+      sourceId: source.sourceId,
+      agentId: source.agentId ?? "default_agent",
+      scope: targetInfo.scope,
+      bindingId: targetInfo.bindingId,
+      requestId,
+    };
     let targetProofRef: ProofRef | undefined = roundState.target_proof_ref;
     let isOverride = false;
 
@@ -1661,27 +1785,35 @@ export class ExperimentEngine {
           "Holdout evaluation is required before override.",
         );
       }
-      const comparisons = compareHoldout(
-        roundState.holdout_baseline, roundState.holdout_candidate, holdoutIds, row.runsPerCase, roundState,
-      );
-      const overrideObj: ProofOverride = {
-        approved_by: auth.actor,
-        approved_at: this.deps.now().toISOString(),
-        reason: body.override.reason,
-        acknowledged_regressions: body.override.acknowledged_regressions ?? [],
-      };
-      const { issued, targetIssued } = this.issueRoundProofs(
-        row, source, benchmark, baseBinding, roundState.candidate_hash,
-        roundState.holdout_baseline, roundState.holdout_candidate, comparisons, overrideObj,
-      );
-      if (!issued.ok) {
-        throw new RsiError("verification_gate_failed", "Override proof could not be issued.", {
-          phase: "push",
-          details: { reasons: issued.reasons.join(",") },
-        });
+      // Check the caller and holdout above even on retry. Reuse the original approval
+      // time and signatures. reserveTargetWrite checks the complete intent before dispatch.
+      const previous = unified ? this.deps.repo.targetWriteProofs(key) : undefined;
+      if (previous) {
+        proof = previous.proof;
+        targetProofRef = previous.verification;
+      } else {
+        const comparisons = compareHoldout(
+          roundState.holdout_baseline, roundState.holdout_candidate, holdoutIds, row.runsPerCase, roundState,
+        );
+        const overrideObj: ProofOverride = {
+          approved_by: auth.actor,
+          approved_at: this.deps.now().toISOString(),
+          reason: body.override.reason,
+          acknowledged_regressions: body.override.acknowledged_regressions ?? [],
+        };
+        const { issued, targetIssued } = this.issueRoundProofs(
+          row, source, benchmark, baseBinding, roundState.candidate_hash,
+          roundState.holdout_baseline, roundState.holdout_candidate, comparisons, overrideObj,
+        );
+        if (!issued.ok) {
+          throw new RsiError("verification_gate_failed", "Override proof could not be issued.", {
+            phase: "push",
+            details: { reasons: issued.reasons.join(",") },
+          });
+        }
+        proof = issued.proof;
+        targetProofRef = targetIssued?.ok ? targetIssued.proof_ref : undefined;
       }
-      proof = issued.proof;
-      targetProofRef = targetIssued?.ok ? targetIssued.proof_ref : undefined;
       roundState.target_proof_ref = targetProofRef;
       isOverride = true;
       roundState.verification_proof = proof;
@@ -1726,8 +1858,6 @@ export class ExperimentEngine {
       );
     }
 
-    const requestId =
-      body.request_id ?? `dep-${row.expId}-r${round}-${roundState.candidate_hash.slice(0, 12)}`;
     const nowIso = this.deps.now().toISOString();
 
     if (unified) {
@@ -1758,27 +1888,58 @@ export class ExperimentEngine {
           },
         );
       }
-      const publishGrant = issuePublishGrant(
-        {
-          action: "push",
-          source_id: source.sourceId,
-          agent_id: source.agentId ?? "default_agent",
+      // An exact retry may already have changed the live binding at L2.
+      if (row.state.strict_skill && !this.deps.repo.targetWriteProofs(key)) {
+        await this.pullStrictSkill(row, source, baseBinding, "publish");
+      }
+      const candidate = roundState.candidate_binding!;
+      const verification = targetProofRef;
+      // Override proofs contain the approval time. Bind retries to the approved inputs
+      // and actor, but keep the first proof and grant together across restarts.
+      const intent = {
+        expId: row.expId, round, candidate, rollout: body.rollout_stage ?? "canary",
+        approval: body.override
+          ? { actor: auth.actor, ...body.override, holdout: roundState.holdout_binding }
+          : verification,
+      };
+      const write = this.deps.repo.reserveTargetWrite(key, intent, () => ({
+        proof,
+        request: {
+          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+          request_id: requestId,
           scope: targetInfo.scope,
-          binding_id: targetInfo.bindingId,
-          expected_current: baseBinding,
-          target_digest: roundState.candidate_hash,
-          now: this.deps.now(),
+          candidate,
+          verification,
+          grant_ref: issuePublishGrant({
+            action: "push",
+            source_id: source.sourceId,
+            agent_id: key.agentId,
+            scope: targetInfo.scope,
+            binding_id: targetInfo.bindingId,
+            expected_current: baseBinding,
+            target_digest: candidate.candidate_digest,
+            now: this.deps.now(),
+          }, this.deps.proofKeys),
         },
-        this.deps.proofKeys,
-      );
-      const receipt = await this.deps.adapterClient.pushTarget(source, {
-        ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-        request_id: requestId,
-        scope: targetInfo.scope,
-        candidate: roundState.candidate_binding!,
-        verification: targetProofRef,
-        grant_ref: publishGrant,
-      });
+      }));
+      const publishGrant = write.request.grant_ref;
+      proof = write.proof!;
+      const send = () => sendTargetWrite(this.deps.repo, key, write.request,
+        () => this.deps.adapterClient.pushTarget(source, write.request), write.receipt);
+      let receipt = write.receipt;
+      if (!receipt) {
+        receipt = await send();
+      } else if (
+        roundState.deployed?.request_id === requestId &&
+        Date.parse(publishGrant.expires_at) > this.deps.now().getTime() &&
+        this.deps.repo.isLiveTargetWrite(key, targetInfo.targetId, receipt)
+      ) {
+        // The same signed request asks L2 for its current receipt. Only evidence
+        // may change. Never re-apply the deployment to the experiment or replicas.
+        const latest = await send();
+        receipt = { ...receipt, usage_evidence: latest.usage_evidence };
+        this.deps.repo.refreshTargetReceipt(key, receipt);
+      }
       const pushRes: SkillsPushResponse = {
         backup_id: receipt.restore_ref,
         applied: [targetInfo.targetId],
@@ -1795,6 +1956,18 @@ export class ExperimentEngine {
         bundle_hashes: { [targetInfo.targetId]: receipt.applied_version.digest },
         trust_state: "active",
       };
+      if (write.receipt) {
+        recordAudit(this.deps.repo, this.deps.now, {
+          projectId: row.projectId, sourceId: source.sourceId, actor: auth.actor,
+          tokenId: auth.token.tokenId, action: isOverride ? "experiment.override" : "experiment.deploy",
+          proofSha256: proof.proof_sha256, backupId: receipt.restore_ref, result: "deployed",
+          details: { exp_id: row.expId, round, request_id: requestId, replay: true },
+        });
+        return { push: pushRes, write_receipt: receipt, proof_sha256: proof.proof_sha256,
+          gate_decision: proof.gate_decision };
+      }
+      roundState.verification_proof = proof;
+      roundState.target_proof_ref = write.request.verification;
       roundState.publish_grant = publishGrant;
       roundState.write_receipt = receipt;
       roundState.deployed = {
@@ -1835,6 +2008,7 @@ export class ExperimentEngine {
         at: nowIso,
       });
       await this.saveExperiment(row, nowIso);
+      this.deps.repo.finishTargetWrite(key, receipt);
 
       recordAudit(this.deps.repo, this.deps.now, {
         projectId: row.projectId,
@@ -1961,13 +2135,14 @@ export class ExperimentEngine {
     expId: string,
     round: number,
   ): Promise<Record<string, unknown>> {
-    await this.loadCurrentBenchmark(this.assertExperimentOwned(auth, expId));
+    const benchmark = await this.loadCurrentBenchmark(this.assertExperimentOwned(auth, expId));
     this.assertNoActiveRun(expId);
     const row = this.assertExperimentOwned(auth, expId);
     const roundState = this.stateOf(row).rounds[String(round)];
     if (
       roundState === undefined ||
       roundState.status === "failed" ||
+      !hasTargetEvidence(row, roundState, this.stateOf(row).split ?? benchmark.split) ||
       (roundState.candidate_bundle === undefined && roundState.candidate_binding === undefined) ||
       roundState.stages.holdout_eval.status !== "completed" ||
       roundState.verification_proof === undefined ||
@@ -2197,8 +2372,25 @@ export class ExperimentEngine {
       );
     }
     const seededBundle = this.stateOf(exp).seeded_skill_bundle ?? null;
-    if (roundState.base_version_tag === undefined) {
-      const targetInfo = experimentTargetOf(exp);
+    const targetInfo = experimentTargetOf(exp);
+    if (exp.state.strict_skill) {
+      const live = await this.pullStrictSkill(exp, source);
+      if (seededBundle && seededBundle.content_sha256 !== live.asset.digest) {
+        throw new ConsoleError(409, "binding_conflict", "Seeded Skill differs from the live binding.");
+      }
+      const { liveVersion } = this.deps.repo.syncTargetFromHarness({
+        sourceId: source.sourceId, projectId: exp.projectId, agentId: source.agentId,
+        descriptor: live.target, asset: live.asset, targetValue: live.target_value,
+        at: this.deps.now().toISOString(),
+      });
+      roundState.base_version_num = liveVersion.versionNum;
+      roundState.base_version_tag = liveVersion.versionTag;
+      roundState.base_bundle = live.asset.body as SkillBundle | null;
+      roundState.base_hash = live.asset.digest;
+      roundState.base_asset = live.asset;
+      roundState.base_binding = live.binding_version;
+      roundState.base_value = live.target_value;
+    } else if (roundState.base_version_tag === undefined) {
       const storedLive = this.deps.repo.getTargetVersion(
         source.sourceId,
         targetInfo.scope,
@@ -2237,6 +2429,8 @@ export class ExperimentEngine {
       side: "baseline",
       cases: diagCases,
       skillBundle: roundState.base_bundle ?? seededBundle,
+      ...(roundState.base_binding ? { baseBinding: roundState.base_binding } : {}),
+      ...(roundState.base_asset ? { baseAsset: roundState.base_asset } : {}),
       onCaseDone: (caseId, score) => {
         emit("case.completed", {
           round: roundState.round,
@@ -2433,7 +2627,16 @@ export class ExperimentEngine {
         digest: "absent",
         generation: 0,
       };
-      if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
+      if (exp.state.strict_skill) {
+        if (!roundState.base_binding) {
+          throw new ConsoleError(409, "stage_precondition_failed", "Run strict Skill diagnosis first.");
+        }
+        const live = await this.pullStrictSkill(exp, source, roundState.base_binding);
+        baseTarget = live.target;
+        baseAsset = live.asset;
+        baseValue = live.target_value;
+        baseBinding = live.binding_version;
+      } else if (source.connectionModes.includes("pull") && source.endpointUrl !== null) {
         try {
           const pulled = await this.deps.adapterClient.pullTarget(source, {
             ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
@@ -2489,6 +2692,9 @@ export class ExperimentEngine {
         );
       }
 
+      if (exp.state.strict_skill && targetChange.operation !== "bind_artifact") {
+        throw new ConsoleError(409, "unsupported_capability", "Expected a whole-Skill proposal.");
+      }
       const opSpec = baseTarget?.operations.find((op) => op.type === targetChange.operation);
       const nextAsset = applyTargetChange(
         effectiveBaseAsset,
@@ -2790,6 +2996,12 @@ export class ExperimentEngine {
       throw new ConsoleError(409, "stage_precondition_failed", "The holdout split has no cases.");
     }
 
+    if (exp.state.strict_skill) {
+      if (!roundState.base_binding) {
+        throw new ConsoleError(409, "binding_conflict", "Missing strict Skill holdout baseline.");
+      }
+      await this.pullStrictSkill(exp, source, roundState.base_binding);
+    }
     const evaluate = async (side: "baseline" | "candidate") => this.requireDriver(exp, "evaluateSide")({
       experiment: exp,
       source,
@@ -2852,6 +3064,18 @@ export class ExperimentEngine {
       digest: baseHash,
       generation: 0,
     };
+    if (!hasTargetEvidence(exp, roundState, split)) {
+      roundState.gate_status = "inconclusive";
+      roundState.gate_reasons = ["target_execution_unconfirmed"];
+      delete roundState.verification_proof;
+      delete roundState.target_proof_ref;
+      return {
+        sourceId: source.sourceId, scope: targetInfo.scope, targetId: targetInfo.targetId,
+        expId: exp.expId, round: roundState.round, approved: false,
+        baselineScore: baseOut.metrics.score, candidateScore: candOut.metrics.score,
+        deltaScore: candOut.metrics.score - baseOut.metrics.score, proofSha256: null, at: nowIso,
+      };
+    }
     const { issued, targetIssued } = this.issueRoundProofs(
       exp, source, benchmark, baseBinding, roundState.candidate_hash, baseOut, candOut, comparisons,
     );
@@ -2936,7 +3160,7 @@ export class ExperimentEngine {
       candidate_bundle_sha256: candidateDigest,
       base_hash: base.digest,
     }, this.deps.proofKeys);
-    if (!issued.ok) return { issued };
+    if (!issued.ok || !isUnifiedTargetExperiment(exp)) return { issued };
     const targetIssued = issueTargetProof({
       ...common,
       ...identity,
@@ -2949,6 +3173,7 @@ export class ExperimentEngine {
       candidate_run_ids: runIdsOf(candidate),
       now,
     }, this.deps.proofKeys);
+    if (!targetIssued.ok) return { issued: targetIssued };
     return { issued, targetIssued };
   }
 
@@ -3092,6 +3317,7 @@ export class ExperimentEngine {
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
       ...(raw.isolated_harbor ? { isolated_harbor: raw.isolated_harbor } : {}),
+      ...(raw.strict_skill !== undefined ? { strict_skill: raw.strict_skill } : {}),
       ...(raw.seeded_skill_bundle ? { seeded_skill_bundle: raw.seeded_skill_bundle } : {}),
       ...(Array.isArray(raw.seed_session_ids) && raw.seed_session_ids.length > 0
         ? { seed_session_ids: raw.seed_session_ids }
@@ -3099,6 +3325,7 @@ export class ExperimentEngine {
       ...(raw.superseded ? { superseded: raw.superseded } : {}),
       rounds: raw.rounds ? { ...raw.rounds } : { "1": emptyRoundState(1) },
       ...(raw.split !== undefined ? { split: raw.split } : {}),
+      ...(Array.isArray(raw.target_trigger_cases) ? { target_trigger_cases: raw.target_trigger_cases } : {}),
     };
   }
 

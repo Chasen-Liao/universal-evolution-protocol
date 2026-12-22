@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
   RsiError,
+  canonicalize,
   TARGET_KINDS,
   TARGET_OPERATION_TYPES,
   computeSessionContentSha256,
@@ -30,6 +31,7 @@ import { issuePublishGrant } from "../proof/issuer.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import { parseShortStrings } from "../service/validate.js";
+import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { RsiRevisionRow, RsiSourceRow } from "../store/types.js";
 import {
@@ -387,6 +389,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             sourceId: source.sourceId,
             scope: "default",
             bindingId: skillName,
+            kind: "skill",
+            agentId: source.agentId ?? "default_agent",
             restoreRef: backupId,
             appliedDigest,
             harnessGeneration: (existing?.liveGeneration ?? 1) + 1,
@@ -702,7 +706,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       let targetDigest: string;
       let scope: string;
       let reason: string;
-      let requestId: string;
+      let requestId: string | undefined;
       try {
         const body = await readJsonObject(c, fail);
         bindingId = requireString(body, "binding_id", fail, 128);
@@ -714,7 +718,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
             : requireString(body, "reason", fail, 1024);
         requestId =
           body.request_id === undefined
-            ? `rbk-${randomBytes(8).toString("hex")}`
+            ? undefined
             : requireString(body, "request_id", fail, 256);
         const expCurRaw = body.expected_current;
         if (typeof expCurRaw !== "object" || expCurRaw === null || Array.isArray(expCurRaw)) {
@@ -725,6 +729,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           expCurObj.binding_id === undefined
             ? bindingId
             : requireString(expCurObj, "binding_id", fail, 128);
+        if (expBindingId !== bindingId) {
+          fail(400, "invalid_request", "expected_current.binding_id must match binding_id.");
+        }
         const expDigest = requireString(expCurObj, "digest", fail, 128);
         const expGen = expCurObj.generation;
         if (typeof expGen !== "number" || !Number.isSafeInteger(expGen) || expGen < 0) {
@@ -736,27 +743,29 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           generation: expGen,
         };
 
-        if (typeof body.target_digest === "string" && body.target_digest !== "") {
-          targetDigest = body.target_digest;
-        } else {
-          // Discover previous_version.digest from any experiment round that produced restoreRef.
-          let discovered: string | undefined;
-          const exps = repo.listExperiments({
-            projectId: auth.projectId,
-            sourceId: source.sourceId,
-          });
-          for (const exp of exps) {
-            const st = exp.state as Partial<ExperimentState>;
-            for (const r of Object.values(st.rounds ?? {})) {
-              if (r.write_receipt?.restore_ref === restoreRef) {
-                discovered = r.write_receipt.previous_version.digest;
-                break;
-              }
+        // Discover previous_version.digest from any experiment round that produced restoreRef.
+        let discovered: string | undefined;
+        const exps = repo.listExperiments({
+          projectId: auth.projectId,
+          sourceId: source.sourceId,
+        });
+        for (const exp of exps) {
+          if ((exp.scope ?? "default") !== scope || exp.agentId !== source.agentId ||
+              (exp.bindingId ?? exp.skillName) !== bindingId) continue;
+          const st = exp.state as Partial<ExperimentState>;
+          for (const r of Object.values(st.rounds ?? {})) {
+            if (r.write_receipt?.restore_ref === restoreRef && r.write_receipt.binding_id === bindingId) {
+              discovered = r.write_receipt.previous_version.digest;
+              break;
             }
-            if (discovered !== undefined) break;
           }
-          targetDigest = discovered ?? "absent";
+          if (discovered !== undefined) break;
         }
+        if (discovered !== undefined && body.target_digest !== undefined && body.target_digest !== discovered) {
+          fail(400, "invalid_request", "target_digest does not match the recorded restore_ref.");
+        }
+        targetDigest = discovered ?? (typeof body.target_digest === "string" && body.target_digest !== ""
+          ? body.target_digest : "absent");
       } catch (err) {
         recordAudit(repo, deps.now, {
           projectId: auth.projectId,
@@ -772,32 +781,46 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         throw err;
       }
 
-      const grant = issuePublishGrant(
-        {
-          action: "rollback",
-          source_id: source.sourceId,
-          agent_id: source.agentId ?? "default_agent",
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          target_digest: targetDigest,
-          now: deps.now(),
-        },
-        deps.proofKeys,
-      );
-
+      const intent = {
+        ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
+        scope,
+        binding_id: bindingId,
+        expected_current: expectedCurrent,
+        restore_ref: restoreRef,
+        reason,
+      };
+      const key = {
+        action: "rollback" as const,
+        sourceId: source.sourceId,
+        agentId: source.agentId ?? "default_agent",
+        scope,
+        bindingId,
+        requestId: requestId ?? "rbk-" + createHash("sha256").update(canonicalize(intent)).digest("hex"),
+      };
       let receipt: Awaited<ReturnType<AdapterClient["rollbackTarget"]>>;
+      let grantId: string;
+      let replay: boolean;
       try {
-        receipt = await deps.adapterClient.rollbackTarget(source, {
-          ...(source.agentId !== null ? { agent_id: source.agentId } : {}),
-          request_id: requestId,
-          scope,
-          binding_id: bindingId,
-          expected_current: expectedCurrent,
-          restore_ref: restoreRef,
-          reason,
-          grant_ref: grant,
-        });
+        const write = repo.reserveTargetWrite(key, { ...intent, targetDigest }, () => ({
+          request: {
+            ...intent,
+            request_id: key.requestId,
+            grant_ref: issuePublishGrant({
+              action: "rollback",
+              source_id: source.sourceId,
+              agent_id: key.agentId,
+              scope,
+              binding_id: bindingId,
+              expected_current: expectedCurrent,
+              target_digest: targetDigest,
+              now: deps.now(),
+            }, deps.proofKeys),
+          },
+        }));
+        grantId = write.request.grant_ref.grant_id;
+        receipt = write.receipt ?? await sendTargetWrite(repo, key, write.request,
+          () => deps.adapterClient.rollbackTarget(source, write.request));
+        replay = !!write.receipt || !repo.completeTargetRollback(key, receipt, deps.now().toISOString());
       } catch (err) {
         recordAudit(repo, deps.now, {
           projectId: auth.projectId,
@@ -826,17 +849,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
           binding_id: bindingId,
           scope,
           applied_version: receipt.applied_version,
-          grant_id: grant.grant_id,
+          grant_id: grantId,
+          ...(replay ? { replay: true } : {}),
         },
-      });
-      repo.markTargetRolledBack({
-        sourceId: source.sourceId,
-        scope,
-        bindingId,
-        restoreRef,
-        appliedDigest: receipt.applied_version.digest,
-        harnessGeneration: receipt.applied_version.generation,
-        at: deps.now().toISOString(),
       });
       return c.json(receipt);
     },
