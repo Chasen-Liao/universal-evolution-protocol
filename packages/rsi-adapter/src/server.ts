@@ -293,60 +293,56 @@ export async function startRsiAdapter(
     if (sig === lastFileSig) return;
     if (reloadPromise !== null) {
       await reloadPromise;
-      return;
+      return syncBindingsFromFile();
     }
-    reloadPromise = (async () => {
-      try {
-        const nextSig = currentFileSig(watchedBindingsFile);
-        if (nextSig === null) {
-          for (const [sourceId, mounted] of [...mountedBySource.entries()]) {
-            if (mounted.fromFile && sourceId !== config.sourceId) {
-              mountedBySource.delete(sourceId);
-              await mounted.close();
-            }
-          }
-          lastFileSig = null;
-          return;
-        }
-        const parsed = loadAdapterBindingsFile(watchedBindingsFile, watchedBindingsFile);
-        if (config.projectInstance === undefined && parsed.projectInstance !== undefined) {
-          config.projectInstance = parsed.projectInstance;
-        }
-        const resolvedList = resolveBindingsList(config, parsed.bindings);
-        const fileSourceIds = new Set(resolvedList.map((b) => b.sourceId));
-
-        const combinedConfigs: AdapterConfig[] = [...resolvedList];
-        for (const [sourceId, existing] of mountedBySource.entries()) {
-          if (!existing.fromFile && !fileSourceIds.has(sourceId)) {
-            combinedConfigs.push(existing.config);
-          }
-        }
-        assertDisjointBindingTokens(combinedConfigs);
-
-        for (const nextCfg of resolvedList) {
-          const existing = mountedBySource.get(nextCfg.sourceId);
-          const nextFp = bindingFingerprint(nextCfg);
-          if (existing !== undefined && existing.fingerprint === nextFp) {
-            continue;
-          }
-          const built = await buildMountedBinding(nextCfg, nextCfg.sourceId !== config.sourceId);
-          mountedBySource.set(nextCfg.sourceId, built);
-          if (existing !== undefined) {
-            await existing.close();
-          }
-        }
-
-        for (const [sourceId, existing] of [...mountedBySource.entries()]) {
-          if (existing.fromFile && !fileSourceIds.has(sourceId) && sourceId !== config.sourceId) {
+    reloadPromise = Promise.resolve().then(async () => {
+      const nextSig = currentFileSig(watchedBindingsFile);
+      if (nextSig === null) {
+        for (const [sourceId, mounted] of [...mountedBySource.entries()]) {
+          if (mounted.fromFile && sourceId !== config.sourceId) {
             mountedBySource.delete(sourceId);
-            await existing.close();
+            await mounted.close();
           }
         }
-        lastFileSig = nextSig;
-      } finally {
-        reloadPromise = null;
+        lastFileSig = null;
+        return;
       }
-    })();
+      const parsed = loadAdapterBindingsFile(watchedBindingsFile, watchedBindingsFile);
+      if (config.projectInstance === undefined && parsed.projectInstance !== undefined) {
+        config.projectInstance = parsed.projectInstance;
+      }
+      const resolvedList = resolveBindingsList(config, parsed.bindings);
+      const fileSourceIds = new Set(resolvedList.map((b) => b.sourceId));
+
+      const combinedConfigs: AdapterConfig[] = [...resolvedList];
+      for (const [sourceId, existing] of mountedBySource.entries()) {
+        if (!existing.fromFile && !fileSourceIds.has(sourceId)) {
+          combinedConfigs.push(existing.config);
+        }
+      }
+      assertDisjointBindingTokens(combinedConfigs);
+
+      for (const nextCfg of resolvedList) {
+        const existing = mountedBySource.get(nextCfg.sourceId);
+        const nextFp = bindingFingerprint(nextCfg);
+        if (existing !== undefined && existing.fingerprint === nextFp) {
+          continue;
+        }
+        const built = await buildMountedBinding(nextCfg, nextCfg.sourceId !== config.sourceId);
+        mountedBySource.set(nextCfg.sourceId, built);
+        if (existing !== undefined) {
+          await existing.close();
+        }
+      }
+
+      for (const [sourceId, existing] of [...mountedBySource.entries()]) {
+        if (existing.fromFile && !fileSourceIds.has(sourceId) && sourceId !== config.sourceId) {
+          mountedBySource.delete(sourceId);
+          await existing.close();
+        }
+      }
+      lastFileSig = nextSig;
+    }).finally(() => { reloadPromise = null; });
     await reloadPromise;
   }
 

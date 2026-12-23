@@ -366,6 +366,17 @@ it("isolates multi-binding multi-driver managed sources by credential across cod
   expect(ocInfo.extensions.workbench_preview).toBe(true);
   expect(ocInfo.extensions.project?.worktree_id).toBe(locateProject(opencodeTree).worktreeId);
 
+  const registry = JSON.parse(readFileSync(bindingsFile, "utf8"));
+  writeFileSync(bindingsFile, JSON.stringify(registry) + "\n");
+  expect((await req("info", "tok-codex")).status).toBe(200);
+  registry.bindings.push({ ...registry.bindings[0], source_id: "codex:other:000000000000000000000004",
+    control_token: "tok-other" });
+  writeFileSync(bindingsFile, JSON.stringify(registry));
+  expect((await req("info", "tok-other")).status).toBe(200);
+  registry.bindings.pop();
+  writeFileSync(bindingsFile, JSON.stringify(registry));
+  expect((await req("info", "tok-other")).status).toBe(401);
+
   // 2. Catalog, excerpts, traces list, and preview=1 across all three drivers with worktree filtering
   const codexCatalog = (await (await req("project/catalog?cwd=.&range=tree", "tok-codex")).json()) as ProjectCatalog;
   expect(codexCatalog.sessions.map((s) => s.session_id)).toEqual(["c-in"]);
