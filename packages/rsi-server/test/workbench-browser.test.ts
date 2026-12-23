@@ -37,6 +37,7 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   const html = await index.text();
   expect(html).not.toContain('id="assistant"');
   expect(html).not.toContain('agent.js');
+  expect(html).not.toContain('open-browser');
   expect(html).toContain('diagram.js');
   expect(html).toContain('verification.js');
   for (const [, file] of html.matchAll(/(?:src|href)="\.\/([\w.-]+)"/g)) expect((await get(file!)).status, file).toBe(200);
@@ -51,6 +52,7 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   await select('client-1', {selected_source_id: 'alpha'});
   await select('client-2', {selected_source_id: 'beta'});
   expect(await select('client-1', {})).toEqual({ok:true, selection:{selected_source_id:'alpha'}});
+  expect((await post(root + api + 'stack/open-browser', { cookie })).status).toBe(403);
   expect((await post(root + api + 'assistant/send', { cookie })).status).toBe(403);
   expect((await post(root + api + 'connection/save', { cookie })).status).toBe(403);
   expect((await post(root + api + 'stack/heartbeat', {cookie}, {clientId:'client-1'})).status).toBe(200);

@@ -1669,7 +1669,7 @@ describe("本机项目目录选择器", () => {
     vi.stubEnv("PENGUIN_RSI_L3_URL", "");
     vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
     const chooseProject = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(["codex:demo:1"]);
-    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), chooseProject });
+    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), chooseProject, openLocalBrowser: vi.fn() });
     const choose = (body: unknown) => main.handle(req({ path: "/workbench/workspaces/choose", method: "POST", body }));
     expect((await choose({ cwd: "/" })).status).toBe(403);
     expect(chooseProject).not.toHaveBeenCalled();
@@ -1694,4 +1694,19 @@ describe("本机项目目录选择器", () => {
     const response = await main.handle(req({path:"/workbench/workspaces"}));
     expect(response.body).toEqual({local:true,picker:true,workspaces:[{id:"one",name:"示例",driver:"codex",tree:"tree_1"}]});
   });
+});
+
+it("只由 Penguin 宿主打开本机浏览器，不接受网址或返回授权链接", async () => {
+  const { main } = makeHandler();
+  const openLocalBrowser = vi.fn().mockResolvedValue("private-ticket");
+  vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), openLocalBrowser });
+  const launch = (body: unknown) => main.handle(req({ method: "POST", path: "/workbench/stack/open-browser", body }));
+  expect((await launch({ url: "https://example.org" })).status).toBe(400);
+  expect(openLocalBrowser).not.toHaveBeenCalled();
+  expect(await launch({})).toMatchObject({ status: 200, body: { ok: true } });
+  expect(openLocalBrowser).toHaveBeenCalledTimes(1);
+  openLocalBrowser.mockRejectedValueOnce(new Error("private-ticket"));
+  const failed = await launch({});
+  expect(failed.status).toBe(502);
+  expect(JSON.stringify(failed.body)).not.toContain("private-ticket");
 });

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   chooseWorkspace,
+  openBrowser,
   importBenchmarkDir,
   realEffects,
   resolveNodeExecutable,
@@ -177,6 +178,12 @@ export class RsiStackService implements RsiWorkbenchStack {
 
   mergeOptions(overrides?: Partial<RsiUpOptions>): RsiUpOptions {
     return { ...this.defaultUpOptions(), ...overrides };
+  }
+
+  async openLocalBrowser() {
+    const result = await this.up({ installHooks: false });
+    if (!result.ok) throw new Error("Local stack unavailable.");
+    await openBrowser(result, this.settings().concurrency);
   }
 
   async chooseProject() {

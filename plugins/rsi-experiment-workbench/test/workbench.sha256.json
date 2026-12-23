@@ -1,11 +1,11 @@
 {
   "ui/agent.js": "ef31fce399fe8d593d349a0ccdf4b3f85a02305c1fb5c3d50f6aa8accf3a31c6",
-  "ui/app.js": "dfc7093f99999b27edda5e4df60d92628ecc0e4ad2ef31f090c8379d8a225472",
+  "ui/app.js": "6c6c913f3c052084aa6e5f5f07d1ffc6a50ed90de2b2c0e30984605a93759fef",
   "ui/conversation.css": "634be6c6795d6a06619eb9adbd920f521994f4a2d1f868c531f95b2f4b828a50",
   "ui/conversation.js": "d88c9d3af387f8804259cdb95722d43b3b58345bda707d60ec7bd27d5ac18267",
   "ui/diagram.js": "7e37e5deb61d5aa83477e065e28df599f12fe653afa0499d704b4d560cf6ca62",
   "ui/icon.svg": "16d63f01131d3deb0c94c167e51cee32420f376bc40d824f2de32b523bfc03cc",
-  "ui/index.html": "51a47452c17bb2e23be03a3f9091dc52272da8eb6580b16ad988b496ba3f177e",
+  "ui/index.html": "b960388ab4487bb72a50c80fe5589e6f840da019a519c38898ff24f24632d40b",
   "ui/markdown.js": "ed10397f33ced971ad7457380e72cea807b6cefd68fe12853995e46cefd60f6d",
   "ui/overlays.css": "ed4221de2e221a4b5cd9012e2c3a6e7f6fe0eaa9df298f68701fe966ab89918d",
   "ui/projects.js": "b28515cd866dbf5ae7f23519d44823230215002da5c90216a0d381c50f734f43",

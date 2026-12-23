@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
 import { projectConnections } from "./projects.js";
@@ -767,6 +768,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 }
 
 interface EmbeddedStackHandle {
+  openLocalBrowser?: () => Promise<void>;
   chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
   up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -777,7 +779,7 @@ interface EmbeddedStackHandle {
 async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null> {
   const g = globalThis as Record<string, unknown>;
   const existing = g.__PENGUIN_RSI_WORKBENCH_STACK__;
-  if (isPlainObject(existing) && typeof existing.up === "function") {
+  if (isPlainObject(existing) && typeof existing.up === "function" && typeof existing.openLocalBrowser === "function") {
     return existing as unknown as EmbeddedStackHandle;
   }
   const home = os.homedir();
@@ -821,16 +823,15 @@ async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null
   ) => Promise<Record<string, unknown>>;
   for (const filePath of candidates) {
     try {
-      await lstat(filePath);
-      const normalized = filePath.replace(/\\/g, "/");
-      const fileUrl = normalized.startsWith("/") ? `file://${normalized}` : `file:///${normalized}`;
-      const mod = await dynamicImport(fileUrl);
+      // Penguin 热更新后，同一路径的旧模块仍可能在宿主缓存中。
+      const mod = await dynamicImport(pathToFileURL(await realpath(filePath)).href);
       if (typeof mod.stackServiceFor === "function") {
         const svc = (
           mod.stackServiceFor as (cfg: { get: () => Record<string, unknown> }) => EmbeddedStackHandle
         )({
-          get: () => ({}),
+          get: () => isPlainObject(existing) && typeof existing.settings === "function" ? existing.settings() : {},
         });
+        if (!svc.openLocalBrowser) continue;
         g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
         return svc;
       }
@@ -986,6 +987,20 @@ export default {
                 if (request.method === "POST" &&
                     (route === "/assistant/send" || route === "/assistant/result")) {
                   return assistant(route, request.body);
+                }
+
+                if (request.method === "POST" && route === "/stack/open-browser") {
+                  if (!isPlainObject(request.body) || Object.keys(request.body).length) {
+                    return errorResponse(400, "invalid_request", "只支持打开本机工作台。");
+                  }
+                  try {
+                    const stack = await resolveEmbeddedStackService();
+                    if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
+                    await stack.openLocalBrowser();
+                    return { status: 200, body: { ok: true } };
+                  } catch {
+                    return errorResponse(502, "browser_unavailable", "未能打开浏览器，请检查本机 RSI 服务和默认浏览器。");
+                  }
                 }
 
                 if (route === "/workspaces/choose" && request.method === "POST") {

@@ -476,48 +476,23 @@ async function syncLocalSessions(silent = false) {
 
 async function sendStackHeartbeat() {
   if (!isBrowser) return;
-  try {
-    const res = await fetch("/api/rsi-workbench/stack/heartbeat", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
-    });
-    if (!res.ok) {
-      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
-    }
-  } catch {
-    try {
-      await api("/stack/heartbeat", { method: "POST", body: { clientId: WB_CLIENT_ID } });
-    } catch {
-      // Non-fatal when running standalone outside Penguin plugin host.
-    }
-  }
+  await api("/stack/heartbeat", { body: { clientId: WB_CLIENT_ID } }).catch(() => {});
 }
 
 function releaseStackLease() {
   if (!isBrowser) return;
-  const payload = JSON.stringify({ clientId: WB_CLIENT_ID });
-  for (const target of [`${API_BASE}/stack/release`, "/api/rsi-workbench/stack/release"]) {
-    try {
-      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-        const blob = new Blob([payload], { type: "application/json" });
-        if (navigator.sendBeacon(target, blob)) {
-          continue;
-        }
-      }
-    } catch {
-      // Fall back to keepalive fetch below.
-    }
-    try {
-      void fetch(target, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: payload,
-        keepalive: true,
-      }).catch(() => {});
-    } catch {
-      // Ignore teardown network errors.
-    }
+  void api("/stack/release", { body: { clientId: WB_CLIENT_ID }, keepalive: true }).catch(() => {});
+}
+
+async function openLocalBrowser(button) {
+  button.disabled = true;
+  try {
+    await api("/stack/open-browser", { body: {} });
+    announce("已请求默认浏览器打开本机工作台");
+  } catch (err) {
+    announce(err.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -529,20 +504,7 @@ async function startLocalRsiStack(opts = {}) {
   canvasView?.render();
   if (!silent) announce("正在通过插件启动本机 RSI 栈…");
   try {
-    let res = await fetch("/api/rsi-workbench/stack/up", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: WB_CLIENT_ID }),
-    }).catch(() => null);
-    let payload = res ? await res.json().catch(() => ({})) : {};
-    if (!res || !res.ok) {
-      payload = await api("/stack/up", {
-        method: "POST",
-        body: { clientId: WB_CLIENT_ID },
-      });
-    } else if (payload?.ok === false) {
-      throw new Error(payload.detail || "RSI stack did not start");
-    }
+    const payload = await api("/stack/up", { body: { clientId: WB_CLIENT_ID } });
     if (payload?.ok === false) {
       throw new Error(payload.detail || "RSI stack did not start");
     }
@@ -1919,6 +1881,7 @@ if (isBrowser) {
     const act = btn.dataset.action;
 
     if (act === "start-local-rsi") return void runAction(() => startLocalRsiStack());
+    if (act === "open-browser") return void openLocalBrowser(btn);
     if (act === "open-projects") return void projectViews.open(btn.dataset.project, btn.dataset.experiment);
     if (act === "disconnect-project") return void projectViews.disconnect(btn.dataset.project);
     if (act === "open-agent-onboard") return openAgentOnboardDialog();
