@@ -21,8 +21,10 @@ import {
 import type { AmspRecord } from "@prismshadow/amsp/records";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
+import { supportsPreview, listLiveSessions, previewSession, type PreviewRef } from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
+import { parseEvalConcurrency } from "../experiments/verification.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
 import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
@@ -60,10 +62,13 @@ import {
 } from "./shared.js";
 
 import type { ProjectLifetime } from "../project/lifecycle.js";
+import { projectRound } from "../project/console-round.js";
 import { mountProjectRoutes } from "../project/routes.js";
 
 export interface ConsoleDeps {
   project?: ProjectLifetime;
+  lifetime?: ProjectLifetime;
+  projectRuntime?: ProjectLifetime["runtime"];
   repo: RsiRepo;
   ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;
   adapterClient: AdapterClient;
@@ -127,8 +132,8 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     return c.json({ error: { code: "internal", message: "Internal error." } }, 500);
   });
 
+  if (deps.project || deps.projectRuntime) mountProjectRoutes(app, deps, deps.project);
   if (deps.project) {
-    mountProjectRoutes(app, deps, deps.project);
     // Dedicated local services only need session verification, benchmark import and project operations.
     app.use("*", async (c, next) => {
       if ((c.req.method === "GET" && ["/console/v1/session", "/console/v1/sessions"].includes(c.req.path)) ||
@@ -813,7 +818,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.get("/sessions", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), (c) => {
+  app.get("/sessions", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), async (c) => {
     const auth = c.get("consoleAuth");
     const sourceId = c.req.query("source_id");
     if (sourceId !== undefined) {
@@ -829,6 +834,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       fail(400, "invalid_request", `limit must be an integer between 1 and ${MAX_PAGE}.`);
     }
     if (offset === null) fail(400, "invalid_request", "offset must be a non-negative integer.");
+    const live = sourceId ? repo.getSource(sourceId) : null;
+    if (!deps.project && live && await supportsPreview(deps.adapterClient, live)) {
+      return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+    }
     const page = repo.listSessions({
       projectId: auth.projectId,
       ...(sourceId !== undefined ? { sourceId } : {}),
@@ -955,6 +964,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const auth = c.get("consoleAuth");
       const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
       assertConsoleSourceAccess(auth, source);
+      if (await supportsPreview(deps.adapterClient, source)) {
+        if (!auth.scopes.includes("experiment:run")) {
+          fail(403, "permission_denied", "Missing preview permission.");
+        }
+        return c.json(await previewSession(deps.adapterClient, source, c.req.param("sessionId") ?? ""));
+      }
       const session = repo.getSession(source.sourceId, c.req.param("sessionId") ?? "");
       if (session === null) fail(404, "session_not_found", "No such Session stored.");
       const latest = repo.getRevision(session.sourceId, session.sessionId, session.storedRevision);
@@ -1163,6 +1178,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         body.gate_policy === undefined
           ? undefined
           : requireEnum(body, "gate_policy", GATE_POLICIES, fail);
+      const concurrency = parseEvalConcurrency(body.concurrency === undefined ? body.eval_concurrency : body.concurrency);
       const runsPerCase =
         body.runs_per_case === undefined
           ? undefined
@@ -1198,6 +1214,18 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               "seed_session_ids",
               (message) => new ConsoleError(400, "invalid_request", message),
             );
+      let seedPreviews: PreviewRef[] | undefined;
+      if (body.seed_previews !== undefined) {
+        if (!Array.isArray(body.seed_previews) || body.seed_previews.length !== seedSessionIds?.length || body.seed_previews.length > 32) {
+          fail(400, "invalid_request", "Provide one reviewed preview per session.");
+        }
+        seedPreviews = body.seed_previews.map((ref, i) => {
+          if (!ref || ref.session_id !== seedSessionIds?.[i] || typeof ref.digest !== "string" || !/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(ref.digest)) {
+            fail(400, "invalid_request", "Invalid session reference.");
+          }
+          return { session_id: ref.session_id as string, digest: ref.digest as string };
+        });
+      }
       const managed = c.req.path.endsWith("/verifications");
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
@@ -1214,10 +1242,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(operation !== undefined ? { operation } : {}),
         ...(evalEnv !== undefined ? { eval_environment: evalEnv } : {}),
         ...(gatePolicy !== undefined ? { gate_policy: gatePolicy } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
         ...(runsPerCase !== undefined ? { runs_per_case: runsPerCase } : {}),
         ...(runtime !== undefined ? { runtime } : {}),
         ...(algorithm !== undefined ? { algorithm } : {}),
         ...(skillBundle !== undefined ? { skill_bundle: skillBundle } : {}),
+        ...(seedPreviews ? { seed_previews: seedPreviews } : {}),
         ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       });
       return c.json({ experiment: created }, 201);
@@ -1306,6 +1336,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         const id = c.req.param("expId") ?? "";
         const round = parseNonNegativeInt(c.req.param("round") ?? "");
         if (!round) fail(400, "invalid_request", "Expected a positive round.");
+        if (repo.getExperiment(id)?.state.project) {
+          const input = action === "plan" || action === "verify" ? await readJsonObject(c, fail) : {};
+          return c.json(await projectRound(deps, auth, id, round, action, input), action === "verify" ? 202 : 200);
+        }
         if (action === "resume" || action === "cancel") {
           return c.json(await deps.experiments.controlProject(auth, id, action, round));
         }
@@ -1327,6 +1361,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         fail(400, "invalid_request", "round must be a positive integer.");
       }
       const stage = c.req.param("stage");
+      if (repo.getExperiment(c.req.param("expId") ?? "")?.state.project) {
+        fail(409, "plan_required", "Confirm the saved project plan before starting.");
+      }
       const queued = await deps.experiments.startStageRun(
         auth,
         c.req.param("expId") ?? "",
@@ -1348,6 +1385,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         fail(400, "invalid_request", "round must be a positive integer.");
       }
       const id = c.req.param("expId") ?? "";
+      if (repo.getExperiment(id)?.state.project) return c.json(await projectRound(deps, auth, id, round, "pause"));
       if (repo.getExperiment(id)?.state.verification_mode) {
         return c.json(await deps.experiments.controlProject(auth, id, "pause", round));
       }

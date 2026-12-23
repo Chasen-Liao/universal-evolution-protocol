@@ -5,6 +5,7 @@ import type { EvalBackend, EvalSubjectContext, IsolationReport } from "@prismsha
 import { HOOK_EVENTS, type EvalSubject, type HarnessCapabilities } from "@prismshadow/rsi-protocol";
 import type { AdapterConfig } from "../config.js";
 import type { AdapterDatabase } from "../db.js";
+import { ClaudeCodeDriver } from "./claude-code/driver.js";
 import { createClaudeCodeStack } from "./claude-code/setup.js";
 import { CodexDriver } from "./codex/driver.js";
 import { createCodexStack } from "./codex/setup.js";
@@ -13,6 +14,7 @@ import {
   type ImplementedDriverName,
   isImplementedDriverName,
 } from "./names.js";
+import { OpenCodeDriver } from "./opencode/driver.js";
 import { createOpenCodeStack } from "./opencode/setup.js";
 import { createPenguinStack } from "./penguin/setup.js";
 import type { HarnessDriver } from "./types.js";
@@ -93,6 +95,11 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     usesCodexHome: false,
     dataDir: (config) => config.claudeConfigDir,
     create: (ctx) => {
+      if (ctx.config.projectRoot) {
+        return {
+          driver: new ClaudeCodeDriver({ config: ctx.config, db: ctx.db, evalAvailable: false }),
+        };
+      }
       const stack = createClaudeCodeStack(ctx.config, ctx.db, {
         ...(ctx.adapterPath !== undefined ? { adapterPath: ctx.adapterPath } : {}),
         ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
@@ -112,6 +119,20 @@ const SLOTS: Record<HarnessDriverName, DriverSlot> = {
     usesCodexHome: false,
     dataDir: (config) => config.opencodeDataDir,
     create: (ctx) => {
+      if (ctx.config.projectRoot) {
+        return {
+          driver: new OpenCodeDriver({
+            config: ctx.config,
+            db: ctx.db,
+            dbPath: ctx.config.opencodeDbPath,
+            skillsDir: ctx.config.opencodeSkillsDir,
+            sourceId: ctx.config.sourceId,
+            harnessVersion: ctx.config.harnessVersion,
+            visibility: ctx.config.visibility,
+            evalAvailable: false,
+          }),
+        };
+      }
       const stack = createOpenCodeStack(ctx.config, ctx.db, {
         ...(ctx.isolation !== undefined ? { isolation: ctx.isolation } : {}),
         ...(ctx.evalBackend !== undefined ? { evalBackend: ctx.evalBackend } : {}),

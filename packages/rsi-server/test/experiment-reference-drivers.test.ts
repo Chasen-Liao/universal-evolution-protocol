@@ -237,9 +237,12 @@ describe("reference experiment drivers", () => {
 
   it.each(["grading_failed", "execution_timeout", "execution_failed", "evaluation_unconfirmed"] as const)(
     "checkpoints the first result before a subsequent %s and never replays the grader", async failure => {
-      const onTrial = vi.fn();
+      let firstSettled!: () => void;
+      const firstReady = new Promise<void>(resolve => { firstSettled = resolve; });
+      const onTrial = vi.fn((_row: { trial_id: string; grader_tokens?: unknown }) => { firstSettled(); });
       const runEval = vi.fn(async () => {
         if (runEval.mock.calls.length === 1) return { ...completedCell("one"), tokens: { input: 80, output: 2 } };
+        await firstReady;
         expect(onTrial).toHaveBeenCalledTimes(1);
         if (failure === "evaluation_unconfirmed") throw new DOMException("uncertain", "TimeoutError");
         if (failure === "execution_timeout") return { job_id: "two", state: "queued" };
@@ -267,12 +270,151 @@ describe("reference experiment drivers", () => {
       expect(first).toMatchObject({ score: 0, session_id: "one", tokens: { input: 80, output: 2 },
         grader_tokens: { input: 30, cached_input: 10, uncached_input: 20, output: 5 } });
       expect(second).toMatchObject({ score: null, failure });
-      expect(second.trial_id).not.toBe(first.trial_id);
+      expect(second!.trial_id).not.toBe(first!.trial_id);
       expect(JSON.stringify(onTrial.mock.calls)).not.toMatch(/answer|private/);
       expect(completeJsonDetailed).toHaveBeenCalledTimes(failure === "grading_failed" ? 2 : 1);
-      if (failure === "grading_failed") expect(second.grader_tokens).toMatchObject({ input: 30, output: 5 });
+      if (failure === "grading_failed") expect(second!.grader_tokens).toMatchObject({ input: 30, output: 5 });
     },
   );
+
+  it("executes independent repeat trials with default concurrency 2, configurable limits, deterministic order, and bounded holdout concurrency", async () => {
+    let active = 0;
+    let peak = 0;
+    let seq = 0;
+    const resolvers: Array<() => void> = [];
+    const runEval = vi.fn(async () => {
+      const idx = ++seq;
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>(resolve => { resolvers.push(resolve); });
+      active -= 1;
+      return { ...completedCell(`sess-${idx}`), tokens: { input: idx * 10, output: idx } };
+    });
+    const drivers = createReferenceExperimentDrivers({
+      adapterClient: { runEval, getEvalJob: vi.fn(), pullSkills: vi.fn(async () => ({ pulled_at: NOW.toISOString(), skills: [] })) } as never,
+      benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
+      model: {
+        async completeJson<T>({ user }: { user: string }) {
+          return { score: JSON.parse(user).final_output === "answer" ? 80 : 0, reason: "ok" } as T;
+        },
+        async completeJsonDetailed<T>({ user }: { user: string }) {
+          const parsed = JSON.parse(user);
+          return { raw: "ok", value: { score: parsed.case_id ? 80 : 0, reason: "ok" } as T };
+        },
+      },
+    });
+    const onTrial = vi.fn();
+    const exp = { ...experiment(), runsPerCase: 4 };
+    const evalPromise = drivers.evaluateSide!({
+      experiment: exp,
+      source: source("src-1", "p1", { connectionModes: ["pull"] }),
+      round: 1,
+      splitName: "diagnostic",
+      side: "baseline",
+      cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+      skillBundle: null,
+      onTrial,
+    });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(peak).toBe(2);
+    // Resolve trial 2 before trial 1 to prove output and onTrial preserve repeat index order.
+    resolvers[1]!();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(onTrial).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    expect(peak).toBe(2);
+    resolvers[0]!();
+    await vi.waitFor(() => expect(onTrial).toHaveBeenCalledTimes(2));
+    expect(onTrial.mock.calls.map(([row]) => row.session_id)).toEqual(["sess-1", "sess-2"]);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(4));
+    resolvers[2]!();
+    resolvers[3]!();
+    const out = await evalPromise;
+    expect(out.case_scores[0]!.runs.map(r => r.session_id)).toEqual(["sess-1", "sess-2", "sess-3", "sess-4"]);
+    expect(onTrial.mock.calls.map(([row]) => row.session_id)).toEqual(["sess-1", "sess-2", "sess-3", "sess-4"]);
+    expect(out.metrics.tokens).toEqual({ input: 100, output: 10 });
+
+    // Holdout running both baseline and candidate concurrently must share the experiment's concurrency cap (3).
+    active = 0;
+    peak = 0;
+    seq = 0;
+    resolvers.length = 0;
+    const holdoutExp = { ...experiment(), expId: "exp-holdout-cap", runsPerCase: 3, state: { concurrency: 3, rounds: {} } };
+    const candBundle = skillBundle("helper", "candidate");
+    const candRunEval = vi.fn(async (_src, req) => {
+      const idx = ++seq;
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>(resolve => { resolvers.push(resolve); });
+      active -= 1;
+      const hashes = req.candidate_skills?.length ? { helper: candBundle.content_sha256 } : {};
+      return { ...completedCell(`hold-${idx}`), candidate_hashes: hashes };
+    });
+    const sharedDrivers = createReferenceExperimentDrivers({
+      adapterClient: { runEval: candRunEval, getEvalJob: vi.fn(), pullSkills: vi.fn() } as never,
+      benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
+      model: model(),
+    });
+    const both = Promise.all([
+      sharedDrivers.evaluateSide!({
+        experiment: holdoutExp,
+        source: source("src-1", "p1", { connectionModes: ["pull"] }),
+        round: 1,
+        splitName: "holdout",
+        side: "baseline",
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+        skillBundle: null,
+      }),
+      sharedDrivers.evaluateSide!({
+        experiment: holdoutExp,
+        source: source("src-1", "p1", { connectionModes: ["pull"] }),
+        round: 1,
+        splitName: "holdout",
+        side: "candidate",
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+        skillBundle: candBundle,
+      }),
+    ]);
+    await vi.waitFor(() => expect(resolvers.length).toBe(3));
+    expect(peak).toBe(3);
+    for (const done of resolvers.splice(0)) done();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    for (const done of resolvers.splice(0)) done();
+    const [holdBase, holdCand] = await both;
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(holdBase.case_scores[0]!.runs).toHaveLength(3);
+    expect(holdCand.case_scores[0]!.runs).toHaveLength(3);
+    expect(holdBase.case_scores[0]!.runs[0]).not.toHaveProperty("diagnostic");
+    expect(holdCand.case_scores[0]!.runs[0]).not.toHaveProperty("diagnostic");
+
+    // If onTrial throws, stopCase prevents scheduling further trials, drains active work, and rethrows.
+    let callCount = 0;
+    const stopDrivers = createReferenceExperimentDrivers({
+      concurrency: 1,
+      adapterClient: {
+        runEval: vi.fn(async () => completedCell(`stop-${++callCount}`)),
+        getEvalJob: vi.fn(),
+        pullSkills: vi.fn(async () => ({ pulled_at: NOW.toISOString(), skills: [] })),
+      } as never,
+      benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
+      model: model(),
+    });
+    await expect(
+      stopDrivers.evaluateSide!({
+        experiment: { ...experiment(), runsPerCase: 4 },
+        source: source("src-1", "p1", { connectionModes: ["pull"] }),
+        round: 1,
+        splitName: "diagnostic",
+        side: "baseline",
+        cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
+        skillBundle: null,
+        onTrial: () => {
+          throw new Error("ledger_aborted");
+        },
+      }),
+    ).rejects.toThrow("ledger_aborted");
+    expect(callCount).toBe(1);
+  });
 
   it("records the original grading precision separately from the frozen score", async () => {
     const drivers = createReferenceExperimentDrivers({

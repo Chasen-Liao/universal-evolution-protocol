@@ -261,6 +261,8 @@ export async function openStack(
     masterKey?: Buffer;
     ssrfPolicy?: SsrfPolicy;
     adapterClient?: AdapterClient;
+    project?: import("../src/project/lifecycle.js").ProjectLifetime;
+    projectRuntime?: import("../src/project/lifecycle.js").LifetimeRuntime;
     proofKeys?: ProofKeyStore;
     experimentDrivers?: Partial<ExperimentDrivers> | null;
     experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;

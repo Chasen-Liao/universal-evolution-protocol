@@ -4,12 +4,60 @@ import type { BenchmarkStore } from "../benchmarks/store.js";
 import type { DiagnosticPolicy } from "../config.js";
 import { ConsoleError } from "../http/console-auth.js";
 import { overlapsHoldout, taskDigests } from "../project/checks.js";
-import { conflict, markdown, projectBundle, trialBudget, type EvaluationPlan } from "../project/evaluation.js";
+import { conflict, evaluationPlan, markdown, projectBundle, trialBudget, type EvaluationPlan } from "../project/evaluation.js";
 import { MAX_MODEL_RETRIES } from "../project/recovery.js";
 import type { RsiExperimentRow } from "../store/types.js";
 import type { SeedSessionEvidence } from "./engine.js";
 
 export type VerificationMode = "evolve" | "observe" | "comparison";
+
+export const DEFAULT_EVAL_CONCURRENCY = 2;
+export const MAX_EVAL_CONCURRENCY = 32;
+
+function validConcurrency(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_EVAL_CONCURRENCY) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (parsed >= 1 && parsed <= MAX_EVAL_CONCURRENCY) return parsed;
+  }
+  return undefined;
+}
+
+export function parseEvalConcurrency(raw: unknown, fallback?: number): number | undefined {
+  if (raw === undefined) return fallback;
+  const parsed = typeof raw === "number" ? validConcurrency(raw) : undefined;
+  if (parsed === undefined) {
+    throw new ConsoleError(
+      400,
+      "invalid_request",
+      `concurrency must be an integer from 1 to ${MAX_EVAL_CONCURRENCY}.`,
+    );
+  }
+  return parsed;
+}
+
+export function resolveEvalConcurrency(
+  ctx?: { concurrency?: number; round?: number; experiment?: RsiExperimentRow },
+  fallback?: number,
+): number {
+  const exp = ctx?.experiment;
+  const plan = exp
+    ? evaluationPlan(exp, ctx?.round ?? exp.currentRound)
+    : undefined;
+  const state = exp?.state as { concurrency?: unknown; eval_concurrency?: unknown } | undefined;
+  return (
+    validConcurrency(ctx?.concurrency) ??
+    validConcurrency(plan?.concurrency) ??
+    validConcurrency(state?.concurrency ?? state?.eval_concurrency) ??
+    validConcurrency(fallback) ??
+    validConcurrency(process.env.RSI_EXPERIMENT_CONCURRENCY) ??
+    validConcurrency(process.env.RSI_EVAL_CONCURRENCY) ??
+    validConcurrency(process.env.RSI_HARBOR_CONCURRENCY) ??
+    DEFAULT_EVAL_CONCURRENCY
+  );
+}
 
 export function verificationPolicy(mode: VerificationMode, configured: DiagnosticPolicy) {
   if (mode === "observe" && configured === "require_improvement") {
@@ -52,22 +100,29 @@ export async function prepareVerification(
   const harbor = await benchmarks.readHarborConfig(exp.projectId, exp.benchmarkId);
   const tasks = harbor ? await taskDigests(harbor, benchmark.case_ids, benchmark.cases) : undefined;
   const budget = trialBudget(split, exp.runsPerCase, mode !== "comparison");
+  const explicitConcurrency = parseEvalConcurrency(
+    input.concurrency ?? input.eval_concurrency,
+    validConcurrency(exp.state.concurrency ?? exp.state.eval_concurrency),
+  );
   const target = { scope: exp.scope ?? "default", target_id: exp.targetId ?? "skill:" + exp.skillName, version: base.version };
   const seedEvidence = evidenceDigest(seeds);
   const id = createHash("sha256").update(JSON.stringify([
     exp.expId, exp.currentRound, exp.sourceId, exp.agentId, target, base.strict, exp.benchmarkContentSha256,
     tasks, split, seedEvidence, exp.runtime, exp.evalEnvironment, exp.state.algorithm, exp.gatePolicy,
     mode, policy, comparison, exp.runsPerCase, budget,
+    ...(explicitConcurrency !== undefined ? [explicitConcurrency] : []),
   ])).digest("hex");
   const plan: EvaluationPlan = {
     id, benchmarkDigest: benchmark.content_sha256, taskDigests: tasks, split, target, evidenceDigest: seedEvidence,
     limit: budget.max_trials, completed: 0, trials: [],
+    ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
     ...(typeof comparison === "string" ? { comparison } : { recovery: { policy, attempts: [], retries: [] } }),
   };
   return {
     plan,
     preview: {
       plan_id: id, mode, target, before, benchmark_id: exp.benchmarkId, runs_per_case: exp.runsPerCase,
+      ...(explicitConcurrency !== undefined ? { concurrency: explicitConcurrency } : {}),
       diagnostic: diagnostic.length, holdout: holdout.length, ...budget, diagnostic_policy: plan.recovery?.policy,
       max_model_retries: plan.recovery ? MAX_MODEL_RETRIES : 0,
     },

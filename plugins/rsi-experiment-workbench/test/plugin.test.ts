@@ -235,3 +235,18 @@ describe("bundled binary resolver", () => {
     }
   });
 });
+it('launches the local picker and browser only from explicit host actions', async () => {
+  const stack = mockStack();
+  const desktop = { chooseWorkspace: vi.fn(async (): Promise<string | undefined> => undefined), openBrowser: vi.fn(async () => {}) };
+  const status = createRsiWorkbenchStatus(() => stack, desktop);
+  expect(status.actions?.().map(a => a.id)).toEqual(expect.arrayContaining(['choose-workspace', 'open-browser']));
+  await status.run?.('choose-workspace');
+  expect(stack.up).not.toHaveBeenCalled();
+  desktop.chooseWorkspace.mockResolvedValue('/project');
+  await status.run?.('choose-workspace');
+  expect(stack.up).toHaveBeenCalledWith({cwd:'/project',installHooks:false});
+  expect(desktop.openBrowser).not.toHaveBeenCalled();
+  const result = await status.run?.('open-browser');
+  expect(desktop.openBrowser).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(result)).not.toContain('secret');
+});

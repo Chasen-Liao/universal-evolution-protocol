@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { ProjectExcerpt, ProjectQuery, SkillBundle } from "@prismshadow/rsi-protocol";
+import { getBoundAdapterInfo } from "../client/adapter-client.js";
 import type { ExperimentState } from "../experiments/engine.js";
 import type { RunEventRecord } from "../experiments/events.js";
+import { parseEvalConcurrency } from "../experiments/verification.js";
 import { verificationReport } from "./report.js";
 import { ConsoleError, type ConsoleAuthContext } from "../http/console-auth.js";
 import type { ConsoleDeps } from "../http/console-routes.js";
@@ -17,6 +19,7 @@ interface Context {
   auth: ConsoleAuthContext;
   source: RsiSourceRow;
   query: ProjectQuery;
+  checkSession?: () => void;
   runtime: ProjectLifetime["runtime"];
 }
 
@@ -25,6 +28,22 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 
 function invalid(): never {
   throw new ConsoleError(400, "invalid_request", "Invalid project selection or action.");
+}
+
+function bindingConflict(): never {
+  throw new ConsoleError(409, "binding_conflict", "Scoped Skill identity or baseline changed.");
+}
+
+async function worktreeOf(ctx: Context, expected?: string): Promise<string | undefined> {
+  if (typeof ctx.deps.adapterClient.getInfo !== "function") return expected;
+  const info = await getBoundAdapterInfo(ctx.deps.adapterClient, ctx.source);
+  const worktreeId = info.extensions?.project?.worktree_id;
+  if (typeof worktreeId !== "string" || !worktreeId.trim() ||
+      (ctx.deps.project && worktreeId !== ctx.deps.project.binding.projectId) ||
+      (expected && worktreeId !== expected)) {
+    throw new ConsoleError(409, "binding_conflict", "Project adapter identity changed.");
+  }
+  return worktreeId;
 }
 
 /** Re-read every selected turn at confirmation. Never accept caller-supplied transcript text. */
@@ -48,21 +67,58 @@ async function selected(ctx: Context, refs: unknown) {
 }
 
 async function prepare(ctx: Context, action: string, body: Body) {
+  const savedId = typeof body.exp_id === "string"
+    ? body.exp_id
+    : typeof body.plan_id === "string" ? "exp_p_" + body.plan_id : undefined;
+  const savedExp = savedId ? ctx.deps.repo.getExperiment(savedId) : undefined;
+  const savedPlan = savedExp ? projectPlan(savedExp) : undefined;
+  if (typeof body.exp_id === "string") {
+    if (!savedExp || !savedPlan || savedExp.projectId !== ctx.auth.projectId ||
+        savedExp.sourceId !== ctx.source.sourceId ||
+        (ctx.auth.agentId !== null && savedExp.agentId !== ctx.auth.agentId) ||
+        savedPlan.cwd !== ctx.query.cwd) conflict();
+    if (body.scope === undefined && body.target_id === undefined) {
+      ctx = { ...ctx, query: { ...ctx.query, range: savedPlan.range ?? ctx.query.range } };
+      body = {
+        ...body,
+        scope: savedPlan.target.scope,
+        target_id: savedPlan.target.target_id,
+        version: savedPlan.target.version,
+        excerpts: (savedPlan.excerptRefs ?? savedPlan.excerpts).map(({ session_id, turn, digest: d }) => ({ session_id, turn, digest: d })),
+        benchmark_id: savedExp.benchmarkId,
+        runs_per_case: savedExp.runsPerCase,
+        ...(savedPlan.comparison !== undefined ? { candidate: savedPlan.comparison } : {}),
+        ...(savedPlan.recovery?.policy === "observe" ? { diagnostic_policy: "observe" } : {}),
+        ...(savedPlan.concurrency !== undefined ? { concurrency: savedPlan.concurrency } : {}),
+      };
+    }
+  }
   const { deps, auth, source, query, runtime } = ctx;
+  const worktreeId = await worktreeOf(ctx, savedPlan?.worktreeId);
   const { targets } = await deps.adapterClient.projectCatalog(source, query);
   const target = targets.find(t => t.scope === body.scope && t.target_id === body.target_id);
-  if (!target) conflict();
-  if (body.version !== undefined) {
-    const selected = body.version as Partial<typeof target.version> | null;
-    if (selected?.digest !== target.version.digest || selected.generation !== target.version.generation ||
-        selected.binding_id !== target.version.binding_id) conflict();
+  const unstartedSaved = savedExp && !deps.repo.listRoundRuns(savedExp.expId, 1).length ? savedPlan : undefined;
+  const expectedVersion = (body.version as Partial<ProjectPlan["target"]["version"]> | undefined) ??
+    unstartedSaved?.target.version;
+  if (!target) {
+    if (expectedVersion) bindingConflict();
+    conflict();
+  }
+  if (expectedVersion !== undefined) {
+    if (expectedVersion?.digest !== target.version.digest || expectedVersion.generation !== target.version.generation ||
+        expectedVersion.binding_id !== target.version.binding_id) {
+      bindingConflict();
+    }
   }
   const live = await deps.adapterClient.pullTarget(source, { target_id: target.target_id, scope: target.scope });
   const version = live.binding_version;
   if (live.target.target_id !== target.target_id || live.target.scope !== target.scope ||
       version.digest !== target.version.digest || version.generation !== target.version.generation ||
       version.binding_id !== target.version.binding_id || live.asset.digest !== version.digest ||
-      live.asset.format !== "skill-bundle/1") conflict();
+      live.asset.format !== "skill-bundle/1") {
+    if (expectedVersion) bindingConflict();
+    conflict();
+  }
   const bundle = live.asset.body as SkillBundle;
   const before = markdown(bundle);
   if (!before || bundle.content_sha256 !== version.digest) conflict();
@@ -74,6 +130,7 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const excerpts = await selected(ctx, body.excerpts ?? []);
   const runs = body.runs_per_case ?? 2;
   if (typeof runs !== "number" || !Number.isInteger(runs) || runs < 2 || runs > 50) invalid();
+  const concurrency = parseEvalConcurrency(body.concurrency ?? body.eval_concurrency);
   const name = body.benchmark_id;
   if (name !== undefined && (typeof name !== "string" || !/^[\w.-]{1,128}$/.test(name) || name.startsWith("."))) invalid();
   const bench = name ? await deps.benchmarks.getBenchmarkDetail(auth.projectId, name) : undefined;
@@ -95,23 +152,32 @@ async function prepare(ctx: Context, action: string, body: Body) {
   const tasks = !reason && harbor && bench ? await taskDigests(harbor, bench.case_ids, bench.cases) : undefined;
   const id = digest([auth.projectId, source.sourceId, query.cwd, query.range, target, excerpts.map(e => e.digest),
     name, bench?.content_sha256, tasks, diagnostic, holdout, runs, runtime, candidate,
-    ...(!candidate ? [policy, limit] : [])]);
+    ...(!candidate ? [policy, limit] : []), ...(concurrency !== undefined ? [concurrency] : [])]);
+  const refs = excerpts.map(({ session_id, turn, digest: d }) => ({ session_id, turn, digest: d }));
   const plan: ProjectPlan = {
-    id, taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split, cwd: query.cwd,
+    id, ...(worktreeId ? { worktreeId } : {}), range: query.range,
+    ...(concurrency !== undefined ? { concurrency } : {}),
+    taskDigests: tasks, benchmarkDigest: bench?.content_sha256 ?? "", split, cwd: query.cwd,
     recovery: candidate ? undefined : { policy, attempts: [], retries: [] },
-    target, excerpts, runtime, limit, completed: 0, trials: [], comparison: candidate,
+    target, ...(action === "save-plan" ? { excerptRefs: refs, excerpts: [] } : { excerpts }),
+    runtime, limit, completed: 0, trials: [], comparison: candidate,
   };
-  if (action !== "start") {
-    return {
-      plan_id: id, mode: reason ? "draft" : candidate ? "comparison" : "evolve",
-      target, before, candidate, excerpts, runtime, can_start: !reason, reason,
-      benchmark_id: name, diagnostic: diagnostic.length, holdout: holdout.length,
-      runs_per_case: runs, max_trials: reason ? 0 : limit, retry_trials: reason ? 0 : retry_trials,
-      diagnostic_policy: plan.recovery?.policy,
-      max_model_retries: !reason && plan.recovery ? MAX_MODEL_RETRIES : 0,
-    };
+  const preview = {
+    plan_id: id, mode: reason ? "draft" : candidate ? "comparison" : "evolve",
+    target, before, candidate, excerpts, runtime, can_start: !reason, reason,
+    benchmark_id: name, diagnostic: diagnostic.length, holdout: holdout.length,
+    runs_per_case: runs, ...(concurrency !== undefined ? { concurrency } : {}),
+    max_trials: reason ? 0 : limit, retry_trials: reason ? 0 : retry_trials,
+    diagnostic_policy: plan.recovery?.policy,
+    max_model_retries: !reason && plan.recovery ? MAX_MODEL_RETRIES : 0,
+  };
+  if (action === "plan" || action === "draft") return preview;
+  if (reason || !bench ||
+      (action === "start" ? body.plan_id !== id || body.max_trials !== limit
+        : (body.plan_id !== undefined && body.plan_id !== id) ||
+          (body.max_trials !== undefined && body.max_trials !== limit))) {
+    conflict();
   }
-  if (reason || !bench || body.plan_id !== id || body.max_trials !== limit) conflict();
   const expId = "exp_p_" + id;
   if (!deps.repo.getExperiment(expId)) {
     await deps.experiments.createExperiment(auth, {
@@ -119,15 +185,31 @@ async function prepare(ctx: Context, action: string, body: Body) {
       target_id: target.target_id, scope: target.scope, binding_id: version.binding_id,
       eval_environment: runtime.runner === "harbor" ? "target_harness" : "platform_mirror",
       runtime: { provider: runtime.provider, model_id: runtime.model_id }, runs_per_case: runs,
+      ...(concurrency !== undefined ? { concurrency } : {}),
     }, plan);
   }
+  if (action === "save-plan") {
+    return {
+      ...preview,
+      exp_id: expId,
+      status: deps.repo.getExperiment(expId)?.status ?? "created",
+    };
+  }
   if (!deps.repo.listRoundRuns(expId, 1).length) {
+    const existing = deps.repo.getExperiment(expId);
+    const stored = existing && projectPlan(existing);
+    if (!existing || !stored) conflict();
+    stored.excerpts = excerpts;
+    delete stored.excerptRefs;
+    stored.range = query.range;
+    if (worktreeId) stored.worktreeId = worktreeId;
+    deps.repo.upsertExperiment(existing);
     await deps.experiments.startStageRun(auth, expId, 1, "auto", "first_start");
   }
   return view(ctx, expId);
 }
 
-function current(ctx: Context, id: unknown) {
+function current(ctx: Context, id: unknown, requireRun = true) {
   if (typeof id !== "string") invalid();
   const exp = ctx.deps.repo.getExperiment(id);
   if (!exp || exp.projectId !== ctx.auth.projectId || exp.sourceId !== ctx.source.sourceId ||
@@ -135,13 +217,13 @@ function current(ctx: Context, id: unknown) {
   const plan = projectPlan(exp);
   const round = (exp.state as unknown as ExperimentState).rounds["1"];
   const run = ctx.deps.repo.listRoundRuns(id, 1)[0];
-  if (!plan || !round || !run || plan.cwd !== ctx.query.cwd) conflict();
+  if (!plan || !round || (requireRun && !run) || plan.cwd !== ctx.query.cwd) conflict();
   return { exp, plan, round, run };
 }
 
 function view(ctx: Context, id: string, review = false) {
-  const { exp, plan, round, run } = current(ctx, id);
-  const events = run.events as RunEventRecord[];
+  const { exp, plan, round, run } = current(ctx, id, false);
+  const events = (run?.events ?? []) as RunEventRecord[];
   const completed = events.filter(e => e.event === "case.completed").length * exp.runsPerCase;
   const write = ctx.auth.scopes.includes("project:publish") && ctx.auth.scopes.includes("project:preview");
   const applied = !!round.write_receipt && !plan.rolledBack;
@@ -151,21 +233,23 @@ function view(ctx: Context, id: string, review = false) {
     ? ctx.deps.experiments.projectBlockers(exp) : [];
   const proofValid = !!round.target_proof_ref &&
     Date.parse(round.target_proof_ref.proof.expires_at) > ctx.deps.now().getTime();
-  const canApply = write && gate === "approved" && proofValid && !round.deployed &&
+  const canApply = !!run && write && gate === "approved" && proofValid && !round.deployed &&
     plan.recovery?.policy !== "observe" && !plan.rolledBack && run.status === "completed" &&
     completed === plan.completed && projectComplete(plan, exp.runsPerCase) &&
     !round.regressions?.length && !blockers.length;
   const action = canApply ? "apply" : canRollback ? "rollback" : null;
   const stage = events.findLast(e => e.event === "stage.started")?.data;
-  const archived = (exp.state as unknown as ExperimentState).superseded?.[run.runId];
+  const archived = run ? (exp.state as unknown as ExperimentState).superseded?.[run.runId] : undefined;
   return {
-    exp_id: id, run_id: run.runId, benchmark_id: exp.benchmarkId, target: plan.target,
+    exp_id: id, plan_id: plan.id, run_id: run?.runId ?? null, benchmark_id: exp.benchmarkId, target: plan.target,
     runtime: plan.runtime, mode: plan.comparison ? "comparison" : "evolve",
-    status: ctx.deps.experiments.isPausing(id) ? "pausing" : run.status,
+    status: ctx.deps.experiments.isPausing(id) ? "pausing" : run?.status ?? exp.status,
     stage: stage?.stage ?? null, attempt: stage?.attempt ?? null,
-    pause_reason: run.status === "paused" ? events.at(-1)?.data.reason : null,
-    result: exp.status, error: run.error?.code ?? null, max_trials: plan.limit, completed,
-    runs_per_case: exp.runsPerCase, gate, reasons: round.gate_reasons ?? [],
+    pause_reason: run?.status === "paused" ? events.at(-1)?.data.reason : null,
+    result: exp.status, error: run?.error?.code ?? null, max_trials: plan.limit, completed,
+    runs_per_case: exp.runsPerCase, ...(plan.concurrency !== undefined ? { concurrency: plan.concurrency } : {}),
+    gate, reasons: round.gate_reasons ?? [],
+    ...(!run ? { can_start: true } : {}),
     ...verificationReport(plan, round, archived, exp.runsPerCase, review ? "review" : "scores"),
     blockers, proof_issued: !!round.target_proof_ref, proof_valid: proofValid,
     applied, rolled_back: !!plan.rolledBack, can_apply: canApply, can_rollback: canRollback,
@@ -175,30 +259,69 @@ function view(ctx: Context, id: string, review = false) {
   };
 }
 
-export async function projectOperation(ctx: Context, action: string, body: Body): Promise<Body> {
-  if (["plan", "draft", "start"].includes(action)) return prepare(ctx, action, body);
-  const { deps, auth, source } = ctx;
-  const { exp, plan, round } = current(ctx, body.exp_id);
-  const id = exp.expId;
-  if (action === "pause" || action === "resume" || action === "cancel") {
-    if (action === "resume" && digest(ctx.runtime) !== digest(plan.runtime)) conflict();
-    await deps.experiments.controlProject(auth, id, action);
-  } else if (action === "apply" || action === "rollback") {
-    const review = view(ctx, id, true);
-    if (!review.confirm || review.confirm !== body.confirm) conflict();
-    if (action === "apply") {
-      if (!review.can_apply || !round.candidate_hash) conflict();
-      await deps.experiments.deployRound(auth, id, 1, { candidate_hash: round.candidate_hash });
-    } else {
-      const receipt = round.write_receipt;
-      if (!review.can_rollback || !receipt) conflict();
-      await rollbackTarget(deps, auth, source, {
-        scope: plan.target.scope, bindingId: receipt.binding_id, restoreRef: receipt.restore_ref,
-        expectedCurrent: receipt.applied_version, targetDigest: receipt.previous_version.digest,
-        reason: "project_user_rollback", requestId: "rbk-" + plan.id,
-      });
-      await deps.experiments.markProjectRolledBack(exp);
+const transitions = new WeakMap<ConsoleDeps["repo"], Map<string, Promise<void>>>();
+
+async function serializeOperation<T>(ctx: Context, work: () => Promise<T>): Promise<T> {
+  const { repo } = ctx.deps;
+  const source = ctx.source.sourceId;
+  const locks = transitions.get(repo) ?? new Map<string, Promise<void>>();
+  transitions.set(repo, locks);
+  const next = (locks.get(source) ?? Promise.resolve()).then(() => {
+    const { auth } = ctx;
+    ctx.checkSession?.();
+    const token = repo.getToken(auth.token.tokenId);
+    if (!token || token.revokedAt || (token.expiresAt !== null && !(Date.parse(token.expiresAt) > ctx.deps.now().getTime())) ||
+        token.projectId !== auth.projectId || (token.agentId ?? null) !== auth.agentId ||
+        !auth.scopes.every(scope => token.scopes.includes(scope))) {
+      throw new ConsoleError(403, "permission_denied", "Reopen with current permissions.");
     }
-  } else if (action !== "show" && action !== "review") invalid();
-  return view(ctx, id, action === "review");
+    return work();
+  });
+  const tail = next.then(() => {}, () => {});
+  locks.set(source, tail);
+  try { return await next; }
+  finally { if (locks.get(source) === tail) locks.delete(source); }
+}
+
+export async function projectOperation(ctx: Context, action: string, body: Body): Promise<Body> {
+  const normalized = action === "save" || action === "save_plan" ? "save-plan" : action;
+  if (normalized === "plan" || normalized === "draft") return prepare(ctx, normalized, body);
+  if (normalized === "save-plan" || normalized === "start") {
+    return serializeOperation(ctx, () => prepare(ctx, normalized, body));
+  }
+  const isView = normalized === "show" || normalized === "review";
+  if (isView) {
+    const { exp } = current(ctx, body.exp_id, false);
+    return view(ctx, exp.expId, normalized === "review");
+  }
+  return serializeOperation(ctx, async () => {
+    const { deps, auth, source } = ctx;
+    const { exp, plan, round } = current(ctx, body.exp_id, true);
+    const id = exp.expId;
+    if (normalized === "pause" || normalized === "resume" || normalized === "cancel") {
+      if (normalized === "resume") {
+        if (digest(ctx.runtime) !== digest(plan.runtime)) conflict();
+        await worktreeOf(ctx, plan.worktreeId);
+      }
+      await deps.experiments.controlProject(auth, id, normalized);
+    } else if (normalized === "apply" || normalized === "rollback") {
+      await worktreeOf(ctx, plan.worktreeId);
+      const review = view(ctx, id, true);
+      if (!review.confirm || review.confirm !== body.confirm) conflict();
+      if (normalized === "apply") {
+        if (!review.can_apply || !round.candidate_hash) conflict();
+        await deps.experiments.deployRound(auth, id, 1, { candidate_hash: round.candidate_hash });
+      } else {
+        const receipt = round.write_receipt;
+        if (!review.can_rollback || !receipt) conflict();
+        await rollbackTarget(deps, auth, source, {
+          scope: plan.target.scope, bindingId: receipt.binding_id, restoreRef: receipt.restore_ref,
+          expectedCurrent: receipt.applied_version, targetDigest: receipt.previous_version.digest,
+          reason: "project_user_rollback", requestId: "rbk-" + plan.id,
+        });
+        await deps.experiments.markProjectRolledBack(exp);
+      }
+    } else invalid();
+    return view(ctx, id, false);
+  });
 }

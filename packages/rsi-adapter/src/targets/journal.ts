@@ -190,6 +190,7 @@ export function createTargetJournal(
   now: () => Date,
   readDigest: (slot: AssetSlot) => Promise<string>,
   project?: HarnessDriver["project"],
+  coordinatorDir = stateDir,
 ) {
   const backupPath = (ref: string) => path.join(stateDir, "target-backups", `${ref}.json`);
   const stageDir = (slot: AssetSlot, id: string) => path.join(slot.root, ".rsi-staging", id);
@@ -258,7 +259,7 @@ export function createTargetJournal(
     const intent = JSON.parse(row.intentJson) as WriteIntent;
     if (row.payloadVersion !== 1 && !/^tgt-[a-f0-9]{24}$/.test(intent.stageId)) throw blocked();
     assertNoPendingSkill(slot);
-    await claimCoordinator(stateDir, slot, row.action);
+    await claimCoordinator(coordinatorDir, slot, row.action);
     // v1 had no staging journal. A crash or disk drift can leave the receipt
     // bound but still pending, so retry by payload version after backfilling.
     if (row.payloadVersion === 1) {
@@ -337,7 +338,7 @@ export function createTargetJournal(
     let savedBackup = false;
     try {
       if (!dryRun) {
-        await claimCoordinator(stateDir, slot, action);
+        await claimCoordinator(coordinatorDir, slot, action);
         if (!noContentChange) {
           await mkdir(stage, { mode: 0o700 });
           createdStage = true;

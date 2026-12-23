@@ -17,7 +17,7 @@ const cwd = join(root, "client");
 const codex = join(home, "codex");
 const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: home, HOME: home,
   TEMP: home, TMP: home, CODEX_HOME: codex, RSI_EXPERIMENT_DRIVERS_MODULE: path("fixtures/project-drivers.mjs"),
-  RSI_PROJECT_IDLE_MS: "30000" };
+  RSI_PROJECT_LEGACY: "1", RSI_PROJECT_IDLE_MS: "30000" };
 const options = { cwd, env, encoding: "utf8", timeout: 45000, stdio: "pipe" };
 const call = (action, body = {}, ...args) => JSON.parse(execFileSync(process.execPath,
   [bin, "project", action, "--stdin", ...args], { ...options, input: JSON.stringify(body) }));
@@ -189,6 +189,16 @@ try {
   assert.equal(plan.retry_trials, 4);
   assert.equal(plan.can_start, true);
   const request = { ...input, plan_id: plan.plan_id, max_trials: plan.max_trials };
+  const saved = call("save-plan", request);
+  assert.equal(saved.exp_id, "exp_p_" + plan.plan_id);
+  assert.equal(call("show", { exp_id: saved.exp_id }).run_id, null);
+  assert(!existsSync(log), "Saving must not dispatch a trial");
+  const snapshot = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(join(l3, "rsi.db"), { readOnly: true });
+  try {
+    const pending = snapshot.prepare("SELECT state_json FROM rsi_experiments WHERE exp_id=?").get(saved.exp_id);
+    assert(!pending.state_json.includes("Keep totals"));
+    assert.equal(JSON.parse(pending.state_json).project.excerptRefs[0].digest, digest);
+  } finally { snapshot.close(); }
   assert.throws(() => call("start", { ...request, max_trials: 17 }));
   writeFileSync(wait, "");
   const [first, second] = await Promise.all([post("start", request, access), post("start", request, access)]);

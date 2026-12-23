@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync } from "node:fs";
 
 // Keep both entry points on a single report and project UI implementation.
 mkdirSync(new URL("./workbench", import.meta.url), { recursive: true });
@@ -11,3 +11,5 @@ for (const [name, dest] of [["index.html"], ["app.js", "uep.js"], ["style.css", 
     new URL("./workbenches/rsi-experiment/ui/" + dest, import.meta.url),
   );
 }
+
+cpSync(new URL('../../packages/rsi-server/dist/browser/', import.meta.url), new URL('./dist/browser/', import.meta.url), { recursive: true });

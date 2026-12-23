@@ -32,6 +32,8 @@ export interface RsiServerConfig {
   experimentEvalImage?: string;
   /** Codex home whose `auth.json` is copied into each platform eval cell. */
   experimentEvalCodexHome?: string;
+  /** Maximum concurrent repeat trials during experiment evaluation (1..32, default 2). */
+  experimentEvalConcurrency: number;
 }
 
 export interface RsiServerOptions {
@@ -58,12 +60,16 @@ export interface RsiServerOptions {
   experimentModelTimeoutMs?: number;
   experimentEvalImage?: string;
   experimentEvalCodexHome?: string;
+  experimentEvalConcurrency?: number;
+  evalConcurrency?: number;
 }
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 7373;
 const DEFAULT_GC_TTL_DAYS = 30;
 const DEFAULT_GC_INTERVAL_MS = 3_600_000;
+const DEFAULT_EVAL_CONCURRENCY = 2;
+const MAX_EVAL_CONCURRENCY = 32;
 
 function envString(name: string): string | undefined {
   const value = process.env[name];
@@ -96,6 +102,21 @@ function parseIntMin(
   const num = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isInteger(num) || num < min) {
     throw new Error(`${label} must be an integer >= ${min}.`);
+  }
+  return num;
+}
+
+function parseIntRange(
+  raw: string | number | undefined,
+  label: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (raw === undefined) return fallback;
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    throw new Error(`${label} must be an integer from ${min} to ${max}.`);
   }
   return num;
 }
@@ -204,6 +225,29 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     (experimentModelDriver === "codex-cli" ? path.join(os.homedir(), ".codex") : undefined);
   const experimentEvalCodexHome =
     harborProfile || rawCodexHome === undefined ? undefined : path.resolve(rawCodexHome);
+  const rawConcurrency =
+    opts.experimentEvalConcurrency ??
+    opts.evalConcurrency ??
+    envString("RSI_EXPERIMENT_CONCURRENCY") ??
+    envString("RSI_EVAL_CONCURRENCY") ??
+    envString("RSI_HARBOR_CONCURRENCY");
+  const concurrencyLabel =
+    opts.experimentEvalConcurrency !== undefined
+      ? "experimentEvalConcurrency"
+      : opts.evalConcurrency !== undefined
+        ? "evalConcurrency"
+        : envString("RSI_EXPERIMENT_CONCURRENCY") !== undefined
+          ? "RSI_EXPERIMENT_CONCURRENCY"
+          : envString("RSI_EVAL_CONCURRENCY") !== undefined
+            ? "RSI_EVAL_CONCURRENCY"
+            : "RSI_HARBOR_CONCURRENCY";
+  const experimentEvalConcurrency = parseIntRange(
+    rawConcurrency,
+    concurrencyLabel,
+    1,
+    MAX_EVAL_CONCURRENCY,
+    DEFAULT_EVAL_CONCURRENCY,
+  );
   return {
     host,
     port,
@@ -227,5 +271,6 @@ export function resolveConfig(opts: RsiServerOptions = {}): RsiServerConfig {
     experimentModelTimeoutMs,
     ...(experimentEvalImage !== undefined ? { experimentEvalImage } : {}),
     ...(experimentEvalCodexHome !== undefined ? { experimentEvalCodexHome } : {}),
+    experimentEvalConcurrency,
   };
 }

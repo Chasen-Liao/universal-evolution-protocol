@@ -31,7 +31,7 @@ export type RevisionAssigner = (
 ) => number;
 
 export type ListTracesArgs = TracesListRequest;
-export type PullTraceArgs = TracesPullRequest;
+export type PullTraceArgs = TracesPullRequest & { preview?: boolean };
 
 export interface HarnessHookControl {
   install(body: unknown): Promise<HookInstallResponse>;
@@ -61,6 +61,7 @@ export interface HarnessDriver {
   readonly harnessType: HarnessType;
   readonly harnessVersion?: string;
   readonly codexCell?: { version: string; model: string };
+  readonly supportsPreviewPull?: boolean;
   /**
    * List recent on-disk sessions between hook wakes. Codex and Claude Code set this:
    * their transcripts grow during a turn, and Stop / SessionEnd fire only at the end.

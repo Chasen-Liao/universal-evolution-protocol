@@ -27,6 +27,7 @@ import { diagnosticCase } from "../diagnostic-feedback.js";
 import { ATTRIBUTION_PROMPT, attributionReader } from "../diagnostic-attribution.js";
 import { ModelCallError, ModelReplyError, recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import { usage } from "../usage.js";
+import { resolveEvalConcurrency } from "../verification.js";
 import { evaluationUnconfirmed, TrialError, type TrialOutcome } from "../../project/trial-ledger.js";
 
 export interface ReferenceDriverDeps {
@@ -37,6 +38,7 @@ export interface ReferenceDriverDeps {
   model: ExperimentModelClient;
   pollIntervalMs?: number;
   evalTimeoutMs?: number;
+  concurrency?: number;
   /**
    * The platform-side isolated runner. Absent or `backend: null` makes `platform_mirror`
    * fail closed; `target_harness` keeps running through the source adapter.
@@ -409,9 +411,49 @@ async function resolveUnifiedSubject(
   };
 }
 
+interface ConcurrencyGate {
+  active: number;
+  queue: Array<() => void>;
+}
+
+function acquireExperimentSlot(
+  gates: Map<string, ConcurrencyGate>,
+  expId: string,
+  limit: number,
+): Promise<() => void> {
+  const cap = Math.max(1, limit);
+  let gate = gates.get(expId);
+  if (!gate) {
+    gate = { active: 0, queue: [] };
+    gates.set(expId, gate);
+  }
+  const release = () => {
+    const current = gates.get(expId);
+    if (!current) return;
+    const next = current.queue.shift();
+    if (next) {
+      next();
+      return;
+    }
+    current.active = Math.max(0, current.active - 1);
+    if (current.active === 0 && current.queue.length === 0) {
+      gates.delete(expId);
+    }
+  };
+  if (gate.active < cap) {
+    gate.active += 1;
+    return Promise.resolve(release);
+  }
+  return new Promise<() => void>((resolve) => {
+    gate!.queue.push(() => resolve(release));
+  });
+}
+
 async function evaluateCases(
   deps: ReferenceDriverDeps,
   ctx: EvaluateSideContext,
+  concurrency: number,
+  acquireSlot: () => Promise<() => void>,
   agentStateVersion: string,
   subject: EvalSubject | undefined,
   runOne: (detail: CaseDetail, caseId: string, runId: string) => Promise<EvalRunResult>,
@@ -429,8 +471,29 @@ async function evaluateCases(
     if (ctx.onTrial && detail.workspace.some(file => file.truncated || file.encoding === null)) {
       throw new RsiError("unsupported_data", "A project benchmark input exceeds the execution limit.", { phase: "eval" });
     }
-    const runs: SideEvalOutput["case_scores"][number]["runs"] = [];
-    for (let run = 0; run < runsPerCase; run += 1) {
+    const runs = new Array<SideEvalOutput["case_scores"][number]["runs"][number]>(runsPerCase);
+    const outcomes = new Array<TrialOutcome | undefined>(runsPerCase);
+    const errors = new Array<unknown>(runsPerCase);
+    const tokenInputs = new Array<number>(runsPerCase).fill(0);
+    const tokenOutputs = new Array<number>(runsPerCase).fill(0);
+    let commitIndex = 0;
+    let nextRunIndex = 0;
+    let stopCase = false;
+    let workerError: unknown;
+    const flushOutcomes = () => {
+      while (commitIndex < runsPerCase && outcomes[commitIndex] !== undefined) {
+        const index = commitIndex;
+        commitIndex += 1;
+        try {
+          ctx.onTrial?.(outcomes[index]!);
+        } catch (err) {
+          stopCase = true;
+          errors[index] ??= err;
+        }
+      }
+    };
+
+    const runSingleTrial = async (runIndex: number) => {
       // A rerun of the same round must not retrieve the prior candidate's cached job.
       const runId = randomUUID();
       const outcome: TrialOutcome = { trial_id: runId, score: null };
@@ -492,26 +555,37 @@ async function evaluateCases(
         score = clampScore(verdict.score);
         outcome.unrounded_score = Number(verdict.score);
       } catch (error) {
-        if (!ctx.onTrial) throw error;
+        stopCase = true;
+        if (!ctx.onTrial) {
+          errors[runIndex] = error;
+          return;
+        }
         if (outcome.grader_tokens !== undefined) {
           const tokens = error instanceof ModelCallError ? error.metrics?.tokens : undefined;
           outcome.grader_tokens ??= usage(tokens?.input, tokens?.output, tokens?.cached_input) ?? null;
-          ctx.onTrial({ ...outcome, failure: "grading_failed" });
-          throw new TrialError("grading_failed");
+          outcomes[runIndex] = { ...outcome, failure: "grading_failed" };
+          flushOutcomes();
+          errors[runIndex] = new TrialError("grading_failed");
+          return;
         }
         const failure = error instanceof TrialError ? error.reason :
           evaluationUnconfirmed(error) ? "evaluation_unconfirmed" :
           error instanceof RsiError && error.code === "unsupported_data" ? "runtime_mismatch" : "execution_failed";
-        ctx.onTrial({ ...outcome, failure });
-        if (failure === "evaluation_unconfirmed" || error instanceof RsiError) throw error;
-        throw new TrialError(failure);
+        outcomes[runIndex] = { ...outcome, failure };
+        flushOutcomes();
+        errors[runIndex] =
+          failure === "evaluation_unconfirmed" || error instanceof RsiError
+            ? error
+            : new TrialError(failure);
+        return;
       }
-      ctx.onTrial?.({ ...outcome, score, evidence_digest: result.target_evidence_sha256 });
+      outcomes[runIndex] = { ...outcome, score, evidence_digest: result.target_evidence_sha256 };
+      flushOutcomes();
       if (result.tokens !== undefined) {
-        totalInputTokens += result.tokens.input;
-        totalOutputTokens += result.tokens.output;
+        tokenInputs[runIndex] = result.tokens.input;
+        tokenOutputs[runIndex] = result.tokens.output;
       }
-      runs.push({
+      runs[runIndex] = {
         score,
         cost: result.cost_usd ?? null,
         duration_ms: result.duration_ms,
@@ -533,7 +607,48 @@ async function evaluateCases(
           },
         } : {}),
         ...(result.workspace_diff !== undefined ? { workspace_diff: result.workspace_diff } : {}),
+      };
+    };
+
+    const workerCount = Math.max(1, Math.min(concurrency, runsPerCase));
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!stopCase && nextRunIndex < runsPerCase) {
+        const release = await acquireSlot();
+        try {
+          if (stopCase || nextRunIndex >= runsPerCase) break;
+          const runIndex = nextRunIndex;
+          nextRunIndex += 1;
+          await runSingleTrial(runIndex);
+        } catch (err) {
+          stopCase = true;
+          workerError ??= err;
+        } finally {
+          release();
+        }
+      }
+    });
+    const settled = await Promise.allSettled(workers);
+    for (const item of settled) {
+      if (item.status === "rejected") {
+        stopCase = true;
+        workerError ??= item.reason;
+      }
+    }
+    flushOutcomes();
+    const thrown =
+      errors.find((e) => e !== undefined && evaluationUnconfirmed(e)) ??
+      errors.find((e) => e !== undefined) ??
+      workerError;
+    if (thrown !== undefined) throw thrown;
+    if (stopCase || runs.some((r) => r === undefined)) {
+      throw new RsiError("source_unavailable", `Incomplete evaluation for ${caseInput.case_id}.`, {
+        phase: "eval",
       });
+    }
+
+    for (let i = 0; i < runsPerCase; i += 1) {
+      totalInputTokens += tokenInputs[i]!;
+      totalOutputTokens += tokenOutputs[i]!;
     }
     const score =
       Math.round((runs.reduce((sum, run) => sum + run.score, 0) / runs.length) * 100) / 100;
@@ -574,6 +689,7 @@ async function evaluateCases(
 export function createReferenceExperimentDrivers(
   deps: ReferenceDriverDeps,
 ): Partial<ExperimentDrivers> {
+  const experimentGates = new Map<string, ConcurrencyGate>();
   function requireMirror() {
     const mirror = deps.platformMirror;
     if (!mirror?.backend || !mirror.codexHomeSource) {
@@ -659,9 +775,12 @@ export function createReferenceExperimentDrivers(
         ? await resolveUnifiedSubject(deps, ctx, allowPull)
         : undefined;
       const bundle = unified ? null : await resolveSideBundle(deps, ctx, allowPull);
+      const concurrency = resolveEvalConcurrency(ctx, deps.concurrency);
       return evaluateCases(
         deps,
         ctx,
+        concurrency,
+        () => acquireExperimentSlot(experimentGates, ctx.experiment.expId, concurrency),
         unified?.agentStateVersion ?? bundle?.content_sha256 ?? "absent",
         unified?.subject,
         (detail, caseId, runId) =>

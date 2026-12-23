@@ -66,6 +66,8 @@ export function createOpenCodeStack(
       }),
   });
   const driver = new OpenCodeDriver({
+    config,
+    db,
     dbPath: config.opencodeDbPath,
     skillsDir: config.opencodeSkillsDir,
     sourceId: config.sourceId,

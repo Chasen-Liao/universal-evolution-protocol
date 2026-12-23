@@ -2780,6 +2780,9 @@ function createWorkbench() {
     }
   });
   return {
+    selectWorkspace(id) {
+      return select({ selected_source_id: id, selected_exp_id: null }, "target");
+    },
     assistantRound() {
       return waiting ? undefined : displayedRound(state?.active_experiment);
     },

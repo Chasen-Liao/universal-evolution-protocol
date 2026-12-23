@@ -78,7 +78,9 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
       watchParentPid = parsedPid;
     }
     const portText = flag(flags, "port");
+    let onIdle: (() => void) | undefined;
     const started = await startRsiServer({
+      onIdle: () => onIdle?.(),
       localProject: localBinding(process.env),
       ...(flag(flags, "host") !== undefined ? { host: flag(flags, "host") } : {}),
       ...(portText !== undefined ? { port: Number(portText) } : {}),
@@ -101,11 +103,12 @@ export async function runCli(argv: string[], io: CliIo = consoleIo): Promise<num
         process.off("SIGTERM", stop);
         resolve();
       };
+      onIdle = stop;
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
-      if (watchParentPid !== undefined || started.project) {
+      if (watchParentPid !== undefined) {
         watchdog = setInterval(() => {
-          if ((watchParentPid !== undefined && !isProcessAlive(watchParentPid)) || started.project?.readyToExit()) stop();
+          if (!isProcessAlive(watchParentPid)) stop();
         }, 1_000);
         watchdog.unref();
       }

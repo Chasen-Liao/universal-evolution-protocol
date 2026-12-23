@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import type { WorkbenchRequest, WorkbenchResponse } from "@prismshadow/penguin-server/plugin";
 import { projectConnections } from "./projects.js";
@@ -8,6 +9,8 @@ import { projectConnections } from "./projects.js";
 // Penguin injects the host described by this workbench's manifest. Keep the
 // required surface small so the bridge and the test host use the same contract.
 interface ExperimentHost {
+  localConsole?: L3Config;
+  concurrency?: number;
   dataPaths(scope: "agent"): { stateDir: string };
   createSession(options: {
     approvalMode: "deny-all";
@@ -708,6 +711,7 @@ async function callL3Json(
   const headers: Record<string, string> = {
     authorization: `Bearer ${cfg.console_token}`,
     accept: "application/json",
+    ...(/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.l3_url) ? { "x-uep-client": "workbench" } : {}),
   };
   let bodyStr: string | undefined;
   if (method !== "GET" && method !== "HEAD" && method !== "DELETE") {
@@ -764,6 +768,9 @@ function publicConnectionView(resolved: ResolvedConfig) {
 }
 
 interface EmbeddedStackHandle {
+  openLocalBrowser?: () => Promise<void>;
+  chooseProject?: () => Promise<string[] | null>;
+  settings?: () => { concurrency?: number };
   up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   acquireLease?: (clientId: string) => void;
   releaseLease?: (clientId: string) => void;
@@ -772,7 +779,7 @@ interface EmbeddedStackHandle {
 async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null> {
   const g = globalThis as Record<string, unknown>;
   const existing = g.__PENGUIN_RSI_WORKBENCH_STACK__;
-  if (isPlainObject(existing) && typeof existing.up === "function") {
+  if (isPlainObject(existing) && typeof existing.up === "function" && typeof existing.openLocalBrowser === "function") {
     return existing as unknown as EmbeddedStackHandle;
   }
   const home = os.homedir();
@@ -816,16 +823,15 @@ async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null
   ) => Promise<Record<string, unknown>>;
   for (const filePath of candidates) {
     try {
-      await lstat(filePath);
-      const normalized = filePath.replace(/\\/g, "/");
-      const fileUrl = normalized.startsWith("/") ? `file://${normalized}` : `file:///${normalized}`;
-      const mod = await dynamicImport(fileUrl);
+      // Penguin 热更新后，同一路径的旧模块仍可能在宿主缓存中。
+      const mod = await dynamicImport(pathToFileURL(await realpath(filePath)).href);
       if (typeof mod.stackServiceFor === "function") {
         const svc = (
-          mod.stackServiceFor as (cfg: { getGroup: () => Record<string, unknown> }) => EmbeddedStackHandle
+          mod.stackServiceFor as (cfg: { get: () => Record<string, unknown> }) => EmbeddedStackHandle
         )({
-          getGroup: () => ({}),
+          get: () => isPlainObject(existing) && typeof existing.settings === "function" ? existing.settings() : {},
         });
+        if (!svc.openLocalBrowser) continue;
         g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
         return svc;
       }
@@ -866,6 +872,8 @@ export default {
         // Only address sessions created by this workbench instance. A client must never
         // be able to pass an arbitrary project session ID to run() or sessionResult().
         const projects = projectConnections();
+        const reviewed = new Map<string, string>();
+        const pageSelections = new Map<string, UiSelection>();
         const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
 
         async function assistant(route: string, body: unknown): Promise<WorkbenchResponse> {
@@ -964,9 +972,54 @@ export default {
                   ? (request.headers as Record<string, string>)
                   : {};
 
+                const page = headers["x-uep-client"];
+                const pageId = page && /^[a-zA-Z0-9_-]{8,96}$/.test(page) ? page : undefined;
+                const readSelection = () => pageId ? pageSelections.get(pageId) : readSafeJsonFile(selectionFile);
+                if (host.localConsole) {
+                  if (route === "/connection" || route === "/connection/use-local") {
+                    const connection = publicConnectionView({ config: host.localConsole, source: "local_handoff", error: null });
+                    return { status: 200, body: { ok: true, connection } };
+                  }
+                  if (/^\/(assistant|connection|stack)(\/|$)/.test(route) || route === "/sessions/ingest") {
+                    return errorResponse(403, "permission_denied", "This operation requires the Penguin host.");
+                  }
+                }
                 if (request.method === "POST" &&
                     (route === "/assistant/send" || route === "/assistant/result")) {
                   return assistant(route, request.body);
+                }
+
+                if (request.method === "POST" && route === "/stack/open-browser") {
+                  if (!isPlainObject(request.body) || Object.keys(request.body).length) {
+                    return errorResponse(400, "invalid_request", "只支持打开本机工作台。");
+                  }
+                  try {
+                    const stack = await resolveEmbeddedStackService();
+                    if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
+                    await stack.openLocalBrowser();
+                    return { status: 200, body: { ok: true } };
+                  } catch {
+                    return errorResponse(502, "browser_unavailable", "未能打开浏览器，请检查本机 RSI 服务和默认浏览器。");
+                  }
+                }
+
+                if (route === "/workspaces/choose" && request.method === "POST") {
+                  if (host.localConsole || !isPlainObject(request.body) || Object.keys(request.body).length) {
+                    return errorResponse(403, "permission_denied", "请通过 Penguin 的系统目录选择器添加项目。");
+                  }
+                  const connection = await resolveL3Config(stateDir);
+                  if (connection.source === "saved" || connection.source === "env" || connection.disconnected) {
+                    return errorResponse(409, "not_local", "请先在连接设置中切换到本机 RSI。");
+                  }
+                  try {
+                    const stack = await resolveEmbeddedStackService();
+                    if (!stack?.chooseProject) return errorResponse(503, "picker_unavailable", "当前插件未加载目录选择器。请完全退出 Penguin 后重新打开。");
+                    const sources = await stack.chooseProject();
+                    if (sources && pageId) stack.acquireLease?.(pageId);
+                    return { status: 200, body: { cancelled: sources === null, sources: sources ?? [] } };
+                  } catch {
+                    return errorResponse(502, "workspace_failed", "未能添加项目。请检查目录权限；若刚更新插件，请完全退出 Penguin 后重新打开。");
+                  }
                 }
 
                 if (route === "/projects" || route.startsWith("/projects/")) {
@@ -1102,7 +1155,7 @@ export default {
                       "Selection body must be an object.",
                     );
                   }
-                  const prevRaw = await readSafeJsonFile(selectionFile);
+                  const prevRaw = await readSelection();
                   const prev: UiSelection = isPlainObject(prevRaw) ? (prevRaw as UiSelection) : {};
                   const next: UiSelection = {
                     ...prev,
@@ -1139,14 +1192,46 @@ export default {
                         }
                       : {}),
                   };
-                  await writeAtomicJsonFile(selectionFile, next, 0o600);
+                  if (pageId) {
+                    pageSelections.delete(pageId);
+                    if (pageSelections.size >= 128) pageSelections.delete(pageSelections.keys().next().value!);
+                    pageSelections.set(pageId, next);
+                  } else await writeAtomicJsonFile(selectionFile, next, 0o600);
                   return { status: 200, body: { ok: true, selection: next } };
                 }
 
-                const resolved = await resolveL3Config(stateDir);
+                const resolved: ResolvedConfig = host.localConsole
+                  ? { config: host.localConsole, source: "local_handoff", error: null }
+                  : await resolveL3Config(stateDir);
+
+                if (request.method === "GET" && route === "/workspaces") {
+                  const local = !resolved.disconnected && (!resolved.source || resolved.source === "local_handoff");
+                  const result = { local, picker: local && !host.localConsole, workspaces: [] as Array<{
+                    id: string; name: string; driver: string; tree: string;
+                  }> };
+                  if (!local || !resolved.config) return { status: 200, body: result };
+                  const registry = path.join(process.env.RSI_SERVER_HOME?.trim() || path.dirname(resolveLocalHandoffPath()), "adapter-bindings.json");
+                  const stat = await lstat(registry).catch(() => null);
+                  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 4194304 || (process.platform !== "win32" &&
+                      (stat.uid !== process.getuid?.() || (stat.mode & 0o077)))) return { status: 200, body: result };
+                  const file = await readSafeJsonFile(registry);
+                  if (!isPlainObject(file) || !Array.isArray(file.bindings)) return { status: 200, body: result };
+                  const response = await callL3Json(resolved.config, "GET", "/sources", { timeoutMs: STATE_TIMEOUT_MS }).catch(() => null);
+                  if (response?.status !== 200 || !isPlainObject(response.payload) || !Array.isArray(response.payload.sources)) {
+                    return errorResponse(503, "local_unavailable", "暂时无法读取项目，请检查本机 RSI 服务。");
+                  }
+                  const allowed = new Set(response.payload.sources.filter(isPlainObject).map(s => s.source_id));
+                  for (const item of file.bindings) {
+                    if (!isPlainObject(item) || !allowed.has(item.source_id) || typeof item.source_id !== "string" ||
+                        typeof item.project_root !== "string" || typeof item.worktree_id !== "string" ||
+                        typeof item.driver !== "string" || !["codex", "claude_code", "opencode"].includes(item.driver)) continue;
+                    result.workspaces.push({ id: item.source_id, name: path.basename(item.project_root), driver: item.driver, tree: item.worktree_id });
+                  }
+                  return { status: 200, body: result };
+                }
 
                 if (request.method === "GET" && route === "/state") {
-                  const selRaw = await readSafeJsonFile(selectionFile);
+                  const selRaw = await readSelection();
                   const selection: UiSelection = isPlainObject(selRaw)
                     ? (selRaw as UiSelection)
                     : {};
@@ -1386,6 +1471,8 @@ export default {
                 }
                 const cfg = resolved.config;
 
+                const reviewKey = (source: string, session: string) => createHash("sha256")
+                  .update(JSON.stringify([cfg.l3_url, cfg.console_token, pageId, source, session])).digest("hex");
                 // Sources
                 let match: RegExpMatchArray | null;
                 if (
@@ -1545,7 +1632,7 @@ export default {
                       "Request body must be a JSON object.",
                     );
                   }
-                  const selRaw = await readSafeJsonFile(selectionFile);
+                  const selRaw = await readSelection();
                   const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
                   const rawSourceId =
                     typeof request.body.source_id === "string" && request.body.source_id.trim() !== ""
@@ -1707,8 +1794,11 @@ export default {
                 }
 
                 if (request.method === "POST" && route === "/sync") {
+                  if (host.localConsole || process.env.RSI_WORKBENCH_BATCH_SYNC !== "1" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.l3_url)) {
+                    return { status: 200, body: { ok: true, synced_sessions: 0, session_ids: [], skipped: "not_authorized" } };
+                  }
                   try {
-                    const selRaw = await readSafeJsonFile(selectionFile);
+                    const selRaw = await readSelection();
                     const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
                     const sourcesRes = await callL3Json(cfg, "GET", "/sources", {
                       timeoutMs: STATE_TIMEOUT_MS,
@@ -1878,7 +1968,16 @@ export default {
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
-                  return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
+                  const response = await forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
+                  const session = isPlainObject(response.body) ? response.body.session : undefined;
+                  if (response.status === 200 && isPlainObject(session) && typeof session.preview_digest === "string" &&
+                      session.source_id === decodeURIComponent(sourceId) && session.session_id === decodeURIComponent(sessionId)) {
+                    const key = reviewKey(session.source_id, session.session_id);
+                    reviewed.delete(key);
+                    if (reviewed.size >= 512) reviewed.delete(reviewed.keys().next().value!);
+                    reviewed.set(key, session.preview_digest);
+                  }
+                  return response;
                 }
 
                 if (
@@ -1926,7 +2025,20 @@ export default {
 
                 // Experiments
                 if (request.method === "POST" && (route === "/experiments" || route === "/verifications")) {
-                  return forwardL3(cfg, "POST", route, { body: request.body });
+                  let body = request.body;
+                  if (isPlainObject(body) && body.concurrency === undefined && body.eval_concurrency === undefined &&
+                      resolved.source === "local_handoff") {
+                    const embedded = (globalThis as Record<string, unknown>).__PENGUIN_RSI_WORKBENCH_STACK__ as EmbeddedStackHandle | undefined;
+                    const concurrency = host.localConsole ? host.concurrency : embedded?.settings?.().concurrency;
+                    if (concurrency !== undefined) body = { ...body, concurrency };
+                  }
+                  if (isPlainObject(body) && typeof body.source_id === "string" && Array.isArray(body.seed_session_ids)) {
+                    const source = body.source_id;
+                    const refs = body.seed_session_ids.map(session_id => ({ session_id,
+                      digest: typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined }));
+                    return forwardL3(cfg, "POST", route, { body: { ...body, seed_previews: refs.some(ref => ref.digest) ? refs : undefined } });
+                  }
+                  return forwardL3(cfg, "POST", route, { body });
                 }
                 if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|verify|resume|cancel|report)$/))) {
                   const id = decodeAndEncodeSeg(match[1]!);

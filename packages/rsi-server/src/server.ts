@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
 import { createHash } from "node:crypto";
+import { createServer } from "node:net";
 import {
   dockerBackend,
   hostCodexBackend,
@@ -26,8 +27,15 @@ import { createReferenceExperimentDrivers } from "./experiments/drivers/referenc
 import { createCodexModelClient, createExperimentModelClient } from "./experiments/model/client.js";
 import { backfillExperimentSplits } from "./experiments/backfill.js";
 import { recoverInterruptedRuns } from "./experiments/recovery.js";
-import { ProjectLifetime, type LocalBinding } from "./project/lifecycle.js";
+import {
+  DEFAULT_IDLE_MS,
+  DEFAULT_LEASE_TTL_MS,
+  DEFAULT_RELEASE_GRACE_MS,
+  ProjectLifetime,
+  type LocalBinding,
+} from "./project/lifecycle.js";
 import { createRsiApp } from "./http/app.js";
+import { bearerToken } from "./http/gate.js";
 import {
   acquireServerLock,
   loadOrCreateAdminToken,
@@ -38,11 +46,20 @@ import { ProofKeyStore } from "./proof/key-store.js";
 import { loadOrCreateMasterKey } from "./service/crypto.js";
 import { startRevisionGc, type GcRunResult, type RevisionGcHandle } from "./service/gc.js";
 import { RsiIngestService } from "./service/ingest.js";
+import { hashRsiToken, tokensEqual } from "./service/keys.js";
 import { RsiBlobStore } from "./store/blob-store.js";
 import { RsiRepo } from "./store/repo.js";
 
+export interface ManagedLifecycleConfig {
+  idleMs?: number;
+  leaseTtlMs?: number;
+  releaseGraceMs?: number;
+}
+
 export interface StartRsiServerOptions extends RsiServerOptions {
   localProject?: LocalBinding;
+  managed?: boolean | ManagedLifecycleConfig;
+  onIdle?: () => void;
   now?: () => Date;
   experimentDrivers?: Partial<ExperimentDrivers>;
   experimentAlgorithms?: Readonly<Record<string, Partial<ExperimentDrivers>>>;
@@ -51,6 +68,7 @@ export interface StartRsiServerOptions extends RsiServerOptions {
 
 export interface RunningRsiServer {
   project?: ProjectLifetime;
+  lifetime: ProjectLifetime;
   url: string;
   host: string;
   port: number;
@@ -88,8 +106,41 @@ function listen(server: ListeningServer): Promise<void> {
   });
 }
 
+async function allocateLoopbackPort(host: string): Promise<number> {
+  const socket = createServer();
+  await new Promise<void>((resolve, reject) => {
+    socket.once("error", reject);
+    socket.listen(0, host, () => resolve());
+  });
+  const address = socket.address();
+  await new Promise<void>((resolve, reject) => {
+    socket.close((err) => (err ? reject(err) : resolve()));
+  });
+  if (address === null || typeof address === "string") {
+    throw new Error("rsi-server did not allocate a TCP port");
+  }
+  return address.port;
+}
+
+function isPollingOrPassiveConsoleRoute(method: string, pathname: string): boolean {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  if (pathname.endsWith("/targets/list") || pathname.endsWith("/targets/pull")) return true;
+  if (
+    pathname.endsWith("/project/status") ||
+    pathname.endsWith("/project/show") ||
+    pathname.endsWith("/project/disconnect") ||
+    pathname.endsWith("/project/connect")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<RunningRsiServer> {
-  const config = resolveConfig(opts);
+  const resolved = resolveConfig(opts);
+  const config = resolved.port === 0
+    ? { ...resolved, port: await allocateLoopbackPort(resolved.host) }
+    : resolved;
   if (opts.localProject && config.host !== "127.0.0.1") throw new Error("Local projects require loopback.");
   if (config.harborProfile && opts.experimentDrivers) {
     throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
@@ -102,6 +153,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
   let gc: RevisionGcHandle | undefined;
   let eventBus: RunEventBus | undefined;
   let experiments: ExperimentEngine | undefined;
+  let lifecycleWatchdog: ReturnType<typeof setInterval> | undefined;
   try {
     sweepHarborHomes(config.dataDir);
     db = openRsiDatabase(path.join(config.dataDir, "rsi.db"));
@@ -134,6 +186,8 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     let experimentDrivers = opts.experimentDrivers;
     let projectReady = true;
     let cell: { image: string; version: string } | undefined;
+    const usedDriversModule =
+      experimentDrivers === undefined ? config.experimentDriversModule : undefined;
     if (experimentDrivers === undefined && config.experimentDriversModule !== undefined) {
       const named = await loadNamedExperimentDrivers(config.experimentDriversModule, {
         dataDir: config.dataDir,
@@ -185,25 +239,108 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
         codexVersion: config.harborProfile.codexVersion,
       },
       diagnosticPolicy: config.diagnosticPolicy,
+      evalConcurrency: config.experimentEvalConcurrency,
     });
+    const runtimeInfo = {
+      ready: projectReady && experiments.stageAvailability().auto,
+      runner: usedDriversModule ? "custom" : "platform_mirror",
+      provider: config.experimentModelUrl ? "openai-compatible" : "custom",
+      model_id: config.experimentModel ?? "custom",
+      ...experiments.runtimeProfile(),
+      ...(cell && { codex_version: cell.version }),
+      endpoint: config.experimentModelUrl && new URL(config.experimentModelUrl).host,
+      revision:
+        config.harborProfile?.revision ??
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              config.experimentModelUrl,
+              config.experimentModelDriver,
+              config.experimentEvalImage,
+              cell,
+              usedDriversModule,
+              usedDriversModule &&
+                fs.existsSync(usedDriversModule) &&
+                fs.statSync(usedDriversModule).mtimeMs,
+            ]),
+          )
+          .digest("hex"),
+    };
+    const clock = () => now().getTime();
+    const managedCfg: ManagedLifecycleConfig =
+      typeof opts.managed === "object" && opts.managed !== null ? opts.managed : {};
+    const rawIdleMs = Number(
+      managedCfg.idleMs ??
+        process.env.RSI_STACK_IDLE_MS ??
+        process.env.RSI_PROJECT_IDLE_MS ??
+        DEFAULT_IDLE_MS,
+    );
+    const idleMs = Number.isSafeInteger(rawIdleMs) && rawIdleMs >= 100 ? rawIdleMs : DEFAULT_IDLE_MS;
+    const rawLeaseTtlMs = Number(
+      managedCfg.leaseTtlMs ?? process.env.RSI_LEASE_TTL_MS ?? DEFAULT_LEASE_TTL_MS,
+    );
+    const leaseTtlMs =
+      Number.isSafeInteger(rawLeaseTtlMs) && rawLeaseTtlMs >= 100
+        ? rawLeaseTtlMs
+        : DEFAULT_LEASE_TTL_MS;
+    const rawGraceMs = Number(
+      managedCfg.releaseGraceMs ?? process.env.RSI_RELEASE_GRACE_MS ?? DEFAULT_RELEASE_GRACE_MS,
+    );
+    const releaseGraceMs =
+      Number.isSafeInteger(rawGraceMs) && rawGraceMs >= 50 ? rawGraceMs : DEFAULT_RELEASE_GRACE_MS;
+
+    const managedEnabled = Boolean(
+      opts.localProject || opts.managed || process.env.RSI_MANAGED_STACK === "1",
+    );
+
     const project = opts.localProject
-      ? new ProjectLifetime(opts.localProject, () => experiments!.hasActiveRuns(),
-        {
-          ready: projectReady && experiments.stageAvailability().auto,
-          runner: config.experimentDriversModule ? "custom" : "platform_mirror",
-          provider: config.experimentModelUrl ? "openai-compatible" : "custom",
-          model_id: config.experimentModel ?? "custom",
-          ...experiments.runtimeProfile(),
-          ...(cell && { codex_version: cell.version }),
-          endpoint: config.experimentModelUrl && new URL(config.experimentModelUrl).host,
-          revision: config.harborProfile?.revision ?? createHash("sha256").update(JSON.stringify([
-            config.experimentModelUrl, config.experimentModelDriver, config.experimentEvalImage, cell,
-            config.experimentDriversModule, config.experimentDriversModule && fs.statSync(config.experimentDriversModule).mtimeMs,
-          ])).digest("hex"),
-        })
+      ? new ProjectLifetime(
+          opts.localProject,
+          () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+          runtimeInfo,
+          clock,
+          { leaseTtlMs, releaseGraceMs, sharedStack: false },
+        )
       : undefined;
+    const lifetime =
+      project ??
+      new ProjectLifetime(
+        {
+          instance: "",
+          projectId: "default_project",
+          sourceId: "",
+          name: "",
+          idleMs,
+        },
+        () => experiments!.hasActiveRuns() || repo.hasPendingRuns(),
+        runtimeInfo,
+        clock,
+        { leaseTtlMs, releaseGraceMs, sharedStack: true },
+      );
+
+    const isAuthorizedManagedCaller = (authHeader: string | null): boolean => {
+      const secret = bearerToken(authHeader ?? undefined);
+      if (!secret) return false;
+      if (tokensEqual(secret, adminToken)) return true;
+      const row = repo.findTokenByHash(hashRsiToken(secret));
+      return (
+        !!row &&
+        row.role === "console" &&
+        !row.revokedAt &&
+        row.scopes.includes("experiment:read") &&
+        (row.expiresAt === null || Date.parse(row.expiresAt) > clock())
+      );
+    };
+
     const app = createRsiApp({
+      browserOrigin:
+        config.host === "127.0.0.1" && !project && config.port
+          ? `http://127.0.0.1:${config.port}`
+          : undefined,
+      browserLease: managedEnabled ? (client, release) => lifetime.lease(client, release) : undefined,
       project,
+      lifetime: managedEnabled ? lifetime : undefined,
+      projectRuntime: managedEnabled ? runtimeInfo : undefined,
       codexModel,
       harborProfileRevision: config.harborProfile?.revision,
       repo,
@@ -219,6 +356,61 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       experiments,
       now,
     });
+
+    if (managedEnabled) {
+      const rawFetch = app.fetch.bind(app);
+      const wrappedFetch: typeof app.fetch = async (request, env, executionCtx) => {
+        let pathname = "/";
+        try {
+          pathname = new URL(request.url, "http://127.0.0.1").pathname;
+        } catch {
+          pathname = "/";
+        }
+        if (
+          config.host === "127.0.0.1" &&
+          request.method === "POST" &&
+          (pathname === "/stack/heartbeat" || pathname === "/stack/release")
+        ) {
+          if (request.headers.get("origin")) {
+            return new Response(null, { status: 403 });
+          }
+          if (!isAuthorizedManagedCaller(request.headers.get("authorization"))) {
+            return Response.json(
+              { error: { code: "unauthorized", message: "A valid Bearer token is required." } },
+              { status: 401 },
+            );
+          }
+          const body = (await request.clone().json().catch(() => null)) as {
+            clientId?: unknown;
+          } | null;
+          const clientId = typeof body?.clientId === "string" ? body.clientId.trim() : "";
+          if (!clientId || !/^[\w:-]{1,128}$/.test(clientId)) {
+            return Response.json(
+              { error: { code: "invalid_body", message: "clientId is required." } },
+              { status: 400 },
+            );
+          }
+          lifetime.lease(clientId, pathname === "/stack/release");
+          return Response.json({ ok: true });
+        }
+        if (
+          pathname.startsWith("/console/v1/") &&
+          !(project && pathname.startsWith("/console/v1/project/")) &&
+          !isPollingOrPassiveConsoleRoute(request.method, pathname)
+        ) {
+          const fromBrowser =
+            Boolean(request.headers.get("origin")) ||
+            Boolean(request.headers.get("x-uep-page")) ||
+            Boolean(request.headers.get("x-uep-client"));
+          return lifetime.use(() => Promise.resolve(rawFetch(request, env, executionCtx)), {
+            cli: !fromBrowser && isAuthorizedManagedCaller(request.headers.get("authorization")),
+          });
+        }
+        return rawFetch(request, env, executionCtx);
+      };
+      app.fetch = wrappedFetch;
+    }
+
     gc = startRevisionGc({
       repo,
       ingest,
@@ -240,9 +432,14 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const gcHandle = gc;
     const bus = eventBus;
     const expEngine = experiments;
-    const close = async () => {
+    const close = async (idle = false) => {
       if (closed) return;
+      if (idle && managedEnabled && lifetime.activeLeaseCount() > 0) return;
       closed = true;
+      if (lifecycleWatchdog !== undefined) {
+        clearInterval(lifecycleWatchdog);
+        lifecycleWatchdog = undefined;
+      }
       gcHandle.stop();
       bus.closeAll();
       await expEngine.flushActiveRuns();
@@ -257,6 +454,30 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       }
       releaseServerLock(config.dataDir);
     };
+
+    if (managedEnabled) {
+      const watchIdle = () => {
+        if (closed) return;
+        if (!lifetime.readyToExit() || lifetime.activeLeaseCount() > 0) return;
+        if (opts.onIdle) {
+          if (lifecycleWatchdog !== undefined) {
+            clearInterval(lifecycleWatchdog);
+            lifecycleWatchdog = undefined;
+          }
+          if (lifetime.activeLeaseCount() > 0) {
+            lifecycleWatchdog = setInterval(watchIdle, 100);
+            lifecycleWatchdog.unref();
+            return;
+          }
+          opts.onIdle();
+          return;
+        }
+        void close(true);
+      };
+      lifecycleWatchdog = setInterval(watchIdle, 100);
+      lifecycleWatchdog.unref();
+    }
+
     return {
       url,
       host: config.host,
@@ -265,10 +486,14 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
       dataDir: config.dataDir,
       app,
       project,
+      lifetime,
       runGcNow: () => gcHandle.runOnce(),
       close,
     };
   } catch (err) {
+    if (lifecycleWatchdog !== undefined) {
+      clearInterval(lifecycleWatchdog);
+    }
     gc?.stop();
     eventBus?.closeAll();
     if (http !== undefined) {
@@ -365,6 +590,7 @@ function createDefaultExperimentDrivers(
     benchmarks: deps.benchmarks,
     model,
     codexCell,
+    concurrency: config.experimentEvalConcurrency,
     platformMirror: {
       stateDir: config.dataDir,
       backend,
@@ -379,6 +605,7 @@ function createDefaultExperimentDrivers(
     model,
     ingest: deps.ingest,
     now: deps.now,
+    concurrency: config.experimentEvalConcurrency,
     fallback: reference,
   });
   const algorithms = createBuiltinExperimentAlgorithms({

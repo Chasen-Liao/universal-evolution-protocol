@@ -60,6 +60,69 @@ const projectViews = (() => {
     }
   }
 
+  const drivers = { codex: "Codex", claude_code: "Claude Code", opencode: "OpenCode" };
+  let choosing = false;
+
+  async function workspaces(signal, added = []) {
+    const hint = field("workspace-hint");
+    const list = field("workspace-list");
+    const picker = field("choose-workspace");
+    list.replaceChildren();
+    picker.hidden = true;
+    hint.textContent = "正在读取已授权的项目…";
+    try {
+      const result = await api("/workspaces", { signal });
+      if (signal.aborted) return;
+      picker.hidden = !result.picker;
+      const groups = new Map();
+      for (const item of result.workspaces) {
+        if (!groups.has(item.tree)) groups.set(item.tree, []);
+        groups.get(item.tree).push(item);
+      }
+      hint.textContent = !result.local ? "请先在连接设置中切换到本机 RSI，或使用下方的接入码。"
+        : groups.size ? "选择项目下的来源，查看它的 Skill 和会话。"
+        : result.picker ? "选择项目目录即可查看已有的 Skill，无需历史会话。"
+        : "暂无已授权的项目。请从本机工作台启动器选择目录。";
+      const rows = [...groups.values()];
+      const recent = row => row.some(item => added.includes(item.id));
+      rows.sort((a, b) => Number(recent(b)) - Number(recent(a)));
+      list.innerHTML = rows.map(row => {
+        const { name, tree } = row[0];
+        const duplicate = rows.some(other => other !== row && other[0].name === name);
+        const buttons = row.map(({ id, driver }) => {
+          const active = state?.selection?.selected_source_id === id;
+          const suffix = row.filter(item => item.driver === driver).length > 1 ? ` · ${esc(id.slice(-6))}` : "";
+          return `<button type="button" class="btn" data-workspace="${esc(id)}" aria-pressed="${active}">${esc(drivers[driver])}${suffix}${active ? " · 当前" : ""}</button>`;
+        });
+        return `<div class="uep-project"><div class="between"><h3>${esc(name)}${duplicate ? ` · ${esc(tree.slice(-6))}` : ""}</h3>${recent(row) ? '<span class="muted">已选择</span>' : ""}</div><div class="row">${buttons.join("")}</div></div>`;
+      }).join("");
+      if (added.length && !rows.some(recent)) error("未找到新项目的来源，请检查本机连接后重试。");
+    } catch (err) {
+      if (!signal.aborted) {
+        hint.textContent = err.message;
+        picker.hidden = !embedded;
+      }
+    }
+  }
+
+  async function choose() {
+    if (choosing || !current) return;
+    const { signal } = current;
+    const picker = field("choose-workspace");
+    choosing = picker.disabled = true;
+    picker.textContent = "正在选择并连接项目…";
+    error("");
+    try {
+      const result = await api("/workspaces/choose", { body: {} });
+      if (!signal.aborted && !result.cancelled) await workspaces(signal, result.sources);
+    } catch (err) {
+      if (!signal.aborted) error(err.message);
+    } finally {
+      choosing = picker.disabled = false;
+      picker.textContent = "＋ 选择本机项目目录";
+    }
+  }
+
   function clear() {
     current?.abort();
     current = selected = null;
@@ -77,10 +140,13 @@ const projectViews = (() => {
     host.hidden = field("project-back").hidden = !id;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
-    if (!id) return list();
-    selected = id;
     current = new AbortController();
     const { signal } = current;
+    if (!id) {
+      field("project-legacy").open = false;
+      return Promise.all([list(), workspaces(signal)]);
+    }
+    selected = id;
     const root = sharedRoot(host, true);
     try {
       if (!globalThis.UEPWorkbench) await import("./uep.js");
@@ -112,6 +178,20 @@ const projectViews = (() => {
       void list(true);
     });
     field("project-back").onclick = () => open();
+    field("choose-workspace").onclick = choose;
+    field("workspace-list").onclick = async ev => {
+      const button = ev.target.closest("button[data-workspace]");
+      if (!button || actionPending || choosing || !current) return;
+      const { signal } = current;
+      const id = button.dataset.workspace;
+      selectedSessionKeys.clear();
+      selectedTraceTurns.clear();
+      sessionsSkillFilter = "";
+      await canvasView.selectWorkspace(id);
+      if (signal.aborted) return;
+      if (state?.selection?.selected_source_id === id && state.session) dialog.close();
+      else error("未能连接所选来源，请检查本机服务后重试。");
+    };
     const bin = "plugins/node_modules/@penguinharness/rsi-experiment-workbench/dist/uep-rsi.js";
     const command = navigator.platform?.startsWith("Win")
       ? 'node "$(if ($env:PENGUIN_HOME) { $env:PENGUIN_HOME } else { "$HOME/.penguin/data" })/' + bin + '" project open --penguin'

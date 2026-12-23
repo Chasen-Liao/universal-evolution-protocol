@@ -15,7 +15,11 @@
 
 ## 在 Penguin 中接入本机项目
 
-1. 在 **UEP工作台 → 本机项目** 复制命令，在目标目录执行。插件内置 Node.js 24+ 使用的项目命令。已有新版 UEP CLI 时也可以执行 `uep-rsi project open --penguin`。只查看进度和分数时添加 `--read-only`。
+在 **UEP工作台 → 本机项目** 点击 **选择本机项目目录**，用系统目录选择器授权。点击项目下的 Codex、Claude Code 或 OpenCode 即可查看对应来源的 Skill 和会话。取消选择不会新增授权。
+
+### 使用旧版接入码
+
+1. 在 **本机项目 → 使用接入码连接（兼容模式）** 复制命令，在目标目录执行。插件内置 Node.js 24+ 使用的项目命令。已有新版 UEP CLI 时也可以执行 `uep-rsi project open --penguin`。只查看进度和分数时添加 `--read-only`。
 2. 将 90 秒内有效的一次性接入码粘贴回同一台机器上的工作台。接入码只交给请求人，不写进日志、工单或报告。连接绑定到兑换它的页面，最长一小时。断开、刷新页面或项目服务重启后需重新接入。
 3. 按相对路径选择 Skill 和参考片段，核对题集、执行环境及预算。打开项目和预览计划均不会启动评测。可在 **运行记录** 中按目录查看、暂停或继续同一条记录。恢复前会重新核对版本和预算，结果未确认的调用不会重发。
 4. 如需导入已有题集，在目标目录将命令末尾的 `project open --penguin` 改为 `project import --dir 题集目录`，回到工作台刷新。项目进度、记录和回滚由本机项目服务保存。CLI、Penguin 和可选的浏览器入口使用相同实验编号。断开连接不会取消任务。
@@ -43,7 +47,7 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 2. 工作台从 `workbench-handoff.json`（由 `penguin rsi up` 写入）或 Agent 工作台 state 中已保存的 `l3-config.json` 读取配置 — **凭据仅留在服务端**，iframe 不接触 Token。
 3. 非本机 L3 地址须使用 `https://`。
 
-工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。关闭自动启动后，最后一个客户端释放租约或租约到期时，插件会等待 5 秒再检查。若仍有实验运行，会推迟停栈。
+工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。开启自动启动时，插件会保持本机栈运行。关闭自动启动后，最后一个客户端释放租约或租约到期时，L3 会等待 5 秒再停止托管栈。若仍有实验运行，会推迟停栈。
 
 ## 选择目标范围
 

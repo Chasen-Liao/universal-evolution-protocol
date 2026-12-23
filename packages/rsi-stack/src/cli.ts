@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { openBrowser, chooseWorkspace } from "./browser.js";
 import { runProjectCommand } from "./project.js";
 import type { Command } from "commander";
 import {
@@ -199,14 +200,46 @@ function attachStackSubcommand(
 }
 
 export function registerRsiStackCommands(program: Command, io?: RsiStackIo): void {
+  program.command("legacy")
+    .description("Inspect offline legacy databases; optionally archive non-executable history")
+    .option("--archive", "Import history only, never old credentials or live bindings")
+    .action(async ({ archive }: { archive?: boolean }) => {
+      const { legacyProjects } = await import("./legacy.js");
+      out(io).write(JSON.stringify(await legacyProjects(effects(io).homedir(), archive)) + "\n");
+    });
+  attachStackSubcommand(program, "open", "Start the local stack and open its workbench in a browser",
+    cmd => cmd.option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker")
+      .option("--concurrency <count>", "Parallel evaluation trials for new experiments (1..32, default 2)"),
+    async (flags, ioRef) => {
+      const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
+      if (!opts) return setExit(ioRef, 2);
+      try {
+        if (flags.choose && flags.cwd) throw new Error("Choose only one directory source.");
+        const concurrency = flags.concurrency === undefined ? undefined : Number(flags.concurrency);
+        if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)) {
+          err(ioRef).write("--concurrency must be an integer from 1 to 32.\n");
+          return setExit(ioRef, 2);
+        }
+        const cwd = flags.choose ? await chooseWorkspace() : flags.cwd;
+        if (flags.choose && !cwd) return;
+        const result = await rsiUp({ ...opts, managed: true, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
+        await openBrowser(result, concurrency);
+        out(ioRef).write(flags.json ? '{"ok":true}\n' : 'Opened the local UEP workbench.\n');
+      } catch {
+        err(ioRef).write("Unable to open the local UEP workbench. Check the stack status and local handoff.\n");
+        setExit(ioRef, 1);
+      }
+    }, io);
   program.command("project <action>")
-    .description("Manage a local project (open, catalog, preview, plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
+    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())
+    .option("--legacy", "Use the dedicated Codex project service")
+    .option("--driver <driver>", "Local project source: codex, claude_code or opencode")
     .option("--dir <directory>", "Official or Harbor benchmark directory for import")
     .option("--stdin", "Read the JSON request from stdin")
     .option("--read-only", "Open a metadata and scores-only Workbench link")
     .option("--penguin", "Issue a one-use UEP Workbench pairing code on this computer")
-    .action(async (action: string, flags: { cwd: string; dir?: string; stdin?: boolean; readOnly?: boolean; penguin?: boolean }) => {
+    .action(async (action: string, flags: { cwd: string; legacy?: boolean; driver?: string; dir?: string; stdin?: boolean; readOnly?: boolean; penguin?: boolean }) => {
       try {
         let input: Record<string, unknown> = {};
         if (flags.stdin) {
@@ -218,7 +251,10 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
           if (action !== "open") throw new Error("--read-only requires project open.");
           input.read_only = true;
         }
+        const driver = flags.driver;
+        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode") throw new Error("Invalid project driver.");
         const result = await runProjectCommand({
+          legacy: flags.legacy, driver: driver || undefined,
           action, input, cwd: flags.cwd, penguin: flags.penguin, benchmarkDir: flags.dir,
           serverBin: io?.serverBin, adapterBin: io?.adapterBin,
         }, effects(io));

@@ -41,13 +41,13 @@ import { readHarborFeedback } from "./harbor-feedback.js";
 import { harborTargetRun, type RecordedToolAction } from "./harbor-evidence.js";
 import { TrialError, type TrialFailure } from "../../project/trial-ledger.js";
 import { usage } from "../usage.js";
+import { resolveEvalConcurrency } from "../verification.js";
 import { ModelReplyError, recordedModelJson, type ExperimentModelClient } from "../model/client.js";
 import { collectDiagnosticCases } from "./builtin-algorithms.js";
 import { diagnosisPrompt, summarizeDiagnoseInput } from "./reference.js";
 import { attributionReader } from "../diagnostic-attribution.js";
 import { withHarborHome, type HarborProfile } from "./harbor-profile.js";
 
-const DEFAULT_CONCURRENCY = 2;
 const POLL_INTERVAL_MS = 1_000;
 const MAX_AGENT_MSG_CHARS = 1_500;
 
@@ -206,14 +206,16 @@ function harborReasoningEffort(thinking: string): string {
   return "low";
 }
 
-function resolveConcurrency(explicit?: number): number {
-  if (explicit !== undefined && Number.isInteger(explicit) && explicit >= 1) return explicit;
-  const raw = process.env.RSI_HARBOR_CONCURRENCY;
-  if (raw !== undefined && /^\d+$/.test(raw.trim())) {
-    const n = Number(raw.trim());
-    if (n >= 1 && n <= 32) return n;
-  }
-  return DEFAULT_CONCURRENCY;
+function resolveConcurrency(
+  explicit?: number,
+  ctx?: Parameters<ExperimentDrivers["evaluateSide"]>[0],
+  parallelHoldout = false,
+): { total: number; perSide: number } {
+  const total = resolveEvalConcurrency(ctx, explicit);
+  if (!parallelHoldout) return { total, perSide: total };
+  if (total <= 1) return { total: 1, perSide: 1 };
+  const perSide = ctx?.side === "baseline" ? Math.ceil(total / 2) : Math.floor(total / 2);
+  return { total, perSide: Math.max(1, perSide) };
 }
 
 async function defaultRunHarborJob(
@@ -714,7 +716,7 @@ export function createHarborExperimentDrivers(
   const now = deps.now ?? (() => new Date());
   const bin = deps.harborBin ?? process.env.RSI_HARBOR_BIN ?? "harbor";
   const harborBin = deps.profile && /[\\/]/.test(bin) ? path.resolve(bin) : bin;
-  const concurrency = resolveConcurrency(deps.concurrency);
+  const holdoutTails = new Map<string, Promise<void>>();
   const runJob = deps.runHarborJob ?? ((input: HarborJobRunInput) =>
     deps.profile
       ? withHarborHome(deps.dataDir, deps.profile, (env, cwd) => defaultRunHarborJob(input, env, cwd))
@@ -794,12 +796,18 @@ export function createHarborExperimentDrivers(
         taskEntries.push({ path: resolvedTaskDir });
       }
 
+      const parallelHoldout = ctx.splitName === "holdout" && Boolean(plan || deps.profile);
+      const { total: totalConcurrency, perSide: jobConcurrency } = resolveConcurrency(
+        deps.concurrency,
+        ctx,
+        parallelHoldout,
+      );
       const jobConfig: HarborJobConfig = {
         schema_version: 1,
         job_name: jobName,
         jobs_dir: jobsRoot,
         n_attempts: ctx.experiment.runsPerCase,
-        n_concurrent_trials: concurrency,
+        n_concurrent_trials: jobConcurrency,
         quiet: true,
         environment: {
           type: "docker",
@@ -981,9 +989,25 @@ export function createHarborExperimentDrivers(
       }
 
       let exitCode: number;
+      const execJob = () => runJob({ configPath: jobConfigPath, jobDir, config: jobConfig, harborBin,
+        onPoll: async () => { if (ctx.onTrial || ctx.onCaseDone) await scan(false); } });
       try {
-        const result = await runJob({ configPath: jobConfigPath, jobDir, config: jobConfig, harborBin,
-          onPoll: async () => { if (ctx.onTrial || ctx.onCaseDone) await scan(false); } });
+        let result: HarborJobRunResult;
+        if (parallelHoldout && totalConcurrency === 1) {
+          const prev = holdoutTails.get(ctx.experiment.expId) ?? Promise.resolve();
+          let release!: () => void;
+          const tail = new Promise<void>(resolve => { release = resolve; });
+          holdoutTails.set(ctx.experiment.expId, tail);
+          try {
+            await prev.catch(() => undefined);
+            result = await execJob();
+          } finally {
+            release();
+            if (holdoutTails.get(ctx.experiment.expId) === tail) holdoutTails.delete(ctx.experiment.expId);
+          }
+        } else {
+          result = await execJob();
+        }
         exitCode = result.exitCode;
       } catch (error) {
         await scan(true);

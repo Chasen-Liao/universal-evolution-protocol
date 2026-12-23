@@ -24,6 +24,19 @@ Default loopback URLs: L3 `http://127.0.0.1:7373`, L2 `http://127.0.0.1:7374`. D
 
 ---
 
+## Local workbench
+
+```sh
+uep-rsi open --choose --concurrency 2
+uep-rsi open --cwd /path/to/project
+```
+
+`open` starts or reuses the loopback stack and opens the default browser. Use `--choose` to ask the desktop for a directory. The standalone page omits the Penguin assistant. The launch link expires after 90 seconds and is single-use. Do not log or share it.
+
+Set `--concurrency` to an integer from 1 to 32. The default is 2. The limit applies across both sides of the same blind comparison. Each side still runs every repeat. A runner can impose a lower resource limit. Server operators can set `RSI_EXPERIMENT_CONCURRENCY` before launch.
+
+`uep-rsi legacy` inventories stopped project databases in the default home without starting services. `uep-rsi legacy --archive` stores non-executable historical snapshots in the existing offline default server database. The archive excludes the token table and source credentials. It does not grant access, resume runs, or activate old write receipts. Keep the original projects.
+
 ## Project mode
 
 Use Node 24+ and a build containing `uep-rsi project`. Run from the target directory or pass `--cwd PATH`. With an uninstalled checkout, replace `uep-rsi` with `node /absolute/path/to/uep/packages/rsi-stack/dist/bin.js`. The [external Skill](../../skills/uep/SKILL.md) uses the same implementation. [中文操作指南](project-workbench.zh.md).
@@ -37,7 +50,7 @@ uep-rsi project import --dir ./suite
 uep-rsi project status
 ```
 
-The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Launches are serialized per real worktree and Codex home. A project adapter has no background capture, legacy Skill push or automatic hook installation.
+The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code` or `--driver opencode` for an authorized non-Codex workspace. Existing dedicated Codex projects and `--legacy` retain the original project service. A project adapter has no background capture, legacy Skill push or automatic hook installation.
 
 With `--penguin`, enter the single-use `connection_code` under **UEP Workbench → 本机项目** within 90 seconds. Pair on the same computer and OS account. Combine with `--read-only` for observation. Only the redeeming page sees that connection, for up to an hour. Reloading the page or restarting the service requires a fresh code. Disconnecting leaves the run intact. The project runtime in the installed plugin can be used without a global CLI. Copy the command from the project picker.
 
@@ -48,7 +61,8 @@ Pass a JSON object via `--stdin` for structured input. The CLI supplies the actu
 | `open`, `catalog`, `status` | Start or reuse services for open and catalog. Status probes existing services only. Catalog defaults to exact directory, supports `range=tree` and one-based `page`. |
 | `preview` | Supply `session_id` and the same range. Inspect locally before selecting any text. |
 | `plan`, `draft` | Supply `scope`, `target_id`, the catalog `version` to reject changes since selection, up to 12 `excerpts` references, and optional `benchmark_id`, `runs_per_case` (2–50), `candidate` text. A draft cannot start. Candidate text requests comparison only. For a generated, read-only benchmark run, request `"diagnostic_policy": "observe"` in both plan and start. |
-| `start` | Submit the identical selection plus the approved `plan_id` and `max_trials`. The latter caps scored trials, excluding model calls for diagnosis and generation. Repeating the same confirmed plan returns its existing run. |
+| `save-plan` | Save a runnable selection for review without dispatching trials or storing excerpt text. `concurrency` is independent of `runs_per_case`. |
+| `start` | Submit the saved `exp_id` or the identical selection plus the approved `plan_id` and `max_trials`. The latter caps scored trials, excluding model calls for diagnosis and generation. Repeating the same confirmed plan returns its existing run. |
 | `show`, `pause`, `resume`, `cancel`, `review` | Supply `exp_id`. Cancel permanently ends only a paused run, preserving all finished scores. Resume checks the frozen inputs and completed trial count before continuing. Unknown outcomes after a crash are never replayed automatically. |
 | `apply`, `rollback` | Submit `exp_id` and the corresponding `confirm` from a fresh review after separate user approval. Only the selected project's `SKILL.md` can change. |
 | `stop` | Request shutdown when idle or paused. Closing a tab leaves active work running. Idle services normally retire after ten minutes. |

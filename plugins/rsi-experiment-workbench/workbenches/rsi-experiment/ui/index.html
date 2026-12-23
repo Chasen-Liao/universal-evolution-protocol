@@ -188,6 +188,7 @@
        <div class="row push">
         <button id="running" class="pill live" hidden></button>
         <button class="flat" data-action="open-projects" aria-label="本机项目" title="本机项目"><i data-icon="terminal"></i><span class="desktop">本机项目</span></button>
+        <button class="flat" data-action="open-browser" aria-label="在浏览器中打开" title="在浏览器中打开本机工作台"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6m0-6L10 14m0-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></svg><span class="desktop">在浏览器中打开</span></button>
         <button class="flat" data-workbench-action="history" aria-label="运行记录" title="运行记录"><i data-icon="history"></i><span class="desktop">运行记录</span></button>
         <span class="rule"></span>
         <button id="theme" class="tool" title="切换主题" aria-label="切换主题"><i data-icon="moon"></i></button>
@@ -294,20 +295,28 @@
         </div>
       </div>
       <div id="project-picker" class="config-form stack">
+        <p id="workspace-hint" class="muted" role="status">正在读取已授权的项目…</p>
+        <div id="workspace-list" class="stack"></div>
+        <button type="button" id="choose-workspace" class="primary" hidden>＋ 选择本机项目目录</button>
         <div id="project-list" class="stack"></div>
-        <p>在目标目录运行以下命令，或让该目录中的 UEP Skill 获取 Penguin 接入码。</p>
-        <pre id="project-command"></pre>
-        <small class="muted">需 Node.js 24 或更高版本。已安装 UEP CLI 时也可用 <code>uep-rsi project open --penguin</code>。</small>
-        <p class="muted">接入码 90 秒内有效，仅用一次。添加 <code>--read-only</code> 可只读接入。当前页面可在一小时内查看项目，重新加载页面后需重新接入。</p>
-        <form id="project-connect" class="stack">
-          <label class="label">接入码
-            <input id="project-code" type="password" autocomplete="off" spellcheck="false" required maxlength="64" />
-          </label>
-          <div class="config-footer">
-            <button type="button" id="copy-project" class="btn">复制命令</button>
-            <button type="submit" class="primary">接入项目</button>
+        <details id="project-legacy">
+          <summary>使用接入码连接（兼容模式）</summary>
+          <div class="stack">
+            <p>在目标目录运行以下命令，或让该目录中的 UEP Skill 获取 Penguin 接入码。</p>
+            <pre id="project-command"></pre>
+            <small class="muted">需 Node.js 24 或更高版本。已安装 UEP CLI 时也可用 <code>uep-rsi project open --penguin</code>。</small>
+            <p class="muted">接入码 90 秒内有效，仅用一次。添加 <code>--read-only</code> 可只读接入。当前页面可在一小时内查看项目，重新加载页面后需重新接入。</p>
+            <form id="project-connect" class="stack">
+              <label class="label">接入码
+                <input id="project-code" type="password" autocomplete="off" spellcheck="false" required maxlength="64" />
+              </label>
+              <div class="config-footer">
+                <button type="button" id="copy-project" class="btn">复制命令</button>
+                <button type="submit" class="primary">接入项目</button>
+              </div>
+            </form>
           </div>
-        </form>
+        </details>
       </div>
       <p id="project-error" class="callout error" role="alert" hidden></p>
       <div id="project-host" hidden></div>
@@ -633,9 +642,9 @@
         <form method="dialog"><button class="flat">关闭</button></form>
       </div>
       <div class="config-form stack">
-        <p class="muted">在目标目录中使用 UEP Skill，接入后可在这里选择本机 Codex 会话、确认预算和审阅报告。</p>
+        <p class="muted">直接选择本机目录，或把下面的指令发给项目里的 Agent。</p>
         <label class="label">项目指令
-          <textarea id="project-instruction" readonly rows="4" class="mono">$uep 请在当前目录执行 project open --penguin，给我一次性接入码。我会在 Penguin 的 UEP工作台里选择 Skill 和会话。先不要运行实验或写回。</textarea>
+          <textarea id="project-instruction" readonly rows="4" class="mono">$uep 请在当前目录查看项目可用的 Skill 和会话列表，帮我设计实验。先不要读取会话正文、运行实验或写回。</textarea>
         </label>
         <div class="config-footer">
           <button type="button" class="btn" data-action="copy-project-instruction">复制项目指令</button>

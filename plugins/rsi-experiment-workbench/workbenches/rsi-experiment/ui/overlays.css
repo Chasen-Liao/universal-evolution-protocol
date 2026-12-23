@@ -63,7 +63,15 @@
     width: min(1120px, calc(100vw - 24px));
   }
   #project-error { margin: 0 22px 20px }
-  #project-command { overflow-wrap: anywhere }
+  #project-command { overflow-wrap: anywhere; white-space: pre-wrap }
+  #workspace-list:empty, #project-list:empty { display: none }
+  #workspace-list .uep-project { padding: 14px; border-radius: 12px; background: var(--tint); border: 1px solid var(--line) }
+  #workspace-list .row { gap: 8px; flex-wrap: wrap }
+  #workspace-list button[aria-pressed="true"] { border-color: var(--accent) }
+  #choose-workspace { width: 100%; min-height: 42px }
+  #project-legacy { border-top: 1px solid var(--line); padding-top: 14px }
+  #project-legacy summary { cursor: pointer; color: var(--sub); font-size: 13px }
+  #project-legacy[open] summary { margin-bottom: 14px }
   #page .panel:has(> #verification-host), #page .panel:has(> #project-history) { margin-bottom: 16px }
   #page .panel:has(> #project-history) + h2 { margin-bottom: 12px }
   .uep-project {
