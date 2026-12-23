@@ -68,8 +68,6 @@ export function mountProjectRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps, pro
     });
   }));
 
-  // Serialize only short state transitions. Driver work runs independently of this lock.
-  let transition = Promise.resolve();
   app.post(prefix + "/:action", async c => {
     const rawAction = c.req.param("action") ?? "";
     const action = rawAction === "save" || rawAction === "save_plan" ? "save-plan" : rawAction;
@@ -183,23 +181,12 @@ export function mountProjectRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps, pro
           throw new ConsoleError(409, "binding_conflict", "Project adapter identity changed.");
         }
       }
-      const perform = () => projectOperation({ deps, auth, source, query, runtime }, action, body);
-      if (!["save-plan", "start", "resume", "cancel", "apply", "rollback"].includes(action)) return c.json(await perform());
-      const result = transition.then(async () => {
-        // The preceding selection may have taken long enough for a grant to expire or be revoked.
+      const checkSession = () => {
         if (session && (sessions.get(key) !== session || session.expires <= now().getTime())) {
           throw new ConsoleError(401, "unauthorized", "Workbench session expired.");
         }
-        await authenticate(c, async () => {});
-        const current = c.get("consoleAuth");
-        if (current.projectId !== auth.projectId || current.agentId !== auth.agentId ||
-            !auth.scopes.every(s => current.scopes.includes(s))) {
-          throw new ConsoleError(403, "permission_denied", "Reopen with current permissions.");
-        }
-        return perform();
-      });
-      transition = result.then(() => {}, () => {});
-      return c.json(await result);
+      };
+      return c.json(await projectOperation({ deps, auth, source, query, runtime, checkSession }, action, body));
     });
   });
 }

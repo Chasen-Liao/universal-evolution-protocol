@@ -19,6 +19,7 @@ interface Context {
   auth: ConsoleAuthContext;
   source: RsiSourceRow;
   query: ProjectQuery;
+  checkSession?: () => void;
   runtime: ProjectLifetime["runtime"];
 }
 
@@ -267,6 +268,7 @@ async function serializeOperation<T>(ctx: Context, work: () => Promise<T>): Prom
   transitions.set(repo, locks);
   const next = (locks.get(source) ?? Promise.resolve()).then(() => {
     const { auth } = ctx;
+    ctx.checkSession?.();
     const token = repo.getToken(auth.token.tokenId);
     if (!token || token.revokedAt || (token.expiresAt !== null && !(Date.parse(token.expiresAt) > ctx.deps.now().getTime())) ||
         token.projectId !== auth.projectId || (token.agentId ?? null) !== auth.agentId ||

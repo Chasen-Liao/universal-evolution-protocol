@@ -563,7 +563,8 @@ describe("harbor compatibility layer", () => {
     });
 
     if (local) {
-      auth.scopes = [...auth.scopes, "project:publish", "project:preview"];
+      auth.scopes = [...auth.scopes, "project:publish", "project:preview", "project:run"];
+      repo.insertToken({ ...auth.token, scopes: [...auth.scopes], tokenHash: "fixture-token-hash" });
       const scope = "project_" + "a".repeat(64);
       const target_id = "skill:" + v0.name;
       const version = { digest: v0.content_sha256, binding_id: v0.name, generation: 1 };
