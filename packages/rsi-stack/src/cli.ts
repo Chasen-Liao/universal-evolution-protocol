@@ -200,6 +200,13 @@ function attachStackSubcommand(
 }
 
 export function registerRsiStackCommands(program: Command, io?: RsiStackIo): void {
+  program.command("legacy")
+    .description("Inspect offline legacy databases; optionally archive non-executable history")
+    .option("--archive", "Import history only, never old credentials or live bindings")
+    .action(async ({ archive }: { archive?: boolean }) => {
+      const { legacyProjects } = await import("./legacy.js");
+      out(io).write(JSON.stringify(await legacyProjects(effects(io).homedir(), archive)) + "\n");
+    });
   attachStackSubcommand(program, "open", "Start the local stack and open its workbench in a browser",
     cmd => cmd.option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker"),
     async (flags, ioRef) => {
