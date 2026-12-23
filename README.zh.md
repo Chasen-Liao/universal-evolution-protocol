@@ -72,7 +72,7 @@ pnpm build
 
 ### 从当前项目改进一份 Skill
 
-在 Penguin 的 **UEP工作台 → 本机项目** 复制命令，在目标目录执行并输入返回的一次性接入码。插件已内置项目命令。使用已构建的仓库也可运行 `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project`。省略 `--penguin` 可从浏览器查看同一个项目。只看进度和分数时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
+在 Penguin 的 **UEP 工作台设置** 中选择 **选择本机项目**。如需旧版专用项目连接，在 **UEP工作台 → 本机项目** 复制命令，在目标目录执行并输入返回的一次性接入码。插件已内置项目命令。使用已构建的仓库也可运行 `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project`。省略 `--penguin` 可从浏览器查看同一个项目。只看进度和分数时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
 
 ### 1. PenguinHarness（UEP工作台）
 
@@ -84,11 +84,13 @@ pnpm build
 
 ### 2. 独立运行（无需 Penguin 主服务）
 
+构建后可双击 `packages/rsi-stack/UEP Workbench.command`（macOS）或 `UEP Workbench.cmd`（Windows）。也可以在 Penguin 设置中点击 **在浏览器中打开工作台**。独立页面不加载 Penguin 助手。浏览器链接包含一次性凭据，不要分享。详见[选择项目与设置并发](docs/rsi/project-workbench.zh.md)。
+
 [早期独立运行指南（归档）](docs/rsi/archive/standalone-v1.zh.md)包含五个包的独立构建、路由权限、升级和验证步骤。
 
 ```bash
 pnpm --filter '@prismshadow/rsi-stack...' build
-node packages/rsi-stack/dist/bin.js up --no-install-hooks
+node packages/rsi-stack/dist/bin.js open --choose --concurrency 2
 node packages/rsi-stack/dist/bin.js status
 ```
 
