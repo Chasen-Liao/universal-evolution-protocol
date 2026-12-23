@@ -87,6 +87,7 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
       !existsSync(path.join(dir, "instance.json"))) {
     return sharedProject(options, fx, project, codexHome, start, unavailable);
   }
+  if (options.driver && options.driver !== "codex") throw new Error("Dedicated project connections support Codex only.");
   if (!start && !existsSync(dir)) return unavailable();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
