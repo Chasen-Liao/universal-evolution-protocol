@@ -1603,3 +1603,22 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
     expect(harness.files.get(lockPath)).toBe("66666\n");
   });
 });
+
+it('round trips explicit source selection and null experiment in disconnected state', async () => {
+  const { dir, main } = makeHandler();
+  vi.stubEnv('PENGUIN_RSI_HANDOFF_FILE', path.join(dir, 'absent'));
+  vi.stubEnv('PENGUIN_RSI_CONSOLE_TOKEN', '');
+  vi.stubEnv('PENGUIN_RSI_L3_URL', '');
+  const selection = { selected_source_id: 'codex:report:abc', selected_exp_id: null };
+  const saved = await main.handle(req({ method: 'POST', path: '/workbench/selection', body: selection }));
+  expect(saved.body).toEqual({ ok: true, selection });
+  const samples: number[] = [];
+  for (let n = 0; n < 20; n++) {
+    const start = performance.now();
+    const state = await main.handle(req({}));
+    samples.push(performance.now() - start);
+    expect(state.body).toMatchObject({ configured: false, selection, session: null, sources: [], benchmarks: [],
+      experiments: [], active_experiment: null, active_source_targets: [], recent_sessions: [] });
+  }
+  console.info('Disconnected state handler P95 (ms)', samples.sort((a,b) => a-b)[18]);
+});
