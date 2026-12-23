@@ -68,7 +68,14 @@ import {
   conflict, evaluateProject, markdown, PauseRequested, projectBundle, projectComplete,
   evaluationPlan, projectLosses, projectPlan, trialBudget, type EvaluationPlan, type ProjectPlan,
 } from "../project/evaluation.js";
-import { evidenceDigest, prepareVerification, verificationPolicy, type VerificationMode } from "./verification.js";
+import {
+  evidenceDigest,
+  parseEvalConcurrency,
+  prepareVerification,
+  resolveEvalConcurrency,
+  verificationPolicy,
+  type VerificationMode,
+} from "./verification.js";
 import { verificationProgress, verificationReport } from "../project/report.js";
 import { assertTaskDigests } from "../project/checks.js";
 import { RunEventBus, type RunEventRecord } from "./events.js";
@@ -164,6 +171,7 @@ export interface ExperimentDrivers {
     baseBinding?: BindingVersion;
     candidateBinding?: CandidateBinding;
     baseAsset?: TargetAsset;
+    concurrency?: number;
     onCaseDone?: (caseId: string, score: number) => void;
     /** One terminal observation. It is never a substitute for the complete side result. */
     onTrial?: (outcome: TrialOutcome) => void;
@@ -281,6 +289,7 @@ export interface ExperimentState {
   split?: BenchmarkSplit;
   target_trigger_cases?: string[];
   strict_skill?: boolean;
+  concurrency?: number;
 }
 
 export interface CaseRunWorkspaceDiff {
@@ -342,6 +351,7 @@ export interface ExperimentEngineDeps {
   codexModel?: string;
   isolatedHarbor?: { model: string; codexVersion?: string };
   diagnosticPolicy?: DiagnosticPolicy;
+  evalConcurrency?: number;
 }
 
 const MAX_RUNS_PER_CASE = 50;
@@ -1105,7 +1115,7 @@ export class ExperimentEngine {
     const row = this.assertExperimentOwned(auth, expId);
     const state = this.stateOf(row);
     const current = state.rounds[round];
-    if (!current || state.project) throw new ConsoleError(404, "not_found", "Round not found.");
+    if (!current || (state.project && round !== 1)) throw new ConsoleError(404, "not_found", "Round not found.");
     const plan = evaluationPlan(row, round);
     const split = state.split ?? await this.deps.benchmarks.readSplit(row.projectId, row.benchmarkId);
     const run = this.deps.repo.listRoundRuns(expId, round).at(-1);
@@ -1113,16 +1123,19 @@ export class ExperimentEngine {
     const stage = events?.findLast(e => e.event === "stage.started")?.data;
     const archived = run && plan ? state.superseded?.[run.runId] : undefined;
     const status = this.isPausing(expId) && run?.status === "running" ? "pausing" : run?.status ?? "pending";
-    const review = auth.scopes.includes("experiment:run");
+    const review = auth.scopes.includes("experiment:run") && (!state.project || auth.scopes.includes("project:preview"));
     const report = verificationReport(plan ?? { split }, current, archived, row.runsPerCase, review ? "review" : "summary");
     return {
       ...report,
       exp_id: expId, round, run_id: run?.runId, status, result: current.status, error: run?.error?.code,
       stage: stage?.stage, attempt: stage?.attempt,
       pause_reason: status === "paused" ? events?.at(-1)?.data.reason : undefined,
-      mode: state.verification_mode ?? "manual", benchmark_id: row.benchmarkId, runs_per_case: row.runsPerCase,
+      mode: state.verification_mode ?? (state.project ? state.project.comparison ? "comparison" : "evolve" : "manual"), benchmark_id: row.benchmarkId, runs_per_case: row.runsPerCase,
+      ...((plan?.concurrency ?? state.concurrency) !== undefined
+        ? { concurrency: plan?.concurrency ?? state.concurrency }
+        : {}),
       completed: plan?.completed, max_trials: plan?.limit, gate: current.gate_status, reasons: review ? current.gate_reasons ?? [] : [],
-      proof_issued: !!current.verification_proof, applied: !!current.deployed,
+      proof_issued: !!(current.verification_proof || current.target_proof_ref), applied: !!current.deployed && !state.project?.rolledBack,
     };
   }
 
@@ -1139,6 +1152,8 @@ export class ExperimentEngine {
       operation?: TargetOperationType;
       eval_environment?: EvalEnvironment;
       runs_per_case?: number;
+      concurrency?: number;
+      eval_concurrency?: number;
       runtime?: Partial<ProofRuntime>;
       gate_policy?: GatePolicy;
       algorithm?: string;
@@ -1162,6 +1177,10 @@ export class ExperimentEngine {
         "runs_per_case must be an integer from 2 to 50.",
       );
     }
+    const concurrency = parseEvalConcurrency(
+      body.concurrency ?? body.eval_concurrency,
+      project?.concurrency,
+    );
     if (benchmark.split.diagnostic.length === 0 || benchmark.split.holdout.length === 0) {
       throw new ConsoleError(
         409,
@@ -1205,7 +1224,7 @@ export class ExperimentEngine {
       if (identity.skillName !== identity.bindingId || body.skill_bundle !== undefined) {
         throw new ConsoleError(409, "unsupported_capability", "Unsupported scoped experiment.");
       }
-      const pulled = await pullScopedSkill(this.deps.adapterClient, source, identity, project?.target.version, "experiment", project ? auth.projectId : undefined);
+      const pulled = await pullScopedSkill(this.deps.adapterClient, source, identity, project?.target.version, "experiment", project ? project.worktreeId ?? auth.projectId : undefined);
       initialBinding = pulled.binding_version;
     }
     let seededSkillBundle: SkillBundle | undefined;
@@ -1257,6 +1276,7 @@ export class ExperimentEngine {
     }
     const state: ExperimentState = {
       algorithm,
+      ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
       project,
       ...(body.verification_mode ? { verification_mode: body.verification_mode } : {}),
@@ -1364,6 +1384,10 @@ export class ExperimentEngine {
 
   diagnosticPolicy(): DiagnosticPolicy {
     return this.deps.diagnosticPolicy ?? "auto";
+  }
+
+  evalConcurrency(row?: RsiExperimentRow, round?: number): number {
+    return resolveEvalConcurrency(row ? { experiment: row, round } : undefined, this.deps.evalConcurrency);
   }
 
   listAlgorithms(): Array<{ name: string; stages: Record<ExperimentStage, boolean> }> {
@@ -1926,7 +1950,7 @@ export class ExperimentEngine {
     if (plan && (target.scope !== plan.target.scope || target.targetId !== plan.target.target_id)) conflict();
     try {
       return await pullScopedSkill(this.deps.adapterClient, source, target, plan?.target.version ?? expected,
-        "experiment", plan ? exp.projectId : undefined);
+        "experiment", plan ? plan.worktreeId ?? exp.projectId : undefined);
     } catch (error) {
       // Only discovery is safe to retry. Never replay a submitted evaluation on disconnect.
       if (plan && exp.status === "running" && error instanceof RsiError && error.code === "source_unavailable") {
@@ -2218,7 +2242,7 @@ export class ExperimentEngine {
       // Reuse the original signed request so L2 can reconcile it under its lock.
       if (!this.deps.repo.targetWriteProofs(key)) {
         if (targetInfo.scope !== "default") {
-          await pullScopedSkill(this.deps.adapterClient, source, targetInfo, baseBinding, "publish", state.project ? row.projectId : undefined);
+          await pullScopedSkill(this.deps.adapterClient, source, targetInfo, baseBinding, "publish", state.project ? state.project.worktreeId ?? row.projectId : undefined);
         } else if (row.state.strict_skill) {
           await this.pullStrictSkill(row, source, baseBinding, "publish");
         }
@@ -2866,7 +2890,7 @@ export class ExperimentEngine {
       }
     }
     const baseEval = plan ? (await evaluateProject(this.requireDriver(exp, "evaluateSide"),
-      { experiment: exp, source, cases: diagCases }, roundState, "diagnose_eval",
+      { experiment: exp, source, cases: diagCases, concurrency: this.evalConcurrency(exp, roundState.round) }, roundState, "diagnose_eval",
       () => this.isPausing(exp.expId), emit)).baseline! : await this.requireDriver(exp, "evaluateSide")({
       experiment: exp,
       source,
@@ -2877,6 +2901,7 @@ export class ExperimentEngine {
       skillBundle: roundState.base_bundle ?? seededBundle,
       ...(roundState.base_binding ? { baseBinding: roundState.base_binding } : {}),
       ...(roundState.base_asset ? { baseAsset: roundState.base_asset } : {}),
+      concurrency: this.evalConcurrency(exp, roundState.round),
       onCaseDone: (caseId, score) => {
         emit("case.completed", {
           round: roundState.round,
@@ -3086,7 +3111,7 @@ export class ExperimentEngine {
     const plan = evaluationPlan(exp, roundState.round);
     const evaluateProposal = async () => {
       const cases = benchmark.cases.filter(c => split.diagnostic.includes(c.case_id));
-      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"), { experiment: exp, source, cases },
+      const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"), { experiment: exp, source, cases, concurrency: this.evalConcurrency(exp, roundState.round) },
         roundState, "propose", () => this.isPausing(exp.expId), emit);
       roundState.diagnostic_candidate = result.candidate;
     };
@@ -3263,6 +3288,7 @@ export class ExperimentEngine {
         baseBinding,
         candidateBinding,
         baseAsset: effectiveBaseAsset,
+        concurrency: this.evalConcurrency(exp, roundState.round),
       });
       return;
     }
@@ -3428,6 +3454,7 @@ export class ExperimentEngine {
       skillBundle: proposed.skill_bundle,
       baseBinding,
       candidateBinding,
+      concurrency: this.evalConcurrency(exp, roundState.round),
     });
   }
 
@@ -3550,6 +3577,7 @@ export class ExperimentEngine {
         ? { candidateBinding: roundState.candidate_binding }
         : {}),
       ...(roundState.base_asset !== undefined ? { baseAsset: roundState.base_asset } : {}),
+      concurrency: this.evalConcurrency(exp, roundState.round),
       onCaseDone: (caseId, score) => {
         emit("case.completed", { round: roundState.round, stage: "holdout_eval", side, case_id: caseId, score });
         this.assertNotPaused(exp.expId);
@@ -3561,7 +3589,7 @@ export class ExperimentEngine {
     let candOut: SideEvalOutput;
     if (plan) {
       const result = await evaluateProject(this.requireDriver(exp, "evaluateSide"),
-        { experiment: exp, source, cases: holdoutCases }, roundState, "holdout_eval",
+        { experiment: exp, source, cases: holdoutCases, concurrency: this.evalConcurrency(exp, roundState.round) }, roundState, "holdout_eval",
         () => this.isPausing(exp.expId), emit);
       baseOut = result.baseline!;
       candOut = result.candidate!;
@@ -3883,6 +3911,7 @@ export class ExperimentEngine {
     const algorithm = textOrUndefined(raw.algorithm);
     return {
       ...(algorithm !== undefined ? { algorithm } : {}),
+      ...(typeof raw.concurrency === "number" ? { concurrency: raw.concurrency } : {}),
       ...(raw.project ? { project: raw.project } : {}),
       ...(raw.verification_mode ? { verification_mode: raw.verification_mode } : {}),
       ...(raw.verifications ? { verifications: raw.verifications } : {}),
@@ -4063,6 +4092,7 @@ export class ExperimentEngine {
         : {}),
       eval_environment: row.evalEnvironment,
       runs_per_case: row.runsPerCase,
+      ...(state.concurrency !== undefined ? { concurrency: state.concurrency } : {}),
       runtime: row.runtime,
       gate_policy: row.gatePolicy,
       algorithm: this.algorithmOf(row),
@@ -4070,7 +4100,9 @@ export class ExperimentEngine {
       split,
       current_round: row.currentRound,
       status: row.status,
-      ...(state.verification_mode ? { verification_mode: state.verification_mode } : {}),
+      ...(state.project ? { verification_mode: state.project.comparison ? "comparison" :
+        state.project.recovery?.policy === "observe" ? "observe" : "evolve" }
+        : state.verification_mode ? { verification_mode: state.verification_mode } : {}),
       ...(state.seeded_skill_bundle ? { seeded_skill: true } : {}),
       ...(state.seed_session_ids?.length ? { seed_session_ids: state.seed_session_ids } : {}),
       rounds: roundSummaries,

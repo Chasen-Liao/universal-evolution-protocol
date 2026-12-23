@@ -16,6 +16,7 @@ export type ProjectTarget = ProjectCatalog["targets"][number];
 
 /** The approved trial budget and frozen inputs belong to one run, independent of its UI. */
 export interface EvaluationPlan {
+  concurrency?: number;
   id: string;
   benchmarkDigest: string;
   taskDigests?: Record<string, string>;
@@ -35,8 +36,11 @@ export interface EvaluationPlan {
 }
 
 export interface ProjectPlan extends EvaluationPlan {
+  worktreeId?: string;
+  range?: "directory" | "tree";
   cwd: string;
   target: ProjectTarget;
+  excerptRefs?: Pick<ProjectExcerpt, "session_id" | "turn" | "digest">[];
   excerpts: ProjectExcerpt[];
   runtime: import("./lifecycle.js").ProjectLifetime["runtime"];
   rolledBack?: boolean;
@@ -133,7 +137,7 @@ function combine(parts: SideEvalOutput[]): SideEvalOutput {
  */
 export async function evaluateProject(
   driver: Evaluate,
-  ctx: Pick<Parameters<Evaluate>[0], "experiment" | "source" | "cases">,
+  ctx: Pick<Parameters<Evaluate>[0], "experiment" | "source" | "cases" | "concurrency">,
   round: ExperimentRoundState,
   stage: "diagnose_eval" | "propose" | "holdout_eval",
   pause: () => boolean,
