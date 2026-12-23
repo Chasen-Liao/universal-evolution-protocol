@@ -44,6 +44,7 @@ import type {
   BenchmarkSummary,
 } from "../benchmarks/store.js";
 import { pullScopedSkill } from "./scoped-skill.js";
+import { previewSession, supportsPreview, type PreviewRef } from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import type { ConsoleAuthContext } from "../http/console-auth.js";
 import { ConsoleError } from "../http/console-auth.js";
@@ -60,7 +61,7 @@ import type { RsiIngestService } from "../service/ingest.js";
 import { sendTargetWrite } from "../service/target-write.js";
 import type { RsiRepo } from "../store/repo.js";
 import type {
-  RsiExperimentRow, RsiExperimentRunRow, RsiSessionRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
+  RsiExperimentRow, RsiExperimentRunRow, RsiSourceRow, UpdateTargetVersionVerificationInput,
 } from "../store/types.js";
 import { DEFAULT_EXPERIMENT_ALGORITHM, isAlgorithmName } from "./algorithms.js";
 import {
@@ -272,6 +273,7 @@ export interface ExperimentState {
   seeded_skill_bundle?: SkillBundle;
   /** Stored session IDs supplied as diagnostic evidence for this experiment. */
   seed_session_ids?: string[];
+  seed_previews?: PreviewRef[];
   rounds: Record<string, ExperimentRoundState>;
   /** Snapshots superseded by a rerun, indexed by the run that replaced them. */
   superseded?: Record<string, ExperimentRoundState>;
@@ -1078,7 +1080,7 @@ export class ExperimentEngine {
     if (!state.verification_mode || state.project) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
     const base = await this.verificationBase(exp, source, expected);
-    const seeds = state.seed_session_ids ? await this.loadSeedSessions(source.sourceId, state.seed_session_ids) : [];
+    const seeds = state.seed_session_ids ? await this.loadSeedSessions(source, state.seed_session_ids, state.seed_previews) : [];
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     return prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input);
@@ -1142,6 +1144,7 @@ export class ExperimentEngine {
       algorithm?: string;
       skill_bundle?: SkillBundle;
       seed_session_ids?: readonly string[];
+      seed_previews?: PreviewRef[];
       verification_mode?: VerificationMode;
     },
     project?: ProjectPlan,
@@ -1220,7 +1223,18 @@ export class ExperimentEngine {
     let seedSessionIds: string[] | undefined;
     if (body.seed_session_ids !== undefined && body.seed_session_ids.length > 0) {
       const uniqueIds = [...new Set(body.seed_session_ids.map((id) => id.trim()).filter(Boolean))];
+      const live = await supportsPreview(this.deps.adapterClient, source);
+      if (live && (!body.seed_previews || uniqueIds.length !== body.seed_previews.length)) {
+        throw new ConsoleError(409, "preview_required", "Preview each selected session first.");
+      }
+      if (!live && body.seed_previews) conflict();
       for (const sessionId of uniqueIds) {
+        if (live) {
+          const ref = body.seed_previews?.find(item => item.session_id === sessionId);
+          if (!ref) conflict();
+          await previewSession(this.deps.adapterClient, source, sessionId, ref.digest);
+          continue;
+        }
         if (this.deps.repo.getSession(source.sourceId, sessionId) === null) {
           throw new ConsoleError(404, "session_not_found", `Seed session "${sessionId}" was not found for source "${source.sourceId}".`);
         }
@@ -1250,6 +1264,7 @@ export class ExperimentEngine {
         ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
         : {}),
       ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
+      ...(body.seed_previews?.length ? { seed_previews: body.seed_previews } : {}),
       ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       rounds: { "1": round1 },
       split: benchmark.split,
@@ -1894,7 +1909,7 @@ export class ExperimentEngine {
             const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
             if ((info.extensions?.targets?.strict_writes === true) !== exp.state.strict_skill) conflict();
           }
-          const seeds = await this.loadSeedSessions(source.sourceId, this.stateOf(exp).seed_session_ids ?? []);
+          const seeds = await this.loadSeedSessions(source, this.stateOf(exp).seed_session_ids ?? [], this.stateOf(exp).seed_previews);
           if (evidenceDigest(seeds) !== plan.evidenceDigest) conflict();
           await this.verificationBase(exp, source, plan.target.version);
         }
@@ -2913,18 +2928,19 @@ export class ExperimentEngine {
   }
 
   private async loadSeedSessions(
-    sourceId: string,
-    sessionIds: readonly string[],
+    source: RsiSourceRow, sessionIds: readonly string[], previews?: readonly PreviewRef[],
   ): Promise<SeedSessionEvidence[]> {
     const out: SeedSessionEvidence[] = [];
+    const { sourceId } = source;
     for (const sessionId of sessionIds) {
-      const session: RsiSessionRow | null = this.deps.repo.getSession(sourceId, sessionId);
+      const ref = previews?.find(item => item.session_id === sessionId);
+      if (previews && !ref) conflict();
+      const live = ref ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest) : null;
+      const session = live ? { sessionId, status: live.session.status, startedAt: live.session.started_at,
+        updatedAt: live.session.updated_at } : this.deps.repo.getSession(sourceId, sessionId);
       if (session === null) continue;
-      const rev = this.deps.repo.getRevision(sourceId, sessionId, session.storedRevision);
-      const records =
-        rev !== null && this.deps.ingest !== undefined
-          ? ((await this.deps.ingest.readSessionRecords(rev.blobSha256)) ?? [])
-          : [];
+      const rev = 'storedRevision' in session ? this.deps.repo.getRevision(sourceId, sessionId, session.storedRevision) : null;
+      const records = live?.records ?? (rev && this.deps.ingest ? await this.deps.ingest.readSessionRecords(rev.blobSha256) : null) ?? [];
       const toolCalls: Array<{ name: string; is_error?: boolean; output_preview?: string }> = [];
       const callIndexById = new Map<string, number>();
       const messages: Array<{ role: string; text: string }> = [];
@@ -3010,7 +3026,7 @@ export class ExperimentEngine {
     const seedIds = this.stateOf(exp).seed_session_ids;
     const seedSessions =
       seedIds !== undefined && seedIds.length > 0
-        ? await this.loadSeedSessions(source.sourceId, seedIds)
+        ? await this.loadSeedSessions(source, seedIds, this.stateOf(exp).seed_previews)
         : undefined;
     const plan = evaluationPlan(exp, roundState.round);
     if (plan?.evidenceDigest && evidenceDigest(seedSessions ?? []) !== plan.evidenceDigest) conflict();
@@ -3874,6 +3890,7 @@ export class ExperimentEngine {
       ...(raw.initial_scoped_binding ? { initial_scoped_binding: raw.initial_scoped_binding } : {}),
       ...(raw.strict_skill !== undefined ? { strict_skill: raw.strict_skill } : {}),
       ...(raw.seeded_skill_bundle ? { seeded_skill_bundle: raw.seeded_skill_bundle } : {}),
+      ...(raw.seed_previews ? { seed_previews: raw.seed_previews } : {}),
       ...(Array.isArray(raw.seed_session_ids) && raw.seed_session_ids.length > 0
         ? { seed_session_ids: raw.seed_session_ids }
         : {}),

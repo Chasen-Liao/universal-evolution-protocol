@@ -137,6 +137,13 @@ export class AdapterClient {
     return this.request(source, "GET", path, "pull_traces");
   }
 
+  async previewTrace(source: RsiSourceRow, sessionId: string): Promise<TracesPullResponse> {
+    const path = queryPath("/v1/traces/" + resourceId(sessionId, "pull_traces"), {
+      agent_id: source.agentId ?? undefined, preview: 1, include_raw_path: false,
+    });
+    return this.request(source, "GET", path, "pull_traces", undefined, TRACE_PULL_MAX_RESPONSE_BYTES, { requireControlToken: true });
+  }
+
   async pullTrace(source: RsiSourceRow, args: TracesPullRequest): Promise<TracesPullResponse> {
     const { session_id, agent_id, include_raw_path } = args;
     const path = queryPath("/v1/traces/" + resourceId(session_id, "pull_traces"), {

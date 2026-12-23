@@ -21,6 +21,7 @@ import {
 import type { AmspRecord } from "@prismshadow/amsp/records";
 import { BenchmarkError } from "../benchmarks/format.js";
 import type { BenchmarkStore } from "../benchmarks/store.js";
+import { supportsPreview, listLiveSessions, previewSession, type PreviewRef } from "../client/live-sessions.js";
 import { getBoundAdapterInfo, type AdapterClient } from "../client/adapter-client.js";
 import { SsrfError, type SsrfPolicy } from "../client/ssrf.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
@@ -813,7 +814,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     },
   );
 
-  app.get("/sessions", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), (c) => {
+  app.get("/sessions", requireConsoleAuth(gateDeps, { scope: "experiment:read" }), async (c) => {
     const auth = c.get("consoleAuth");
     const sourceId = c.req.query("source_id");
     if (sourceId !== undefined) {
@@ -829,6 +830,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       fail(400, "invalid_request", `limit must be an integer between 1 and ${MAX_PAGE}.`);
     }
     if (offset === null) fail(400, "invalid_request", "offset must be a non-negative integer.");
+    const live = sourceId ? repo.getSource(sourceId) : null;
+    if (!deps.project && live && await supportsPreview(deps.adapterClient, live)) {
+      return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
+    }
     const page = repo.listSessions({
       projectId: auth.projectId,
       ...(sourceId !== undefined ? { sourceId } : {}),
@@ -955,6 +960,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const auth = c.get("consoleAuth");
       const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
       assertConsoleSourceAccess(auth, source);
+      if (await supportsPreview(deps.adapterClient, source)) {
+        if (!auth.scopes.includes("experiment:run") && !auth.scopes.includes("project:preview")) {
+          fail(403, "permission_denied", "Missing preview permission.");
+        }
+        return c.json(await previewSession(deps.adapterClient, source, c.req.param("sessionId") ?? ""));
+      }
       const session = repo.getSession(source.sourceId, c.req.param("sessionId") ?? "");
       if (session === null) fail(404, "session_not_found", "No such Session stored.");
       const latest = repo.getRevision(session.sourceId, session.sessionId, session.storedRevision);
@@ -1198,6 +1209,18 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
               "seed_session_ids",
               (message) => new ConsoleError(400, "invalid_request", message),
             );
+      let seedPreviews: PreviewRef[] | undefined;
+      if (body.seed_previews !== undefined) {
+        if (!Array.isArray(body.seed_previews) || body.seed_previews.length !== seedSessionIds?.length || body.seed_previews.length > 32) {
+          fail(400, "invalid_request", "Provide one reviewed preview per session.");
+        }
+        seedPreviews = body.seed_previews.map((ref, i) => {
+          if (!ref || ref.session_id !== seedSessionIds?.[i] || typeof ref.digest !== "string" || !/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(ref.digest)) {
+            fail(400, "invalid_request", "Invalid session reference.");
+          }
+          return { session_id: ref.session_id as string, digest: ref.digest as string };
+        });
+      }
       const managed = c.req.path.endsWith("/verifications");
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
@@ -1218,6 +1241,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         ...(runtime !== undefined ? { runtime } : {}),
         ...(algorithm !== undefined ? { algorithm } : {}),
         ...(skillBundle !== undefined ? { skill_bundle: skillBundle } : {}),
+        ...(seedPreviews ? { seed_previews: seedPreviews } : {}),
         ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
       });
       return c.json({ experiment: created }, 201);
