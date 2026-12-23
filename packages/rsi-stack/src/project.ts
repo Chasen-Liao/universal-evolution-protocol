@@ -3,7 +3,9 @@ import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { readdir, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
-import { locateProject } from "@prismshadow/rsi-adapter";
+import { browserUrl } from "./browser.js";
+import { readServerLock, assertOwnerOnly } from "@prismshadow/rsi-server";
+import { loadAdapterBindingsFile, projectServiceProof, locateProject } from "@prismshadow/rsi-adapter";
 import { importBenchmarkDir } from "./benchmark-import.js";
 import { realEffects, rsiStatus, rsiUp, type LocalRsiHandoff, type RsiStackEffects, type RsiUpOptions } from "./stack.js";
 
@@ -13,6 +15,8 @@ type ProjectOptions = Pick<RsiUpOptions, "adapterBin" | "serverBin"> & {
   input?: Record<string, unknown>;
   benchmarkDir?: string;
   penguin?: boolean;
+  legacy?: boolean;
+  driver?: "codex" | "claude_code" | "opencode";
 };
 
 async function freePort(): Promise<number> {
@@ -47,7 +51,7 @@ async function locked<T>(dir: string, fx: RsiStackEffects, work: () => Promise<T
   }
 }
 
-const actions = new Set(["open", "catalog", "preview", "plan", "start", "show", "pause", "resume", "cancel",
+const actions = new Set(["open", "catalog", "preview", "plan", "save-plan", "start", "show", "pause", "resume", "cancel",
   "review", "apply", "rollback", "stop", "status", "import", "draft"]);
 const offline = { online: false, detail: "Open the local project first." };
 
@@ -61,7 +65,8 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
       (typeof input.exp_id !== "string" || !/^exp_p_[a-f0-9]{64}$/.test(input.exp_id))) {
     throw new Error("Provide a project experiment ID on stdin.");
   }
-  if (["plan", "draft", "start"].includes(action) &&
+  if (["plan", "draft", "save-plan", "start"].includes(action) &&
+      !(action === "start" && typeof input.exp_id === "string" && /^exp_p_[a-f0-9]{64}$/.test(input.exp_id)) &&
       (typeof input.scope !== "string" || typeof input.target_id !== "string")) {
     throw new Error("Select a project target and scope first.");
   }
@@ -76,7 +81,12 @@ export async function runProjectCommand(options: ProjectOptions, fx = realEffect
   const identity = fx.platform === "win32" ? codexHome.toLowerCase() : codexHome;
   const sourceId = "codex-" + createHash("sha256").update(identity).digest("hex").slice(0, 24);
   const dir = path.join(home, ".penguin", "rsi-projects", project.worktreeId, sourceId);
-  const start = ["open", "catalog", "plan", "import", "resume"].includes(action);
+  const start = ["open", "catalog", "plan", "save-plan", "import", "resume"].includes(action);
+  // Never silently switch an existing dedicated project to a different database.
+  if (!options.legacy && !options.penguin && input.read_only !== true && fx.env.RSI_PROJECT_LEGACY !== "1" &&
+      !existsSync(path.join(dir, "instance.json"))) {
+    return sharedProject(options, fx, project, codexHome, start, unavailable);
+  }
   if (!start && !existsSync(dir)) return unavailable();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
@@ -198,4 +208,59 @@ async function request(
     return { workbench: session.l3_url + "/workbench#" + data.ticket, expires_in_seconds: 90, cwd };
   }
   return data;
+}
+
+async function sharedProject(
+  options: ProjectOptions, fx: RsiStackEffects, project: ReturnType<typeof locateProject>, codexHome: string,
+  wake: boolean, unavailable: () => typeof offline,
+) {
+  const home = fx.homedir();
+  const dir = path.resolve(fx.env.RSI_SERVER_HOME || path.join(home, '.penguin', 'rsi-server'));
+  const handoffFile = fx.env.PENGUIN_RSI_HANDOFF_FILE || path.join(dir, 'workbench-handoff.json');
+  const registry = path.join(dir, 'adapter-bindings.json');
+  const { action, input = {}, driver = 'codex' } = options;
+  const canStart = wake || (action === 'start' && typeof input.exp_id === 'string');
+  const port = Number(fx.env.RSI_SERVER_PORT || 7373);
+  const adapterPort = Number(fx.env.RSI_ADAPTER_PORT || 7374);
+  const opts = { cwd: project.root, installHooks: false, serverBin: options.serverBin, adapterBin: options.adapterBin,
+    l3DataDir: dir, l3Port: port, l2Port: adapterPort, handoffFile, codexHome, managed: true };
+  if (canStart) {
+    const result = await rsiUp(opts, fx);
+    if (!result.ok) throw new Error(result.detail || 'Cannot connect the local stack.');
+    if (action === 'open') return {workbench:await browserUrl(result), expires_in_seconds:90, cwd:project.cwd};
+  }
+  const lock = readServerLock(dir);
+  if (!lock || lock.port !== port || lock.host !== '127.0.0.1' || !fx.isPidAlive(lock.pid) ||
+      !existsSync(registry) || !existsSync(handoffFile)) return unavailable();
+  const url = `http://127.0.0.1:${port}`;
+  const nonce = randomBytes(16).toString('hex');
+  const adminFile = path.join(dir, 'admin-token');
+  for (const file of [handoffFile,adminFile]) {
+    const entry = lstatSync(file);
+    if (!entry.isFile() || entry.nlink !== 1 || (fx.platform !== 'win32' && entry.uid !== process.getuid!())) return unavailable();
+    assertOwnerOnly(file);
+  }
+  const key = (await fx.readTextFile(adminFile))?.trim();
+  if (!key) return unavailable();
+  const response = await fx.fetch(url+'/healthz', {headers:{'x-uep-nonce':nonce},redirect:'error',signal:AbortSignal.timeout(2000)});
+  const health = await response.json() as {workbench_instance?:string};
+  if (!response.ok || health.workbench_instance !== projectServiceProof(key,'rsi-server',nonce)) return unavailable();
+  const session: LocalRsiHandoff = JSON.parse(await fx.readTextFile(handoffFile) ?? 'null');
+  if (!session || session.l3_url !== url || !session.console_token) return unavailable();
+  const matches = loadAdapterBindingsFile(registry).bindings.filter(binding => {
+    if (binding.driver !== driver || (binding.projectRoot ?? binding.worktree) !== project.root ||
+        binding.projectId !== session.project_id || !binding.sourceId) return false;
+    if (driver === 'codex' && binding.codexHome && binding.codexHome !== codexHome) return false;
+    if (input.source_id !== undefined && input.source_id !== binding.sourceId) return false;
+    return true;
+  });
+  if (!matches.length) return unavailable();
+  if (matches.length !== 1) throw new Error('Ambiguous workspace binding. Select a source_id explicitly.');
+  const source_id = matches[0]!.sourceId!;
+  if (action === 'import') {
+    const result = await importBenchmarkDir(path.resolve(options.cwd,options.benchmarkDir!),session,fx);
+    if (!result.ok) throw new Error('Cannot import the selected benchmark.');
+    return result;
+  }
+  return request(fx,session,action,{...input,source_id},project.cwd);
 }

@@ -231,13 +231,15 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       }
     }, io);
   program.command("project <action>")
-    .description("Manage a local project (open, catalog, preview, plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
+    .description("Manage a local project (open, catalog, preview, plan, save-plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())
+    .option("--legacy", "Use the dedicated Codex project service")
+    .option("--driver <driver>", "Local project source: codex, claude_code or opencode")
     .option("--dir <directory>", "Official or Harbor benchmark directory for import")
     .option("--stdin", "Read the JSON request from stdin")
     .option("--read-only", "Open a metadata and scores-only Workbench link")
     .option("--penguin", "Issue a one-use UEP Workbench pairing code on this computer")
-    .action(async (action: string, flags: { cwd: string; dir?: string; stdin?: boolean; readOnly?: boolean; penguin?: boolean }) => {
+    .action(async (action: string, flags: { cwd: string; legacy?: boolean; driver?: string; dir?: string; stdin?: boolean; readOnly?: boolean; penguin?: boolean }) => {
       try {
         let input: Record<string, unknown> = {};
         if (flags.stdin) {
@@ -249,7 +251,10 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
           if (action !== "open") throw new Error("--read-only requires project open.");
           input.read_only = true;
         }
+        const driver = flags.driver;
+        if (driver !== undefined && driver !== "codex" && driver !== "claude_code" && driver !== "opencode") throw new Error("Invalid project driver.");
         const result = await runProjectCommand({
+          legacy: flags.legacy, driver: driver || undefined,
           action, input, cwd: flags.cwd, penguin: flags.penguin, benchmarkDir: flags.dir,
           serverBin: io?.serverBin, adapterBin: io?.adapterBin,
         }, effects(io));
