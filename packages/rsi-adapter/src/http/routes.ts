@@ -25,11 +25,16 @@ import {
   refuse,
   SKILLS_PUSH_BODY_LIMIT,
 } from "./edge.js";
-import { requireControl, type StoredControlToken } from "./gate.js";
+import {
+  extractBearerSecret,
+  hashControlToken,
+  matchStoredToken,
+  type StoredControlToken,
+} from "./gate.js";
 
 type Obj = Record<string, unknown>;
 
-export interface AdapterRoutesOptions {
+export interface AdapterRouteBinding {
   driver: HarnessDriver;
   engine: SkillEngine;
   targets?: TargetEngine;
@@ -41,43 +46,137 @@ export interface AdapterRoutesOptions {
   accessLevel: AccessLevel;
   defaultVisibility: VisibilityMap;
   tokens: readonly StoredControlToken[];
+  managed?: boolean;
+}
+
+export interface AdapterRoutesOptions extends AdapterRouteBinding {
+  bindings?: readonly AdapterRouteBinding[];
+  getBindings?: () => Promise<readonly AdapterRouteBinding[]> | readonly AdapterRouteBinding[];
+  projectInstance?: string;
+}
+
+export function assertDisjointRouteBindings(bindings: readonly AdapterRouteBinding[]): void {
+  const ownerByHash = new Map<string, string>();
+  for (const binding of bindings) {
+    for (const tok of binding.tokens) {
+      const prev = ownerByHash.get(tok.tokenHash);
+      if (prev !== undefined && prev !== binding.sourceId) {
+        throw new Error(
+          `Control token hash is shared across multiple bindings (${prev} and ${binding.sourceId}).`,
+        );
+      }
+      ownerByHash.set(tok.tokenHash, binding.sourceId);
+    }
+  }
+}
+
+export async function resolveBoundRouteBinding(
+  options: AdapterRoutesOptions,
+  authHeader: string | undefined,
+): Promise<{ binding: AdapterRouteBinding; token: StoredControlToken } | null> {
+  const secret = extractBearerSecret(authHeader);
+  if (secret === null) return null;
+  const presented = hashControlToken(secret);
+  const list = options.getBindings
+    ? await options.getBindings()
+    : options.bindings && options.bindings.length > 0
+      ? options.bindings
+      : [options];
+  let matchedBinding: AdapterRouteBinding | undefined;
+  let matchedToken: StoredControlToken | undefined;
+  for (const binding of list) {
+    const hit = matchStoredToken(presented, binding.tokens);
+    if (hit !== undefined) {
+      matchedBinding = binding;
+      matchedToken = hit;
+    }
+  }
+  if (matchedBinding === undefined || matchedToken === undefined) return null;
+  return { binding: matchedBinding, token: matchedToken };
+}
+
+function requireBindingControl(
+  options: AdapterRoutesOptions,
+  opts: { scope: string | readonly string[]; phase: RsiErrorPhase },
+): MiddlewareHandler {
+  const allowedScopes = typeof opts.scope === "string" ? [opts.scope] : opts.scope;
+  const primaryScope = allowedScopes[0] ?? "control:read";
+  const unauthorized = () =>
+    new RsiError("unauthorized", "A valid Bearer token is required.", { phase: opts.phase });
+  return async (c, next) => {
+    const resolved = await resolveBoundRouteBinding(options, c.req.header("authorization"));
+    if (resolved === null) throw unauthorized();
+    const { binding, token } = resolved;
+    if (!allowedScopes.some((s) => token.scopes.includes(s))) {
+      throw new RsiError("permission_denied", `The token lacks the ${primaryScope} scope.`, {
+        phase: opts.phase,
+      });
+    }
+    c.set("routeBinding", binding);
+    c.set("targetWriteAllowed", token.scopes.includes("targets:write"));
+    await next();
+  };
+}
+
+function activeBinding(c: Context, fallback: AdapterRoutesOptions): AdapterRouteBinding {
+  return (c.get("routeBinding") as AdapterRouteBinding | undefined) ?? fallback;
 }
 
 export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): void {
-  const { driver, engine, db, tokens } = options;
+  if (options.bindings && options.bindings.length > 0) {
+    assertDisjointRouteBindings(options.bindings);
+  }
 
   app.use("/v1/*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     await next();
   });
 
-  app.get("/v1/project/catalog", requireControl(tokens, { scope: "control:read", phase: "discovery" }),
-    rejectBody("discovery"), async c => {
-      if (!driver.project) throw unsupported("discovery", "This adapter is not bound to a project.");
-      return c.json(await driver.project.catalog({ ...readQuery(c, "discovery", ["cwd", "range", "page"]) }));
-    });
-  app.get("/v1/project/excerpts", requireControl(tokens, { scope: "project:preview", phase: "pull_traces" }),
-    rejectBody("pull_traces"), async c => {
-      if (!driver.project) throw unsupported("pull_traces", "This adapter does not provide project previews.");
+  app.get(
+    "/v1/project/catalog",
+    requireBindingControl(options, { scope: "control:read", phase: "discovery" }),
+    rejectBody("discovery"),
+    async (c) => {
+      const { driver } = activeBinding(c, options);
+      if (!driver.project) {
+        throw unsupported("discovery", "This adapter is not bound to a project.");
+      }
+      return c.json(
+        await driver.project.catalog({ ...readQuery(c, "discovery", ["cwd", "range", "page"]) }),
+      );
+    },
+  );
+
+  app.get(
+    "/v1/project/excerpts",
+    requireBindingControl(options, { scope: "project:preview", phase: "pull_traces" }),
+    rejectBody("pull_traces"),
+    async (c) => {
+      const { driver } = activeBinding(c, options);
+      if (!driver.project) {
+        throw unsupported("pull_traces", "This adapter does not provide project previews.");
+      }
       const query = readQuery(c, "pull_traces", ["cwd", "range", "page", "session_id"]);
       return c.json({ excerpts: await driver.project.excerpts({ ...query }) });
-    });
+    },
+  );
 
   app.get(
     "/v1/info",
-    requireControl(tokens, { scope: "control:read", phase: "discovery" }),
+    requireBindingControl(options, { scope: "control:read", phase: "discovery" }),
     rejectBody("discovery"),
     (c) => {
       readQuery(c, "discovery", []);
-      return c.json(infoOf(options));
+      return c.json(infoOf(activeBinding(c, options)));
     },
   );
 
   app.get(
     "/v1/traces",
-    requireControl(tokens, { scope: "control:read", phase: "pull_traces" }),
+    requireBindingControl(options, { scope: "control:read", phase: "pull_traces" }),
     rejectBody("pull_traces"),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       requireCapability(driver.capabilities().traces.list, "pull_traces", "traces.list");
       const args = readQuery(c, "pull_traces", ["agent_id", "workspace", "page", "page_size"]);
       return c.json(await driver.listTraces(args));
@@ -86,16 +185,33 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.get(
     "/v1/traces/:session_id",
-    requireControl(tokens, { scope: "control:read", phase: "pull_traces" }),
+    requireBindingControl(options, { scope: "control:read", phase: "pull_traces" }),
     rejectBody("pull_traces"),
     async (c) => {
+      const binding = activeBinding(c, options);
+      const { driver, db } = binding;
       requireCapability(driver.capabilities().traces.pull, "pull_traces", "traces.pull");
-      const args = readQuery(c, "pull_traces", ["agent_id", "include_raw_path"]);
+      const args = readQuery(c, "pull_traces", ["agent_id", "include_raw_path", "preview"]);
+      if (args.preview !== undefined) {
+        if (!args.preview) {
+          throw new RsiError("invalid_request", "preview must be 1 or true when specified.", {
+            phase: "pull_traces",
+          });
+        }
+        if (!driver.supportsPreviewPull) {
+          throw unsupported(
+            "pull_traces",
+            "This source does not offer side-effect-free trace preview.",
+          );
+        }
+      }
       return c.json(
         await driver.pullTrace(
           { ...args, session_id: c.req.param("session_id") },
-          (sessionId, content, metadata) =>
-            db.assignRevision(options.sourceId, sessionId, content, metadata),
+          args.preview
+            ? () => 1
+            : (sessionId, content, metadata) =>
+                db.assignRevision(binding.sourceId, sessionId, content, metadata),
         ),
       );
     },
@@ -103,12 +219,14 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.get(
     "/v1/skills",
-    requireControl(tokens, { scope: "control:read", phase: "skills" }),
+    requireBindingControl(options, { scope: "control:read", phase: "skills" }),
     rejectBody("skills"),
     async (c) => {
+      const binding = activeBinding(c, options);
+      const { driver, engine } = binding;
       requireCapability(driver.capabilities().skills.pull, "skills", "skills.pull");
       const body = readQuery(c, "skills", ["agent_id", "names"]);
-      const agentId = namedAgent(body.agent_id, options.agentId, "skills");
+      const agentId = namedAgent(body.agent_id, binding.agentId, "skills");
       const skillsDir = await driver.resolveSkillsDir(agentId, "skills");
       return c.json(await engine.pull(skillsDir, body, agentId));
     },
@@ -124,10 +242,12 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
           new RsiError("skill_too_large", "The skills.push body exceeds 20 MB.", { phase: "push" }),
         ),
     }),
-    requireControl(tokens, { scope: "skills:write", phase: "push" }),
+    requireBindingControl(options, { scope: "skills:write", phase: "push" }),
     rejectQuery("push"),
     async (c) => {
-      requireLegacyWrite(options, "push");
+      const binding = activeBinding(c, options);
+      const { driver, engine } = binding;
+      requireLegacyWrite(binding, "push");
       const skills = driver.capabilities().skills;
       requireCapability(skills.push, "push", "skills.push");
       if (!skills.writable) {
@@ -136,7 +256,7 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
         });
       }
       const body = await readObjectBody(c, "push");
-      const agentId = namedAgent(body.agent_id, options.agentId, "push");
+      const agentId = namedAgent(body.agent_id, binding.agentId, "push");
       const skillsDir = await driver.resolveSkillsDir(agentId, "push");
       return c.json(await engine.push(skillsDir, agentId, body));
     },
@@ -144,15 +264,18 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.post(
     "/v1/skill-rollbacks",
-    requireControl(tokens, { scope: "skills:write", phase: "rollback" }),
+    requireBindingControl(options, { scope: "skills:write", phase: "rollback" }),
     rejectQuery("rollback"),
     async (c) => {
-      requireLegacyWrite(options, "rollback");
+      const binding = activeBinding(c, options);
+      const { driver, engine } = binding;
+      requireLegacyWrite(binding, "rollback");
       requireCapability(driver.capabilities().skills.rollback, "rollback", "skills.rollback");
       const body = await readObjectBody(c, "rollback");
-      const requested = requestedAgent(body.agent_id, options.agentId);
-      if (typeof body.agent_id === "string")
+      const requested = requestedAgent(body.agent_id, binding.agentId);
+      if (typeof body.agent_id === "string") {
         await driver.resolveSkillsDir(body.agent_id, "rollback");
+      }
       return c.json(
         await engine.rollback(
           body,
@@ -165,28 +288,33 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.get(
     "/v1/targets",
-    requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    requireBindingControl(options, { scope: ["targets:read", "control:read"], phase: "skills" }),
     rejectBody("skills"),
     async (c) => {
-      if (options.targets === undefined) {
+      const binding = activeBinding(c, options);
+      if (binding.targets === undefined) {
         throw unsupported("skills", "targets.list is not supported.");
       }
       const body = readQuery(c, "skills", ["agent_id", "scope", "kind", "cursor", "limit"]);
-      return c.json(await options.targets.list(body, options.agentId));
+      return c.json(await binding.targets.list(body, binding.agentId));
     },
   );
 
   app.get(
     "/v1/targets/:target_id",
-    requireControl(tokens, { scope: ["targets:read", "control:read"], phase: "skills" }),
+    requireBindingControl(options, { scope: ["targets:read", "control:read"], phase: "skills" }),
     rejectBody("skills"),
     async (c) => {
-      if (options.targets === undefined) {
+      const binding = activeBinding(c, options);
+      if (binding.targets === undefined) {
         throw unsupported("skills", "targets.pull is not supported.");
       }
       const args = readQuery(c, "skills", ["agent_id", "scope"]);
       return c.json(
-        await options.targets.pull({ ...args, target_id: c.req.param("target_id") }, options.agentId),
+        await binding.targets.pull(
+          { ...args, target_id: c.req.param("target_id") },
+          binding.agentId,
+        ),
       );
     },
   );
@@ -203,39 +331,45 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
           }),
         ),
     }),
-    requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "push" }),
+    requireBindingControl(options, { scope: ["targets:write", "skills:write"], phase: "push" }),
     rejectQuery("push"),
     async (c) => {
-      if (options.targets === undefined) {
+      const binding = activeBinding(c, options);
+      if (binding.targets === undefined) {
         throw unsupported("push", "targets.push is not supported.");
       }
-      requireTargetWrite(c, options.targets, "push");
+      requireTargetWrite(c, binding.targets, "push");
       const body = await readObjectBody(c, "push");
       requireScopedWrite(c, body, "push");
-      return c.json(await options.targets.push(body, options.agentId));
+      return c.json(await binding.targets.push(body, binding.agentId));
     },
   );
 
   app.post(
     "/v1/target-rollbacks",
-    requireControl(tokens, { scope: ["targets:write", "skills:write"], phase: "rollback" }),
+    requireBindingControl(options, {
+      scope: ["targets:write", "skills:write"],
+      phase: "rollback",
+    }),
     rejectQuery("rollback"),
     async (c) => {
-      if (options.targets === undefined) {
+      const binding = activeBinding(c, options);
+      if (binding.targets === undefined) {
         throw unsupported("rollback", "targets.rollback is not supported.");
       }
-      requireTargetWrite(c, options.targets, "rollback");
+      requireTargetWrite(c, binding.targets, "rollback");
       const body = await readObjectBody(c, "rollback");
       requireScopedWrite(c, body, "rollback");
-      return c.json(await options.targets.rollback(body, options.agentId));
+      return c.json(await binding.targets.rollback(body, binding.agentId));
     },
   );
 
   app.post(
     "/v1/hooks",
-    requireControl(tokens, { scope: "hooks:manage", phase: "hook" }),
+    requireBindingControl(options, { scope: "hooks:manage", phase: "hook" }),
     rejectQuery("hook"),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       if (!driver.capabilities().hooks.install || driver.hooks === undefined) {
         throw unsupported("hook", "Hook installation is not supported.");
       }
@@ -245,9 +379,10 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.get(
     "/v1/hooks",
-    requireControl(tokens, { scope: "hooks:read", phase: "hook" }),
+    requireBindingControl(options, { scope: "hooks:read", phase: "hook" }),
     rejectBody("hook"),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       if (driver.hooks === undefined) throw unsupported("hook", "Hook status is not supported.");
       const { hook_id } = readQuery(c, "hook", ["hook_id"]);
       return c.json(await driver.hooks.status(hook_id));
@@ -256,14 +391,17 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.delete(
     "/v1/hooks/:hook_id",
-    requireControl(tokens, { scope: "hooks:manage", phase: "hook" }),
+    requireBindingControl(options, { scope: "hooks:manage", phase: "hook" }),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       if (!driver.capabilities().hooks.install || driver.hooks === undefined) {
         throw unsupported("hook", "Hook removal is not supported.");
       }
       const { purge_buffer = false } = readQuery(c, "hook", ["purge_buffer"]);
       if ((await readBodyText(c, "hook")).trim() !== "") {
-        throw new RsiError("invalid_request", "Use the purge_buffer query parameter.", { phase: "hook" });
+        throw new RsiError("invalid_request", "Use the purge_buffer query parameter.", {
+          phase: "hook",
+        });
       }
       return c.json(await driver.hooks.remove(c.req.param("hook_id"), purge_buffer));
     },
@@ -271,15 +409,15 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.post(
     "/v1/evaluations",
-    requireControl(tokens, { scope: "eval:run", phase: "eval" }),
+    requireBindingControl(options, { scope: "eval:run", phase: "eval" }),
     rejectQuery("eval"),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       if (!driver.capabilities().eval.run || driver.evalRun === undefined) {
         throw unsupported("eval", "Remote evaluation is not supported.");
       }
       const result = await driver.evalRun(await readObjectBody(c, "eval"));
       if ("job_id" in result) {
-        // Resolve against the POST URL to preserve any reverse-proxy prefix.
         c.header("Location", `evaluations/${encodeURIComponent(result.job_id)}`);
         return c.json(result, 202);
       }
@@ -289,9 +427,10 @@ export function mountAdapterRoutes(app: Hono, options: AdapterRoutesOptions): vo
 
   app.get(
     "/v1/evaluations/:job_id",
-    requireControl(tokens, { scope: "eval:run", phase: "eval" }),
+    requireBindingControl(options, { scope: "eval:run", phase: "eval" }),
     rejectBody("eval"),
     async (c) => {
+      const { driver } = activeBinding(c, options);
       if (!driver.capabilities().eval.run || driver.evalJob === undefined) {
         throw unsupported("eval", "Evaluation jobs are not supported.");
       }
@@ -320,8 +459,14 @@ export function capabilitiesForSource(driver: HarnessDriver, targets?: TargetEng
   };
 }
 
-function infoOf(options: AdapterRoutesOptions): HarnessInfo {
+function infoOf(options: AdapterRouteBinding): HarnessInfo {
   const { driver } = options;
+  const capabilities = capabilitiesForSource(driver, options.targets);
+  const workbenchPreview =
+    options.managed === true &&
+    !!driver.project &&
+    driver.supportsPreviewPull === true &&
+    capabilities.traces.pull === true;
   return {
     protocol_version: "v1",
     source_id: options.sourceId,
@@ -329,23 +474,28 @@ function infoOf(options: AdapterRoutesOptions): HarnessInfo {
     ...(driver.harnessVersion !== undefined ? { harness_version: driver.harnessVersion } : {}),
     connection_modes: [...options.connectionModes],
     access_level: options.accessLevel,
-    capabilities: capabilitiesForSource(driver, options.targets),
+    capabilities,
     default_visibility: options.defaultVisibility,
     extensions: {
-      ...(driver.project ? { project: { version: "1" as const, worktree_id: driver.project.worktreeId } } : {}),
+      ...(driver.project
+        ? { project: { version: "1" as const, worktree_id: driver.project.worktreeId } }
+        : {}),
+      ...(workbenchPreview ? { workbench_preview: true } : {}),
       ...(driver.adapterInfo ? { adapter: driver.adapterInfo } : {}),
       ...(driver.codexCell ? { codex_cell: driver.codexCell } : {}),
       ...(options.projectId !== undefined
         ? { binding: { project_id: options.projectId, agent_id: options.agentId ?? null } }
         : {}),
       ...(options.targets !== undefined ? { targets: options.targets.extensionInfo() } : {}),
-    },
+    } as HarnessInfo["extensions"],
   };
 }
 
-function requireLegacyWrite(options: AdapterRoutesOptions, phase: "push" | "rollback"): void {
+function requireLegacyWrite(options: AdapterRouteBinding, phase: "push" | "rollback"): void {
   if (options.targets?.strictWrites) {
-    throw new RsiError("target_write_denied", "Strict writes require a Target authorization.", { phase });
+    throw new RsiError("target_write_denied", "Strict writes require a Target authorization.", {
+      phase,
+    });
   }
 }
 
@@ -399,7 +549,6 @@ const DEFAULT_BODY_LIMIT = 2 * 1024 * 1024;
 const LARGE_BODY_LIMIT = 32 * 1024 * 1024;
 
 function bodyLimitFor(phase: RsiErrorPhase): number {
-  // Push has its own 20 MiB route middleware; the reader uses the same cap for chunked bodies.
   if (phase === "push") return SKILLS_PUSH_BODY_LIMIT;
   return phase === "eval" ? LARGE_BODY_LIMIT : DEFAULT_BODY_LIMIT;
 }
@@ -412,11 +561,6 @@ function payloadTooLarge(phase: RsiErrorPhase, limit: number): RsiError {
   );
 }
 
-/**
- * Reads the body while counting bytes. A declared content-length over the phase's limit is
- * refused before any read; otherwise the stream is cut off the moment it passes the limit, so
- * memory stays bounded by the limit rather than by what the client sends.
- */
 async function readBodyText(c: Context, phase: RsiErrorPhase): Promise<string> {
   const limit = bodyLimitFor(phase);
   const declared = c.req.header("content-length");
@@ -424,7 +568,6 @@ async function readBodyText(c: Context, phase: RsiErrorPhase): Promise<string> {
     const length = Number(declared);
     if (Number.isFinite(length) && length > limit) throw payloadTooLarge(phase, limit);
   }
-  // Fetch omits GET bodies, but @hono/node-server retains the original request stream.
   let body = c.req.raw.body;
   if (
     body === null &&
@@ -456,10 +599,7 @@ async function readBodyText(c: Context, phase: RsiErrorPhase): Promise<string> {
   return Buffer.concat(chunks, total).toString("utf8");
 }
 
-async function readJsonBody(
-  c: Context,
-  phase: RsiErrorPhase,
-): Promise<unknown> {
+async function readJsonBody(c: Context, phase: RsiErrorPhase): Promise<unknown> {
   const raw = await readBodyText(c, phase);
   if (raw.trim() === "") {
     throw new RsiError("invalid_request", "The request body must be valid JSON.", { phase });
@@ -499,6 +639,7 @@ interface ResourceQuery {
   page?: number;
   page_size?: number;
   include_raw_path?: boolean;
+  preview?: boolean;
   names?: string[];
   kind?: string;
   scope?: string;
@@ -511,7 +652,9 @@ interface ResourceQuery {
 function rejectBody(phase: RsiErrorPhase): MiddlewareHandler {
   return async (c, next) => {
     if ((await readBodyText(c, phase)).trim() !== "") {
-      throw new RsiError("invalid_request", "GET requests do not accept a request body.", { phase });
+      throw new RsiError("invalid_request", "GET requests do not accept a request body.", {
+        phase,
+      });
     }
     await next();
   };
@@ -543,7 +686,6 @@ function readQuery(
     const value = values[0];
     if (value === undefined) continue;
     if (key === "names") {
-      // Missing selects every Skill. A single empty value selects none.
       if (values.length > 1 && values.includes("")) invalid();
       result.names = value === "" ? [] : values;
       continue;
@@ -557,6 +699,10 @@ function readQuery(
     } else if (key === "include_raw_path" || key === "purge_buffer") {
       if (value !== "true" && value !== "false") invalid();
       result[key] = value === "true";
+    } else if (key === "preview") {
+      if (value === "1" || value === "true") result.preview = true;
+      else if (value === "0" || value === "false") result.preview = false;
+      else invalid();
     } else {
       if (!value && key !== "workspace" && key !== "cursor") invalid();
       result[key] = value;

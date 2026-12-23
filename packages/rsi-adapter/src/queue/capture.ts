@@ -645,3 +645,49 @@ function isUnchangedRevision(
   }
   return true;
 }
+
+export function previewSessionSnapshot(
+  input: CaptureSessionInput,
+  opts: { revision?: number; maxSessionRecords?: number; maxSessionBytes?: number } = {},
+): SessionSnapshot {
+  const maxRecords = opts.maxSessionRecords ?? MAX_SESSION_RECORDS;
+  const maxBytes = opts.maxSessionBytes ?? MAX_SESSION_BYTES;
+  const effectiveVisibility = normalizeVisibilityMap(input.visibility);
+  const effectiveGaps: VisibilityGap[] = [...(input.gaps ?? [])];
+  const rawSnapshot = buildRawSnapshot(input, {
+    revision: opts.revision ?? 1,
+    visibility: effectiveVisibility,
+    gaps: effectiveGaps,
+    records: input.records,
+  });
+  const filtered = filterSnapshotByVisibility(rawSnapshot);
+  const effectiveRecords = filtered.records;
+  if (effectiveRecords.length > maxRecords) {
+    throw new RsiError(
+      "payload_too_large",
+      `Session ${input.sessionId} exceeds ${maxRecords} records.`,
+      { phase: "pull_traces" },
+    );
+  }
+  const recordsJsonBytes =
+    effectiveRecords.reduce(
+      (sum, rec) => sum + Buffer.byteLength(JSON.stringify(rec), "utf8"),
+      0,
+    ) +
+    Math.max(0, effectiveRecords.length - 1) +
+    2;
+  if (recordsJsonBytes > maxBytes) {
+    throw new RsiError(
+      "payload_too_large",
+      `Session ${input.sessionId} exceeds ${maxBytes} record bytes.`,
+      { phase: "pull_traces" },
+    );
+  }
+  const contentSha256 = computeSessionContentSha256(effectiveRecords);
+  const metadataSha256 = computeSessionMetadataSha256(filtered);
+  return {
+    ...filtered,
+    content_sha256: contentSha256,
+    metadata_sha256: metadataSha256,
+  };
+}

@@ -3,7 +3,7 @@
  * over the defaults. Paths stay absolute so a later cwd change cannot move the database.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -43,31 +43,36 @@ export interface ControlTokenInput {
 }
 
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const PROJECT_DRIVERS = new Set<HarnessDriverName>(["codex", "claude_code", "opencode"]);
+
 /** Every registered harness name, including slots that are not implemented yet. */
 export type AdapterDriverKind = HarnessDriverName;
 
-export interface AdapterOptions {
-  projectRoot?: string;
+export interface AdapterBindingOptions {
+  sourceId?: string;
   driver?: AdapterDriverKind;
+  projectRoot?: string;
+  worktree?: string;
+  projectId?: string;
+  agentId?: string;
   profile?: string;
   codexHome?: string;
   codexRepos?: Record<string, { root: string; skills?: boolean }>;
-  host?: string;
-  port?: number;
-  stateDir?: string;
+  claudeConfigDir?: string;
+  opencodeDataDir?: string;
+  opencodeConfigDir?: string;
+  opencodeDbPath?: string;
   penguinDataDir?: string;
-  sourceId?: string;
-  projectId?: string;
-  agentId?: string;
-  rsiServerUrl?: string;
   penguinServerUrl?: string;
-  controlTokens?: readonly ControlTokenInput[];
-  ingestToken?: string;
-  visibility?: VisibilityMap;
-  /** When omitted, the overlay is on exactly when a Penguin server URL is set. */
   statusOverlay?: boolean;
-  harnessVersion?: string;
+  controlTokens?: readonly ControlTokenInput[];
+  controlToken?: string;
+  controlScopes?: readonly string[];
+  ingestToken?: string;
+  rsiServerUrl?: string;
   connectionModes?: readonly ConnectionMode[];
+  visibility?: VisibilityMap;
+  harnessVersion?: string;
   trustedProofKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   trustedProofKeysFile?: string;
   trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
@@ -75,16 +80,22 @@ export interface AdapterOptions {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   strictWrites?: boolean;
+  backgroundCapture?: boolean;
+  stateDir?: string;
   evalImage?: string;
   penguinEvalImage?: string;
   claudeEvalImage?: string;
   codexEvalModel?: string;
-  opencodeDataDir?: string;
-  opencodeConfigDir?: string;
-  opencodeDbPath?: string;
   opencodeEvalImage?: string;
-  /** Claude Code config directory. Defaults to `CLAUDE_CONFIG_DIR` or `~/.claude`. */
-  claudeConfigDir?: string;
+}
+
+export interface AdapterOptions extends AdapterBindingOptions {
+  host?: string;
+  port?: number;
+  managed?: boolean;
+  projectInstance?: string;
+  bindings?: readonly AdapterBindingOptions[];
+  bindingsFile?: string;
 }
 
 export interface AdapterConfig {
@@ -114,6 +125,11 @@ export interface AdapterConfig {
   requireProofSignature?: boolean;
   requirePublishGrant?: boolean;
   strictWrites?: boolean;
+  managed: boolean;
+  backgroundCapture: boolean;
+  projectInstance?: string;
+  bindings?: readonly AdapterConfig[];
+  bindingsFile?: string;
   evalImage?: string;
   penguinEvalImage?: string;
   claudeEvalImage?: string;
@@ -167,11 +183,7 @@ export function resolveConfig(
       defaultClaudeConfigDir(),
   );
   const penguinServerUrl = blankToUndefined(options.penguinServerUrl ?? env.PENGUIN_SERVER_URL);
-  const controlTokens =
-    options.controlTokens ??
-    (env.RSI_CONTROL_TOKEN !== undefined && env.RSI_CONTROL_TOKEN !== ""
-      ? [{ token: env.RSI_CONTROL_TOKEN, scopes: CONTROL_SCOPES }]
-      : []);
+  const controlTokens = resolveControlTokens(options, env);
   const trustedProofKeys = resolveTrustedProofKeys(options, env);
   const trustedPublisherKeys = resolveTrustedPublisherKeys(options, env);
   const requireProofSignature =
@@ -180,42 +192,93 @@ export function resolveConfig(
       env.RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE,
       "RSI_ADAPTER_REQUIRE_PROOF_SIGNATURE",
     );
-  const strictWrites = options.strictWrites ??
-    readStrictBoolean(env.RSI_ADAPTER_STRICT_WRITES, "RSI_ADAPTER_STRICT_WRITES") ?? false;
+  const strictWrites =
+    options.strictWrites ??
+    readStrictBoolean(env.RSI_ADAPTER_STRICT_WRITES, "RSI_ADAPTER_STRICT_WRITES") ??
+    false;
   const requirePublishGrant =
     options.requirePublishGrant ??
     readStrictBoolean(
       env.RSI_ADAPTER_REQUIRE_PUBLISH_GRANT,
       "RSI_ADAPTER_REQUIRE_PUBLISH_GRANT",
     );
-  const connectionModes = options.connectionModes ??
-    parseConnectionModes(blankToUndefined(env.RSI_ADAPTER_CONNECTION_MODES)) ?? ["push", "pull"];
-  const defaultSource =
-    driver === "codex"
-      ? defaultCodexSourceId(codexHome, profile)
-      : driver === "opencode"
-        ? defaultOpenCodeSourceId(opencode.dataDir, profile)
-        : driver === "claude_code"
-          ? defaultClaudeSourceId(claudeConfigDir, profile)
-          : defaultSourceId(penguinDataDir, profile);
-  const projectRoot = blankToUndefined(options.projectRoot ?? env.RSI_ADAPTER_PROJECT_ROOT);
-  if (projectRoot && (driver !== "codex" || host !== "127.0.0.1")) {
-    throw new Error("Project mode requires a local Codex adapter.");
+
+  const inlineBindingsRaw = blankToUndefined(env.RSI_ADAPTER_BINDINGS);
+  const bindingsFileRaw = blankToUndefined(options.bindingsFile ?? env.RSI_ADAPTER_BINDINGS_FILE);
+  const bindingsFile = bindingsFileRaw !== undefined ? path.resolve(bindingsFileRaw) : undefined;
+  const managedFlag =
+    options.managed ??
+    readStrictBoolean(env.RSI_ADAPTER_MANAGED, "RSI_ADAPTER_MANAGED") ??
+    false;
+  const managed =
+    managedFlag ||
+    options.bindings !== undefined ||
+    inlineBindingsRaw !== undefined ||
+    bindingsFile !== undefined;
+
+  const rawProjectRoot = blankToUndefined(
+    options.projectRoot ?? options.worktree ?? env.RSI_ADAPTER_PROJECT_ROOT ?? env.RSI_ADAPTER_WORKTREE,
+  );
+  if (rawProjectRoot && (!PROJECT_DRIVERS.has(driver) || host !== "127.0.0.1")) {
+    throw new Error("Project mode requires a local Codex, Claude Code, or OpenCode adapter.");
   }
-  return {
+  const resolvedProjectRoot = rawProjectRoot ? realpathSync.native(rawProjectRoot) : undefined;
+
+  const explicitConnectionModes =
+    options.connectionModes ??
+    parseConnectionModes(blankToUndefined(env.RSI_ADAPTER_CONNECTION_MODES));
+  const connectionModes: readonly ConnectionMode[] = resolvedProjectRoot && !managed
+    ? ["pull"]
+    : explicitConnectionModes ?? (managed || resolvedProjectRoot ? ["pull"] : ["push", "pull"]);
+
+  const explicitBackgroundCapture =
+    options.backgroundCapture ??
+    readStrictBoolean(env.RSI_ADAPTER_BACKGROUND_CAPTURE, "RSI_ADAPTER_BACKGROUND_CAPTURE");
+  const backgroundCapture = resolvedProjectRoot
+    ? false
+    : explicitBackgroundCapture ?? !managed;
+
+  const defaultSource = defaultSourceForDriver(driver, {
+    codexHome,
+    opencodeDataDir: opencode.dataDir,
+    claudeConfigDir,
+    penguinDataDir,
+    profile,
+  });
+
+  const resolvedStateDir =
+    resolvedProjectRoot && !env.RSI_LOCAL_PROJECT_ID && !managed
+      ? path.join(
+          stateDir,
+          "project-" +
+            createHash("sha256")
+              .update(normalizePathForHash(resolvedProjectRoot))
+              .digest("hex")
+              .slice(0, 24),
+        )
+      : stateDir;
+
+  let projectInstance = blankToUndefined(
+    options.projectInstance ?? env.RSI_LOCAL_PROJECT_INSTANCE,
+  );
+
+  const baseConfig: AdapterConfig = {
     driver,
-    ...(projectRoot ? { projectRoot: realpathSync.native(projectRoot) } : {}),
+    ...(resolvedProjectRoot ? { projectRoot: resolvedProjectRoot } : {}),
     ...(profile !== undefined ? { profile } : {}),
     codexHome,
-    ...(driver === "codex" && !projectRoot ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) } : {}),
+    ...(driver === "codex" && !resolvedProjectRoot
+      ? { codexRepos: options.codexRepos ?? parseCodexRepos(env.RSI_ADAPTER_CODEX_REPOS) }
+      : {}),
     claudeConfigDir,
     host,
     port,
-    stateDir: projectRoot && !env.RSI_LOCAL_PROJECT_ID ? path.join(stateDir, "project-" + createHash("sha256")
-      .update(normalizePathForHash(realpathSync.native(projectRoot))).digest("hex").slice(0, 24)) : stateDir,
+    stateDir: resolvedStateDir,
     penguinDataDir,
     sourceId: blankToUndefined(options.sourceId) ?? defaultSource,
-    projectId: options.projectId ?? "default_project",
+    projectId:
+      options.projectId ??
+      (resolvedProjectRoot && managed ? computeWorktreeId(resolvedProjectRoot) : "default_project"),
     agentId: blankToUndefined(options.agentId),
     rsiServerUrl: blankToUndefined(options.rsiServerUrl ?? env.RSI_SERVER_URL),
     penguinServerUrl,
@@ -223,27 +286,539 @@ export function resolveConfig(
     ingestToken: blankToUndefined(options.ingestToken ?? env.RSI_INGEST_TOKEN),
     visibility: options.visibility ?? FULL_VISIBILITY,
     statusOverlay: options.statusOverlay ?? penguinServerUrl !== undefined,
-    connectionModes: projectRoot ? ["pull"] : connectionModes,
+    connectionModes,
     accessLevel: "white_box",
     harnessVersion: options.harnessVersion,
     ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
     ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
     ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
-    strictWrites: !!projectRoot || strictWrites,
+    strictWrites: !!resolvedProjectRoot || strictWrites,
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
-    ...(projectRoot ? { requireProofSignature: true, requirePublishGrant: true } : {}),
+    ...(resolvedProjectRoot ? { requireProofSignature: true, requirePublishGrant: true } : {}),
+    managed,
+    backgroundCapture,
+    ...(projectInstance !== undefined ? { projectInstance } : {}),
+    ...(bindingsFile !== undefined ? { bindingsFile } : {}),
     evalImage: blankToUndefined(options.evalImage ?? env.RSI_EVAL_IMAGE),
     penguinEvalImage: blankToUndefined(options.penguinEvalImage ?? env.RSI_PENGUIN_EVAL_IMAGE),
     claudeEvalImage: blankToUndefined(options.claudeEvalImage ?? env.RSI_CLAUDE_EVAL_IMAGE),
-    codexEvalModel: options.codexEvalModel ?? (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli"
-      ? env.RSI_EXPERIMENT_MODEL ?? ""
-      : undefined),
+    codexEvalModel:
+      options.codexEvalModel ??
+      (env.RSI_EXPERIMENT_MODEL_DRIVER === "codex-cli" ? env.RSI_EXPERIMENT_MODEL ?? "" : undefined),
     opencodeDataDir: opencode.dataDir,
     opencodeConfigDir: opencode.configDir,
     opencodeDbPath: opencode.dbPath,
     opencodeSkillsDir: opencode.skillsDir,
     opencodeEvalImage: blankToUndefined(options.opencodeEvalImage ?? env.RSI_OPENCODE_EVAL_IMAGE),
   };
+
+  const bindingInputs: AdapterBindingOptions[] = [];
+  if (options.bindings !== undefined) {
+    bindingInputs.push(...options.bindings);
+  } else if (inlineBindingsRaw !== undefined) {
+    const parsed = parseAdapterBindingsJson(inlineBindingsRaw, "RSI_ADAPTER_BINDINGS");
+    if (projectInstance === undefined && parsed.projectInstance !== undefined) {
+      projectInstance = parsed.projectInstance;
+    }
+    bindingInputs.push(...parsed.bindings);
+  }
+  if (bindingsFile !== undefined && existsSync(bindingsFile)) {
+    const parsed = loadAdapterBindingsFile(bindingsFile, "RSI_ADAPTER_BINDINGS_FILE");
+    if (projectInstance === undefined && parsed.projectInstance !== undefined) {
+      projectInstance = parsed.projectInstance;
+    }
+    bindingInputs.push(...parsed.bindings);
+  } else if (managed && bindingsFile === undefined) {
+    const defaultFile = path.join(resolvedStateDir, "bindings.json");
+    if (existsSync(defaultFile)) {
+      const parsed = loadAdapterBindingsFile(defaultFile, defaultFile);
+      if (projectInstance === undefined && parsed.projectInstance !== undefined) {
+        projectInstance = parsed.projectInstance;
+      }
+      bindingInputs.push(...parsed.bindings);
+    }
+  }
+
+  if (projectInstance !== undefined) {
+    baseConfig.projectInstance = projectInstance;
+  }
+
+  if (bindingInputs.length > 0 || managed) {
+    baseConfig.bindings = resolveBindingsList(baseConfig, bindingInputs, env);
+  }
+
+  return baseConfig;
+}
+
+export function resolveBindingsList(
+  baseConfig: AdapterConfig,
+  inputs: readonly AdapterBindingOptions[],
+  env: NodeJS.ProcessEnv = process.env,
+): AdapterConfig[] {
+  const bySource = new Map<string, AdapterConfig>();
+  const resolvedInputs = inputs.map((item) => resolveBindingConfig(baseConfig, item, env));
+
+  // Keep the primary source available when it has tokens or when no external bindings were given.
+  const hasPrimaryInInputs = resolvedInputs.some((b) => b.sourceId === baseConfig.sourceId);
+  if (!hasPrimaryInInputs && (baseConfig.controlTokens.length > 0 || resolvedInputs.length === 0)) {
+    bySource.set(baseConfig.sourceId, { ...baseConfig, managed: true });
+  }
+
+  for (const item of resolvedInputs) {
+    if (bySource.has(item.sourceId)) throw new Error("Duplicate source identity in adapter bindings.");
+    if (item.sourceId === baseConfig.sourceId && baseConfig.controlTokens.length > 0) {
+      if (item.driver !== baseConfig.driver || item.projectId !== baseConfig.projectId ||
+          item.projectRoot !== baseConfig.projectRoot || item.agentId !== baseConfig.agentId) {
+        throw new Error("A managed binding cannot replace the primary source identity.");
+      }
+      const mergedTokens = [...item.controlTokens];
+      for (const tok of baseConfig.controlTokens) {
+        if (!mergedTokens.some((existing) => existing.token === tok.token)) {
+          mergedTokens.push(tok);
+        }
+      }
+      bySource.set(item.sourceId, { ...item, controlTokens: mergedTokens });
+    } else {
+      bySource.set(item.sourceId, item);
+    }
+  }
+
+  const list = [...bySource.values()];
+  assertDisjointBindingTokens(list);
+  return list;
+}
+
+export function resolveBindingConfig(
+  baseConfig: AdapterConfig,
+  input: AdapterBindingOptions,
+  env: NodeJS.ProcessEnv = process.env,
+): AdapterConfig {
+  const driver =
+    input.driver !== undefined ? parseDriverKind(input.driver) : baseConfig.driver;
+  const profile =
+    input.profile !== undefined
+      ? validateProfile(blankToUndefined(input.profile))
+      : baseConfig.profile;
+  const penguinDataDir =
+    input.penguinDataDir !== undefined
+      ? path.resolve(input.penguinDataDir)
+      : baseConfig.penguinDataDir;
+  const codexHome =
+    input.codexHome !== undefined ? path.resolve(input.codexHome) : baseConfig.codexHome;
+  const claudeConfigDir =
+    input.claudeConfigDir !== undefined
+      ? path.resolve(input.claudeConfigDir)
+      : baseConfig.claudeConfigDir;
+  const opencode =
+    input.opencodeDataDir !== undefined ||
+    input.opencodeConfigDir !== undefined ||
+    input.opencodeDbPath !== undefined
+      ? resolveOpenCodeLocations({
+          dataDir: blankToUndefined(input.opencodeDataDir) ?? baseConfig.opencodeDataDir,
+          configDir: blankToUndefined(input.opencodeConfigDir) ?? baseConfig.opencodeConfigDir,
+          dbPath:
+            blankToUndefined(input.opencodeDbPath) ??
+            (baseConfig.opencodeDbPath === null ? ":memory:" : baseConfig.opencodeDbPath),
+          env,
+        })
+      : {
+          dataDir: baseConfig.opencodeDataDir,
+          configDir: baseConfig.opencodeConfigDir,
+          dbPath: baseConfig.opencodeDbPath,
+          skillsDir: baseConfig.opencodeSkillsDir,
+        };
+
+  const rawProjectRoot = blankToUndefined(input.projectRoot ?? input.worktree);
+  if (rawProjectRoot && (!PROJECT_DRIVERS.has(driver) || baseConfig.host !== "127.0.0.1")) {
+    throw new Error("Project mode requires a local Codex, Claude Code, or OpenCode adapter.");
+  }
+  const projectRoot = rawProjectRoot ? realpathSync.native(rawProjectRoot) : undefined;
+  const worktreeId = projectRoot ? computeWorktreeId(projectRoot) : undefined;
+
+  const defaultSource = defaultSourceForDriver(driver, {
+    codexHome,
+    opencodeDataDir: opencode.dataDir,
+    claudeConfigDir,
+    penguinDataDir,
+    profile,
+    projectRoot,
+  });
+  const projectId = blankToUndefined(input.projectId) ?? worktreeId ?? baseConfig.projectId ?? "default_project";
+  const configRoots = driver === "codex" ? [codexHome] : driver === "claude_code" ? [claudeConfigDir]
+    : driver === "opencode" ? [opencode.dataDir, opencode.configDir, opencode.dbPath] : [penguinDataDir];
+  const configKey = configRoots.map(root => root && normalizePathForHash(existsSync(root) ? realpathSync.native(root) : root));
+  const slug = projectRoot && (path.basename(projectRoot).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 48) || "project");
+  const bindingHash = createHash("sha256").update(JSON.stringify([driver, configKey, profile, worktreeId, projectId])).digest("hex");
+  const sourceId = blankToUndefined(input.sourceId) ?? (projectRoot ? `${driver}:${slug}:${bindingHash.slice(0,24)}` : defaultSource);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sourceId)) throw new Error("Invalid managed source id.");
+  const agentId =
+    blankToUndefined(input.agentId) ??
+    baseConfig.agentId ??
+    (projectRoot ? "default_agent" : undefined);
+
+  const controlTokens = resolveBindingTokens(input);
+  const trustedProofKeys =
+    input.trustedProofKeys !== undefined || input.trustedProofKeysFile !== undefined
+      ? resolveTrustedProofKeys(input, {})
+      : baseConfig.trustedProofKeys;
+  const trustedPublisherKeys =
+    input.trustedPublisherKeys !== undefined || input.trustedPublisherKeysFile !== undefined
+      ? resolveTrustedPublisherKeys(input, {})
+      : baseConfig.trustedPublisherKeys;
+
+  const strictWrites = !!projectRoot || (input.strictWrites ?? baseConfig.strictWrites ?? false);
+  const requireProofSignature = projectRoot
+    ? true
+    : (input.requireProofSignature ?? baseConfig.requireProofSignature);
+  const requirePublishGrant = projectRoot
+    ? true
+    : (input.requirePublishGrant ?? baseConfig.requirePublishGrant);
+
+  const stateDir =
+    blankToUndefined(input.stateDir) !== undefined
+      ? path.resolve(input.stateDir!)
+      : sourceId === baseConfig.sourceId && projectRoot === baseConfig.projectRoot
+        ? baseConfig.stateDir
+        : path.join(
+            baseConfig.stateDir,
+            "bindings",
+            createHash("sha256")
+              .update(`${sourceId}\0${projectRoot ?? ""}`)
+              .digest("hex")
+              .slice(0, 24),
+          );
+
+  const penguinServerUrl =
+    blankToUndefined(input.penguinServerUrl) ?? baseConfig.penguinServerUrl;
+
+  return {
+    ...baseConfig,
+    driver,
+    ...(projectRoot ? { projectRoot } : { projectRoot: undefined }),
+    ...(profile !== undefined ? { profile } : {}),
+    codexHome,
+    ...(driver === "codex" && !projectRoot
+      ? { codexRepos: input.codexRepos ?? baseConfig.codexRepos ?? {} }
+      : { codexRepos: undefined }),
+    claudeConfigDir,
+    stateDir,
+    penguinDataDir,
+    sourceId,
+    projectId,
+    ...(agentId !== undefined ? { agentId } : { agentId: undefined }),
+    rsiServerUrl: blankToUndefined(input.rsiServerUrl) ?? baseConfig.rsiServerUrl,
+    ...(penguinServerUrl !== undefined ? { penguinServerUrl } : { penguinServerUrl: undefined }),
+    controlTokens,
+    ingestToken: blankToUndefined(input.ingestToken) ?? (sourceId === baseConfig.sourceId ? baseConfig.ingestToken : undefined),
+    visibility: input.visibility ?? baseConfig.visibility,
+    statusOverlay: input.statusOverlay ?? penguinServerUrl !== undefined,
+    connectionModes: input.connectionModes ?? ["pull"],
+    accessLevel: "white_box",
+    harnessVersion: input.harnessVersion ?? baseConfig.harnessVersion,
+    ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
+    ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
+    ...(requireProofSignature !== undefined ? { requireProofSignature } : {}),
+    strictWrites,
+    ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
+    managed: true,
+    backgroundCapture: projectRoot ? false : (input.backgroundCapture ?? false),
+    evalImage: blankToUndefined(input.evalImage) ?? baseConfig.evalImage,
+    penguinEvalImage: blankToUndefined(input.penguinEvalImage) ?? baseConfig.penguinEvalImage,
+    claudeEvalImage: blankToUndefined(input.claudeEvalImage) ?? baseConfig.claudeEvalImage,
+    codexEvalModel: input.codexEvalModel ?? baseConfig.codexEvalModel,
+    opencodeDataDir: opencode.dataDir,
+    opencodeConfigDir: opencode.configDir,
+    opencodeDbPath: opencode.dbPath,
+    opencodeSkillsDir: opencode.skillsDir,
+    opencodeEvalImage: blankToUndefined(input.opencodeEvalImage) ?? baseConfig.opencodeEvalImage,
+  };
+}
+
+export function assertDisjointBindingTokens(bindings: readonly AdapterConfig[]): void {
+  const ownerByToken = new Map<string, string>();
+  for (const binding of bindings) {
+    for (const token of binding.controlTokens) {
+      const prev = ownerByToken.get(token.token);
+      if (prev !== undefined && prev !== binding.sourceId) {
+        throw new Error(
+          `Control token is bound to multiple sources (${prev} and ${binding.sourceId}).`,
+        );
+      }
+      ownerByToken.set(token.token, binding.sourceId);
+    }
+  }
+}
+
+export function loadAdapterBindingsFile(
+  filePath: string,
+  sourceLabel = "bindings_file",
+): { projectInstance?: string; bindings: AdapterBindingOptions[] } {
+  const resolved = path.resolve(filePath);
+  let raw: string;
+  try {
+    const entry = lstatSync(resolved);
+    if (!entry.isFile() || entry.nlink !== 1 || entry.size > 4 * 1024 * 1024 ||
+        (process.platform !== "win32" && (entry.uid !== process.getuid!() || (entry.mode & 0o077)))) {
+      throw new Error("Expected an owner-only bindings file.");
+    }
+    const fd = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fstatSync(fd);
+      if (entry.dev !== stat.dev || entry.ino !== stat.ino || entry.mode !== stat.mode) throw new Error("Bindings file changed.");
+      raw = readFileSync(fd, "utf8");
+    } finally { closeSync(fd); }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read ${sourceLabel} (${resolved}): ${message}`);
+  }
+  return parseAdapterBindingsJson(raw, `${sourceLabel} (${resolved})`);
+}
+
+export function parseAdapterBindingsJson(
+  raw: string,
+  sourceLabel = "bindings",
+): { projectInstance?: string; bindings: AdapterBindingOptions[] } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`${sourceLabel} is not valid JSON.`);
+  }
+  if (Array.isArray(parsed)) {
+    return { bindings: parsed.map((entry, idx) => parseBindingEntry(entry, `${sourceLabel}[${idx}]`)) };
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error(`${sourceLabel} must be a JSON object or array.`);
+  }
+  const obj = parsed as Record<string, unknown>;
+  const projectInstance = blankToUndefined(
+    typeof obj.project_instance === "string"
+      ? obj.project_instance
+      : typeof obj.projectInstance === "string"
+        ? obj.projectInstance
+        : undefined,
+  );
+  if (Array.isArray(obj.bindings)) {
+    return {
+      ...(projectInstance !== undefined ? { projectInstance } : {}),
+      bindings: obj.bindings.map((entry, idx) =>
+        parseBindingEntry(entry, `${sourceLabel}.bindings[${idx}]`),
+      ),
+    };
+  }
+  const entries: AdapterBindingOptions[] = [];
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === "version" || key === "project_instance" || key === "projectInstance") continue;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`${sourceLabel}.${key} must be a binding object.`);
+    }
+    entries.push(
+      parseBindingEntry({ source_id: key, ...(value as Record<string, unknown>) }, `${sourceLabel}.${key}`),
+    );
+  }
+  return {
+    ...(projectInstance !== undefined ? { projectInstance } : {}),
+    bindings: entries,
+  };
+}
+
+function parseBindingEntry(raw: unknown, label: string): AdapterBindingOptions {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`${label} must be a JSON object.`);
+  }
+  const entry = raw as Record<string, unknown>;
+  const str = (camel: string, snake?: string): string | undefined => {
+    const val = entry[camel] ?? (snake ? entry[snake] : undefined);
+    if (val === undefined || val === null) return undefined;
+    if (typeof val !== "string") throw new Error(`${label}.${snake ?? camel} must be a string.`);
+    return blankToUndefined(val);
+  };
+  const bool = (camel: string, snake?: string): boolean | undefined => {
+    const val = entry[camel] ?? (snake ? entry[snake] : undefined);
+    if (val === undefined || val === null) return undefined;
+    if (typeof val === "boolean") return val;
+    if (typeof val === "string") return parseStrictBoolean(val, `${label}.${snake ?? camel}`);
+    throw new Error(`${label}.${snake ?? camel} must be a boolean.`);
+  };
+  const driverRaw = str("driver");
+  const driver = driverRaw !== undefined ? parseDriverKind(driverRaw) : undefined;
+
+  let controlTokens: ControlTokenInput[] | undefined;
+  const rawTokens = entry.controlTokens ?? entry.control_tokens;
+  if (rawTokens !== undefined) {
+    if (!Array.isArray(rawTokens)) {
+      throw new Error(`${label}.control_tokens must be an array.`);
+    }
+    controlTokens = rawTokens.map((t, i) => {
+      if (typeof t !== "object" || t === null || Array.isArray(t)) {
+        throw new Error(`${label}.control_tokens[${i}] must be an object.`);
+      }
+      const tobj = t as Record<string, unknown>;
+      if (typeof tobj.token !== "string" || tobj.token.trim() === "") {
+        throw new Error(`${label}.control_tokens[${i}].token must be a non-empty string.`);
+      }
+      const scopes = Array.isArray(tobj.scopes)
+        ? tobj.scopes.filter((s): s is string => typeof s === "string")
+        : [...CONTROL_SCOPES];
+      return { token: tobj.token, scopes };
+    });
+  }
+  const controlToken = str("controlToken", "control_token");
+  const rawScopes = entry.controlScopes ?? entry.control_scopes;
+  const controlScopes = Array.isArray(rawScopes)
+    ? rawScopes.filter((s): s is string => typeof s === "string")
+    : undefined;
+
+  let connectionModes: readonly ConnectionMode[] | undefined;
+  const rawModes = entry.connectionModes ?? entry.connection_modes;
+  if (Array.isArray(rawModes)) {
+    connectionModes = parseConnectionModes(rawModes.join(","));
+  } else if (typeof rawModes === "string") {
+    connectionModes = parseConnectionModes(rawModes);
+  }
+
+  let trustedProofKeys: Readonly<Record<string, ProofPublicKeyInput>> | undefined;
+  const rawProofKeys = entry.trustedProofKeys ?? entry.trusted_proof_keys;
+  if (rawProofKeys !== undefined && rawProofKeys !== null) {
+    trustedProofKeys =
+      typeof rawProofKeys === "string"
+        ? parseTrustedProofKeysJson(rawProofKeys, `${label}.trusted_proof_keys`)
+        : parseTrustedProofKeysJson(JSON.stringify(rawProofKeys), `${label}.trusted_proof_keys`);
+  }
+
+  let trustedPublisherKeys: Readonly<Record<string, ProofPublicKeyInput>> | undefined;
+  const rawPubKeys = entry.trustedPublisherKeys ?? entry.trusted_publisher_keys;
+  if (rawPubKeys !== undefined && rawPubKeys !== null) {
+    trustedPublisherKeys =
+      typeof rawPubKeys === "string"
+        ? parseTrustedProofKeysJson(rawPubKeys, `${label}.trusted_publisher_keys`)
+        : parseTrustedProofKeysJson(JSON.stringify(rawPubKeys), `${label}.trusted_publisher_keys`);
+  }
+
+  const projectRoot = str("projectRoot", "project_root") ?? str("worktree");
+  return {
+    ...(str("sourceId", "source_id") !== undefined ? { sourceId: str("sourceId", "source_id") } : {}),
+    ...(driver !== undefined ? { driver } : {}),
+    ...(projectRoot !== undefined ? { projectRoot } : {}),
+    ...(str("projectId", "project_id") !== undefined ? { projectId: str("projectId", "project_id") } : {}),
+    ...(str("agentId", "agent_id") !== undefined ? { agentId: str("agentId", "agent_id") } : {}),
+    ...(str("profile") !== undefined ? { profile: str("profile") } : {}),
+    ...(str("codexHome", "codex_home") !== undefined ? { codexHome: str("codexHome", "codex_home") } : {}),
+    ...(str("claudeConfigDir", "claude_config_dir") !== undefined
+      ? { claudeConfigDir: str("claudeConfigDir", "claude_config_dir") }
+      : {}),
+    ...(str("opencodeDataDir", "opencode_data_dir") !== undefined
+      ? { opencodeDataDir: str("opencodeDataDir", "opencode_data_dir") }
+      : {}),
+    ...(str("opencodeConfigDir", "opencode_config_dir") !== undefined
+      ? { opencodeConfigDir: str("opencodeConfigDir", "opencode_config_dir") }
+      : {}),
+    ...(str("opencodeDbPath", "opencode_db_path") !== undefined
+      ? { opencodeDbPath: str("opencodeDbPath", "opencode_db_path") }
+      : {}),
+    ...(str("penguinDataDir", "penguin_data_dir") !== undefined
+      ? { penguinDataDir: str("penguinDataDir", "penguin_data_dir") }
+      : {}),
+    ...(str("penguinServerUrl", "penguin_server_url") !== undefined
+      ? { penguinServerUrl: str("penguinServerUrl", "penguin_server_url") }
+      : {}),
+    ...(bool("statusOverlay", "status_overlay") !== undefined
+      ? { statusOverlay: bool("statusOverlay", "status_overlay") }
+      : {}),
+    ...(controlTokens !== undefined ? { controlTokens } : {}),
+    ...(controlToken !== undefined ? { controlToken } : {}),
+    ...(controlScopes !== undefined ? { controlScopes } : {}),
+    ...(str("ingestToken", "ingest_token") !== undefined
+      ? { ingestToken: str("ingestToken", "ingest_token") }
+      : {}),
+    ...(str("rsiServerUrl", "rsi_server_url") !== undefined
+      ? { rsiServerUrl: str("rsiServerUrl", "rsi_server_url") }
+      : {}),
+    ...(connectionModes !== undefined ? { connectionModes } : {}),
+    ...(bool("strictWrites", "strict_writes") !== undefined
+      ? { strictWrites: bool("strictWrites", "strict_writes") }
+      : {}),
+    ...(trustedProofKeys !== undefined ? { trustedProofKeys } : {}),
+    ...(str("trustedProofKeysFile", "trusted_proof_keys_file") !== undefined
+      ? { trustedProofKeysFile: str("trustedProofKeysFile", "trusted_proof_keys_file") }
+      : {}),
+    ...(trustedPublisherKeys !== undefined ? { trustedPublisherKeys } : {}),
+    ...(str("trustedPublisherKeysFile", "trusted_publisher_keys_file") !== undefined
+      ? { trustedPublisherKeysFile: str("trustedPublisherKeysFile", "trusted_publisher_keys_file") }
+      : {}),
+    ...(bool("requireProofSignature", "require_proof_signature") !== undefined
+      ? { requireProofSignature: bool("requireProofSignature", "require_proof_signature") }
+      : {}),
+    ...(bool("requirePublishGrant", "require_publish_grant") !== undefined
+      ? { requirePublishGrant: bool("requirePublishGrant", "require_publish_grant") }
+      : {}),
+    ...(bool("backgroundCapture", "background_capture") !== undefined
+      ? { backgroundCapture: bool("backgroundCapture", "background_capture") }
+      : {}),
+    ...(str("stateDir", "state_dir") !== undefined ? { stateDir: str("stateDir", "state_dir") } : {}),
+  };
+}
+
+function resolveControlTokens(
+  options: AdapterOptions,
+  env: NodeJS.ProcessEnv,
+): readonly ControlTokenInput[] {
+  if (options.controlTokens !== undefined) return options.controlTokens;
+  if (options.controlToken !== undefined && options.controlToken !== "") {
+    return [{ token: options.controlToken, scopes: options.controlScopes ?? CONTROL_SCOPES }];
+  }
+  if (env.RSI_CONTROL_TOKEN !== undefined && env.RSI_CONTROL_TOKEN !== "") {
+    return [{ token: env.RSI_CONTROL_TOKEN, scopes: CONTROL_SCOPES }];
+  }
+  return [];
+}
+
+function resolveBindingTokens(input: AdapterBindingOptions): readonly ControlTokenInput[] {
+  const list: ControlTokenInput[] = [];
+  if (input.controlTokens !== undefined) {
+    list.push(...input.controlTokens);
+  }
+  if (input.controlToken !== undefined && input.controlToken !== "") {
+    if (!list.some((t) => t.token === input.controlToken)) {
+      list.push({
+        token: input.controlToken,
+        scopes: input.controlScopes ?? CONTROL_SCOPES,
+      });
+    }
+  }
+  return list;
+}
+
+function computeWorktreeId(resolvedRoot: string): string {
+  const key = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
+  return (
+    "tree_" +
+    createHash("sha256")
+      .update(JSON.stringify([key]))
+      .digest("hex")
+      .slice(0, 32)
+  );
+}
+
+function defaultSourceForDriver(
+  driver: AdapterDriverKind,
+  dirs: {
+    codexHome: string;
+    opencodeDataDir: string;
+    claudeConfigDir: string;
+    penguinDataDir: string;
+    profile?: string;
+    projectRoot?: string;
+  },
+): string {
+  const suffix =
+    dirs.projectRoot !== undefined
+      ? `${dirs.profile ?? ""}\0${normalizePathForHash(dirs.projectRoot)}`
+      : dirs.profile;
+  if (driver === "codex") return defaultCodexSourceId(dirs.codexHome, suffix);
+  if (driver === "opencode") return defaultOpenCodeSourceId(dirs.opencodeDataDir, suffix);
+  if (driver === "claude_code") return defaultClaudeSourceId(dirs.claudeConfigDir, suffix);
+  return defaultSourceId(dirs.penguinDataDir, suffix);
 }
 
 function normalizePathForHash(dirPath: string): string {
@@ -344,8 +919,7 @@ export function parseTrustedProofKeysJson(
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${sourceLabel} is not valid JSON: ${message}`);
+    throw new Error(`${sourceLabel} is not valid JSON.`);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`${sourceLabel} must be a JSON object.`);
@@ -401,7 +975,7 @@ export function parseTrustedProofKeysJson(
 }
 
 function resolveTrustedProofKeys(
-  options: AdapterOptions,
+  options: Pick<AdapterBindingOptions, "trustedProofKeys" | "trustedProofKeysFile">,
   env: NodeJS.ProcessEnv,
 ): Readonly<Record<string, ProofPublicKeyInput>> | undefined {
   if (options.trustedProofKeys !== undefined) return options.trustedProofKeys;
@@ -421,7 +995,7 @@ function resolveTrustedProofKeys(
 }
 
 function resolveTrustedPublisherKeys(
-  options: AdapterOptions,
+  options: Pick<AdapterBindingOptions, "trustedPublisherKeys" | "trustedPublisherKeysFile">,
   env: NodeJS.ProcessEnv,
 ): Readonly<Record<string, ProofPublicKeyInput>> | undefined {
   if (options.trustedPublisherKeys !== undefined) return options.trustedPublisherKeys;

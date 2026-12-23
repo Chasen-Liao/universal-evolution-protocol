@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { RsiError } from "@prismshadow/rsi-protocol";
 import {
+  parseAdapterBindingsJson,
   parseStrictBoolean,
   parseTrustedProofKeysJson,
   resolveConfig,
@@ -37,6 +38,13 @@ Options:
   --state-dir                Adapter state directory
   --data-dir                 Penguin data directory
   --project                  Penguin project id (default default_project)
+  --project-root             Local project worktree root
+  --worktree                 Alias for --project-root
+  --project-instance         Local project instance proof secret
+  --managed                  Run in managed multi-binding mode (disables background capture by default)
+  --background-capture       Enable or disable background capture loop (true|false)
+  --bindings                 JSON array or object of source bindings
+  --bindings-file            Path to JSON file of source bindings (live-reloaded)
   --agent                    Bound agent id
   --source-id                Stable source id
   --server-url               RSI server base URL
@@ -157,7 +165,6 @@ async function uninstallHooks(flags: Flags): Promise<void> {
         try {
           results.push(await hooks.remove(target.id, purge));
         } catch (error) {
-          // A default pair uninstall tolerates the id that was never installed.
           if (error instanceof RsiError && error.code === "hook_not_found") {
             results.push({ hook_id: target.id, removed: false, purged_count: 0 });
           } else {
@@ -174,10 +181,6 @@ async function uninstallHooks(flags: Flags): Promise<void> {
   }
 }
 
-/**
- * The hook shim. It always exits 0: a broken hook must never interrupt the user's turn, and the
- * rollout watcher is the source of truth when a wake-up is lost.
- */
 async function hook(flags: Flags): Promise<void> {
   const hookId = flags["hook-id"];
   if (hookId === undefined || hookId === "") {
@@ -253,8 +256,11 @@ async function serve(flags: Flags): Promise<void> {
           if (!pidAlive(watchParentPid)) return stop();
           const file = process.env.RSI_LOCAL_PROJECT_SERVER_LOCK;
           if (config.projectRoot && file) {
-            try { if (JSON.parse(readFileSync(file, "utf8")).pid !== watchParentPid) stop(); }
-            catch { stop(); }
+            try {
+              if (JSON.parse(readFileSync(file, "utf8")).pid !== watchParentPid) stop();
+            } catch {
+              stop();
+            }
           }
         }, 1_000);
         watchdog.unref();
@@ -364,12 +370,28 @@ function optionsFrom(flags: Flags): AdapterOptions {
     flags["require-proof-signature"] === undefined
       ? undefined
       : parseStrictBoolean(flags["require-proof-signature"], "--require-proof-signature");
+  const managed =
+    flags.managed === undefined ? undefined : parseStrictBoolean(flags.managed, "--managed");
+  const backgroundCapture =
+    flags["background-capture"] === undefined
+      ? undefined
+      : parseStrictBoolean(flags["background-capture"], "--background-capture");
+  const parsedBindings =
+    flags.bindings === undefined
+      ? undefined
+      : parseAdapterBindingsJson(flags.bindings, "--bindings");
+  const projectRoot = flags["project-root"] ?? flags.worktree;
+  const projectInstance = flags["project-instance"] ?? parsedBindings?.projectInstance;
   return {
     ...(flags.driver !== undefined ? { driver: flags.driver as AdapterDriverKind } : {}),
     ...(flags.profile !== undefined ? { profile: flags.profile } : {}),
     ...(flags["codex-home"] !== undefined ? { codexHome: flags["codex-home"] } : {}),
-    ...(flags["claude-config-dir"] !== undefined ? { claudeConfigDir: flags["claude-config-dir"] } : {}),
-    ...(flags["claude-eval-image"] !== undefined ? { claudeEvalImage: flags["claude-eval-image"] } : {}),
+    ...(flags["claude-config-dir"] !== undefined
+      ? { claudeConfigDir: flags["claude-config-dir"] }
+      : {}),
+    ...(flags["claude-eval-image"] !== undefined
+      ? { claudeEvalImage: flags["claude-eval-image"] }
+      : {}),
     ...(flags["eval-image"] !== undefined ? { evalImage: flags["eval-image"] } : {}),
     ...(flags["penguin-eval-image"] !== undefined
       ? { penguinEvalImage: flags["penguin-eval-image"] }
@@ -389,6 +411,12 @@ function optionsFrom(flags: Flags): AdapterOptions {
     ...(flags["state-dir"] !== undefined ? { stateDir: flags["state-dir"] } : {}),
     ...(flags["data-dir"] !== undefined ? { penguinDataDir: flags["data-dir"] } : {}),
     ...(flags.project !== undefined ? { projectId: flags.project } : {}),
+    ...(projectRoot !== undefined ? { projectRoot } : {}),
+    ...(projectInstance !== undefined ? { projectInstance } : {}),
+    ...(managed !== undefined ? { managed } : {}),
+    ...(backgroundCapture !== undefined ? { backgroundCapture } : {}),
+    ...(parsedBindings !== undefined ? { bindings: parsedBindings.bindings } : {}),
+    ...(flags["bindings-file"] !== undefined ? { bindingsFile: flags["bindings-file"] } : {}),
     ...(flags.agent !== undefined ? { agentId: flags.agent } : {}),
     ...(flags["source-id"] !== undefined ? { sourceId: flags["source-id"] } : {}),
     ...(flags["server-url"] !== undefined ? { rsiServerUrl: flags["server-url"] } : {}),

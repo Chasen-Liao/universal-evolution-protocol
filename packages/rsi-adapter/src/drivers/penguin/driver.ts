@@ -90,6 +90,7 @@ type Obj = Record<string, unknown>;
 
 export class PenguinDriver implements HarnessDriver {
   readonly harnessType = "penguin" as const;
+  readonly supportsPreviewPull = true;
   readonly harnessVersion?: string;
   private web: DatabaseSync | null = null;
   private readonly overlay: boolean;
@@ -228,7 +229,9 @@ export class PenguinDriver implements HarnessDriver {
     }
 
     const visibility = this.options.visibility;
+    const isPreview = req.preview === true;
     const raw =
+      !isPreview &&
       body.include_raw_path === true &&
       (visibility.raw_log === "available" || visibility.raw_log === "partial");
     const status = await this.statusOf(sessionId);
@@ -253,7 +256,7 @@ export class PenguinDriver implements HarnessDriver {
       metadata_sha256: "",
     };
     const filtered = filterSnapshotByVisibility(snapshot);
-    const revision = assignRevision(sessionId, filtered.content_sha256, filtered.metadata_sha256);
+    const revision = isPreview ? 1 : assignRevision(sessionId, filtered.content_sha256, filtered.metadata_sha256);
     return { snapshot: { ...filtered, revision } };
   }
 

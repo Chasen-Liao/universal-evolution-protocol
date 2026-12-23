@@ -117,7 +117,10 @@ export function createCodexStack(
     matched ??
     options.evalBackend ??
     (isolation.backend === "docker" ? dockerBackend(image) : fallbackHost);
+  const cap = Number(process.env.RSI_EXPERIMENT_CONCURRENCY ?? process.env.RSI_EVAL_CONCURRENCY ?? 2);
+  if (!Number.isInteger(cap) || cap < 1 || cap > 32) throw new Error("Expected evaluation concurrency from 1 to 32.");
   const evalRunner = createEvalRunner({
+    maxConcurrentJobs: cap,
     db,
     sourceId: config.sourceId,
     stateDir: config.stateDir,

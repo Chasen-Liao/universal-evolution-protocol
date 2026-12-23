@@ -25,8 +25,13 @@ import type {
   RevisionAssigner,
   TargetRoots,
 } from "../types.js";
-import { CodexProject } from "./project.js";
-import { CaptureQueue } from "../../queue/capture.js";
+import {
+  codexEntriesMovedOrInvalid,
+  CodexProject,
+  matchesWorkspaceFilter,
+  safeTranscriptFile,
+} from "./project.js";
+import { CaptureQueue, previewSessionSnapshot } from "../../queue/capture.js";
 import { reconstructPushPayload } from "../../queue/deliver.js";
 import type { QueueStore } from "../../queue/store.js";
 import type { CodexHooks } from "./hooks.js";
@@ -52,7 +57,8 @@ export interface CodexDriverOptions {
 
 export class CodexDriver implements HarnessDriver {
   readonly harnessType: HarnessType = "codex";
-  readonly backgroundDiscovery = true;
+  readonly supportsPreviewPull = true;
+  readonly backgroundDiscovery: boolean;
   private readonly capture: CaptureQueue;
   readonly project?: CodexProject;
 
@@ -64,36 +70,57 @@ export class CodexDriver implements HarnessDriver {
   }
 
   constructor(private readonly options: CodexDriverOptions) {
-    if (options.config.projectRoot) this.project = new CodexProject(options.config.projectRoot, options.config, options.db);
+    if (options.config.projectRoot) {
+      this.project = new CodexProject(options.config.projectRoot, options.config, options.db);
+    }
+    this.backgroundDiscovery =
+      !this.project && options.config.backgroundCapture !== false;
     const { codexHome, codexRepos } = options.config;
     // Match fs.promises.realpath and the physical asset lock identity. On
     // Windows the JS resolver can retain a short (8.3) temporary directory.
     const global = existsSync(codexHome) ? realpathSync.native(codexHome) : codexHome;
     this.scopedRoots.set("global", {
-      agentsRoot: global, agentsOnly: true, skillsDir: path.join(global, "skills"),
+      agentsRoot: global,
+      agentsOnly: true,
+      skillsDir: path.join(global, "skills"),
     });
     const reserved = [path.join(global, "skills"), path.resolve(global, "../.agents/skills")];
     const roots = new Set([global]);
     for (const [id, repo] of Object.entries(this.project ? {} : codexRepos ?? {})) {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(id) ||
-          !repo || typeof repo.root !== "string" || !path.isAbsolute(repo.root) ||
-          (repo.skills !== undefined && typeof repo.skills !== "boolean")) {
-        throw new Error("Each Codex repository needs a simple ID, absolute root and optional skills flag.");
+      if (
+        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(id) ||
+        !repo ||
+        typeof repo.root !== "string" ||
+        !path.isAbsolute(repo.root) ||
+        (repo.skills !== undefined && typeof repo.skills !== "boolean")
+      ) {
+        throw new Error(
+          "Each Codex repository needs a simple ID, absolute root and optional skills flag.",
+        );
       }
       const root = realpathSync.native(repo.root);
       const skillsDir = path.join(root, ".agents", "skills");
-      if (roots.has(root) || !statSync(root).isDirectory() ||
-          (repo.skills && reserved.some((dir) => {
+      if (
+        roots.has(root) ||
+        !statSync(root).isDirectory() ||
+        (repo.skills &&
+          reserved.some((dir) => {
             const other = existsSync(dir) ? realpathSync.native(dir) : dir;
-            return other === skillsDir || other.startsWith(skillsDir + path.sep) ||
-              skillsDir.startsWith(other + path.sep);
-          }))) {
+            return (
+              other === skillsDir ||
+              other.startsWith(skillsDir + path.sep) ||
+              skillsDir.startsWith(other + path.sep)
+            );
+          }))
+      ) {
         throw new Error("Duplicate or overlapping Codex target root.");
       }
       roots.add(root);
       if (repo.skills) reserved.push(skillsDir);
       this.scopedRoots.set(`repo:${id}`, {
-        agentsRoot: root, skillsDir, agentsOnly: !repo.skills,
+        agentsRoot: root,
+        skillsDir,
+        agentsOnly: !repo.skills,
       });
     }
     this.capture = options.capture ?? new CaptureQueue(options.db.queue);
@@ -104,9 +131,17 @@ export class CodexDriver implements HarnessDriver {
   }
 
   capabilities(): HarnessCapabilities {
-    const { hooks, evalRunner, evalAvailable } = this.options;
+    const { config, hooks, evalRunner, evalAvailable } = this.options;
+    const tracesEnabled = !this.project || config.managed === true;
+    const pushEnabled =
+      !this.project && (config.connectionModes === undefined || config.connectionModes.includes("push"));
     return {
-      traces: { list: !this.project, pull: !this.project, push: !this.project, source_replay: !this.project },
+      traces: {
+        list: tracesEnabled,
+        pull: tracesEnabled,
+        push: pushEnabled,
+        source_replay: tracesEnabled,
+      },
       skills: {
         pull: !this.project,
         push: !this.project,
@@ -124,10 +159,31 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async listTraces(req: ListTracesArgs): Promise<TracesListResponse> {
-    if (this.project) throw new RsiError("unsupported_capability", "Use the project catalog.", { phase: "pull_traces" });
-    const rollouts = await discoverRolloutFiles(this.options.config.codexHome);
+    if (this.project && !this.options.config.managed) {
+      throw new RsiError("unsupported_capability", "Use the project catalog.", {
+        phase: "pull_traces",
+      });
+    }
+    if (req.workspace !== undefined && typeof req.workspace !== "string") {
+      throw new RsiError("invalid_request", "workspace must be a string.", {
+        phase: "pull_traces",
+      });
+    }
+    let rollouts = this.project
+      ? await this.project.rollouts()
+      : await discoverRolloutFiles(this.options.config.codexHome);
+    if (req.workspace !== undefined) {
+      const targetWorkspace =
+        this.project && !path.isAbsolute(req.workspace)
+          ? path.resolve(this.project.root, req.workspace)
+          : req.workspace;
+      if (this.project && !this.project.containsWorkspace(targetWorkspace)) {
+        rollouts = [];
+      } else {
+        rollouts = rollouts.filter((item) => matchesWorkspaceFilter(targetWorkspace, item.workspace));
+      }
+    }
     const { items, hasMore } = listDiscoveredRollouts(rollouts, {
-      ...(req.workspace !== undefined ? { workspace: req.workspace } : {}),
       ...(req.page !== undefined ? { page: req.page } : {}),
       ...(req.page_size !== undefined ? { pageSize: req.page_size } : {}),
     });
@@ -152,36 +208,99 @@ export class CodexDriver implements HarnessDriver {
     req: PullTraceArgs,
     _assignRevision: RevisionAssigner,
   ): Promise<TracesPullResponse> {
-    if (this.project) throw new RsiError("unsupported_capability", "Use project excerpts.", { phase: "pull_traces" });
     const { config, db } = this.options;
-    const existing = db.queue.getSession(config.sourceId, req.session_id);
+    const isPreview =
+      req.preview === true ||
+      Boolean(this.project) ||
+      (config.managed === true && !config.backgroundCapture);
+    if (this.project && !config.managed && req.preview !== true) {
+      throw new RsiError("unsupported_capability", "Use project excerpts.", {
+        phase: "pull_traces",
+      });
+    }
+    if (typeof req.session_id !== "string" || req.session_id === "") {
+      throw new RsiError("invalid_request", "session_id is required.", { phase: "pull_traces" });
+    }
 
-    // A repeat pull of unchanged bytes needs neither discovery nor parsing: the stored cursor is
-    // the whole answer. This is the common polling case.
-    if (existing !== null && existsSync(existing.rolloutPath)) {
-      const state = await rolloutFileState(existing.rolloutPath);
-      if (
-        state !== null &&
-        state.size === existing.byteOffset &&
-        state.identity === existing.fileIdentity
-      ) {
-        const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
-        if (snapshot !== null) return { snapshot };
+    if (!isPreview) {
+      const existing = db.queue.getSession(config.sourceId, req.session_id);
+      if (existing !== null && existsSync(existing.rolloutPath)) {
+        const state = await rolloutFileState(existing.rolloutPath);
+        if (
+          state !== null &&
+          state.size === existing.byteOffset &&
+          state.identity === existing.fileIdentity
+        ) {
+          const snapshot = snapshotOf(db.queue, config.sourceId, req.session_id);
+          if (snapshot !== null) return { snapshot };
+        }
       }
     }
 
-    const rollouts = await discoverRolloutFiles(config.codexHome);
+    const rollouts = this.project
+      ? await this.project.rollouts()
+      : await discoverRolloutFiles(config.codexHome);
     const rollout = rollouts.find((item) => item.sessionId === req.session_id);
-    if (rollout === undefined) {
+    if (rollout === undefined || (isPreview && !safeTranscriptFile(rollout.filePath))) {
       throw new RsiError("session_not_found", `No rollout for session ${req.session_id}.`, {
         phase: "pull_traces",
       });
     }
 
     const read = await readRolloutIncremental(rollout.filePath);
+    if (this.project || isPreview) {
+      if (
+        !safeTranscriptFile(rollout.filePath) ||
+        read.fileIdentity !== rollout.fileIdentity ||
+        (this.project &&
+          (!rollout.workspace ||
+            !this.project.containsWorkspace(rollout.workspace) ||
+            codexEntriesMovedOrInvalid(read.entries, rollout.sessionId, rollout.workspace))) ||
+        (rollout.workspace !== null &&
+          codexEntriesMovedOrInvalid(read.entries, rollout.sessionId, rollout.workspace))
+      ) {
+        throw new RsiError("session_not_found", `No rollout for session ${req.session_id}.`, {
+          phase: "pull_traces",
+        });
+      }
+    }
+
     const normalized = normalizeRolloutEntries(read.entries, rollout.sessionId, {
       sourceId: config.sourceId,
     });
+    const visibility = { ...normalized.visibility };
+    for (const domain of Object.keys(visibility) as (keyof typeof visibility)[]) {
+      if (config.visibility[domain] !== "available") visibility[domain] = config.visibility[domain];
+    }
+
+    if (isPreview) {
+      const snapshot = previewSessionSnapshot({
+        sourceId: config.sourceId,
+        sessionId: rollout.sessionId,
+        harnessType: "codex",
+        ...(rollout.cliVersion !== null ? { harnessVersion: rollout.cliVersion } : {}),
+        normalization: "normalized",
+        ...(rollout.workspace !== null ? { workspace: rollout.workspace } : {}),
+        childSessions: normalized.childSessions,
+        startedAt: rollout.startedAt,
+        startedAtSource: "rollout",
+        updatedAt: rollout.updatedAt,
+        status: "unknown",
+        visibility,
+        gaps: normalized.gaps,
+        ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
+        ...(normalized.skillEvidence !== undefined
+          ? { skillEvidence: normalized.skillEvidence }
+          : {}),
+        homeRef: rollout.homeRef,
+        rolloutPath: rollout.filePath,
+        fileIdentity: read.fileIdentity,
+        byteOffset: read.byteOffset,
+        records: normalized.records,
+      });
+      return { snapshot };
+    }
+
     const result = await this.capture.captureSession({
       sourceId: config.sourceId,
       sessionId: rollout.sessionId,
@@ -194,7 +313,7 @@ export class CodexDriver implements HarnessDriver {
       startedAtSource: "rollout",
       updatedAt: rollout.updatedAt,
       status: "unknown",
-      visibility: normalized.visibility,
+      visibility,
       gaps: normalized.gaps,
       ...(normalized.activeSkills !== undefined ? { activeSkills: normalized.activeSkills } : {}),
       ...(normalized.skillEvidence !== undefined
@@ -225,7 +344,9 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async resolveSkillsDir(_agentId: string, _phase: RsiErrorPhase): Promise<string> {
-    if (this.project) throw new RsiError("unsupported_capability", "Use scoped Skill targets.", { phase: _phase });
+    if (this.project) {
+      throw new RsiError("unsupported_capability", "Use scoped Skill targets.", { phase: _phase });
+    }
     return path.join(this.options.config.codexHome, "skills");
   }
 
@@ -245,7 +366,10 @@ export class CodexDriver implements HarnessDriver {
       if (!roots) throw new RsiError("invalid_request", "Unknown target scope.", { phase });
       if (!roots.agentsOnly) {
         try {
-          if (realpathSync.native(roots.skillsDir) !== roots.skillsDir || !statSync(roots.skillsDir).isDirectory()) {
+          if (
+            realpathSync.native(roots.skillsDir) !== roots.skillsDir ||
+            !statSync(roots.skillsDir).isDirectory()
+          ) {
             throw new Error();
           }
         } catch {

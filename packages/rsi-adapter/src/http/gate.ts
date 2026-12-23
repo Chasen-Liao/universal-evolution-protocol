@@ -19,6 +19,21 @@ export function controlCredential(token: string, scopes: readonly string[]): Sto
   return { tokenHash: hashControlToken(token), scopes };
 }
 
+export function extractBearerSecret(header: string | undefined): string | null {
+  return bearer(header);
+}
+
+export function matchStoredToken(
+  presentedHash: string,
+  tokens: readonly StoredControlToken[],
+): StoredControlToken | undefined {
+  let matched: StoredControlToken | undefined;
+  for (const token of tokens) {
+    if (hashesEqual(presentedHash, token.tokenHash)) matched = token;
+  }
+  return matched;
+}
+
 export function requireControl(
   tokens: readonly StoredControlToken[],
   opts: { scope: string | readonly string[]; phase: RsiErrorPhase },
@@ -31,10 +46,7 @@ export function requireControl(
     const secret = bearer(c.req.header("authorization"));
     if (secret === null) throw unauthorized();
     const presented = hashControlToken(secret);
-    let matched: StoredControlToken | undefined;
-    for (const token of tokens) {
-      if (hashesEqual(presented, token.tokenHash)) matched = token;
-    }
+    const matched = matchStoredToken(presented, tokens);
     if (matched === undefined) throw unauthorized();
     if (!allowedScopes.some((s) => matched.scopes.includes(s))) {
       throw new RsiError("permission_denied", `The token lacks the ${primaryScope} scope.`, {
@@ -42,6 +54,8 @@ export function requireControl(
       });
     }
     c.set("targetWriteAllowed", matched.scopes.includes("targets:write"));
+    c.set("controlReadAllowed", matched.scopes.includes("control:read"));
+    c.set("projectPreviewAllowed", matched.scopes.includes("project:preview"));
     await next();
   };
 }

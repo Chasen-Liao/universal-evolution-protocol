@@ -1,4 +1,9 @@
 export {
+  assertDisjointBindingTokens,
+  loadAdapterBindingsFile,
+  parseAdapterBindingsJson,
+  resolveBindingConfig,
+  resolveBindingsList,
   resolveConfig,
   parseStrictBoolean,
   parseTrustedProofKeysJson,
@@ -6,6 +11,7 @@ export {
   CONTROL_SCOPES,
 } from "./config.js";
 export type {
+  AdapterBindingOptions,
   AdapterConfig,
   AdapterDriverKind,
   AdapterOptions,
@@ -13,7 +19,13 @@ export type {
   ControlTokenInput,
 } from "./config.js";
 export { projectServiceProof } from "@prismshadow/rsi-protocol";
-export { locateProject } from "./drivers/codex/project.js";
+export {
+  CodexProject,
+  insideWorktree,
+  locateProject,
+  matchesWorkspaceFilter,
+  WorktreeProject,
+} from "./drivers/codex/project.js";
 export { AdapterDatabase, openAdapterDatabase } from "./db.js";
 export type {
   HarnessDriver,
@@ -89,6 +101,7 @@ export { createAdapterApp } from "./http/app.js";
 export type { AdapterAppOptions } from "./http/app.js";
 export { controlCredential, hashControlToken } from "./http/gate.js";
 export type { StoredControlToken } from "./http/gate.js";
+export type { AdapterRouteBinding, AdapterRoutesOptions } from "./http/routes.js";
 export { acquireAdapterLock } from "./lock.js";
 export { pushAllSessions, pushPayloadToRsiServer, pushSnapshotToRsiServer } from "./push/client.js";
 export type { PushPayloadArgs, PushSnapshotArgs } from "./push/client.js";
@@ -99,6 +112,7 @@ export {
   MAX_PUSH_BYTES,
   MAX_SESSION_BYTES,
   MAX_SESSION_RECORDS,
+  previewSessionSnapshot,
 } from "./queue/capture.js";
 export type { CaptureQuotaConfig, CaptureResult, CaptureSessionInput } from "./queue/capture.js";
 export { deliverPendingRevisions, reconstructPushPayload } from "./queue/deliver.js";
@@ -114,7 +128,7 @@ export type {
   QueueUsageSummary,
 } from "./queue/store.js";
 export { startRsiAdapter } from "./server.js";
-export type { StartedAdapter } from "./server.js";
+export type { AdapterBindingSummary, StartedAdapter } from "./server.js";
 export { createSkillEngine, diffSkillFiles, readInstalledSkillBundle } from "./skills/engine.js";
 export type { RollbackReconcileResult, SkillEngine, SkillEngineOptions } from "./skills/engine.js";
 export {
