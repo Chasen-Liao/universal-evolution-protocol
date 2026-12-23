@@ -25,6 +25,12 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
   const { origin, now } = opts;
   const host = new URL(origin).host;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error('Expected loopback workbench origin');
+  const prune = () => {
+    const at = now().getTime();
+    for (const map of [tickets, sessions]) for (const [key, grant] of map) {
+      if (grant.expires <= at) map.delete(key);
+    }
+  };
   const tickets = new Map<string, { token: string; expires: number; concurrency?: number }>();
   const sessions = new Map<string, { token: string; expires: number; key: string; bridge: Bridge }>();
   app.use('/workbench/*', async (c, next) => {
@@ -34,9 +40,7 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     c.header('Content-Security-Policy', "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     c.header('Referrer-Policy', 'no-referrer');
     c.header('X-Content-Type-Options', 'nosniff');
-    for (const map of [tickets, sessions]) for (const [key, grant] of map) {
-      if (grant.expires <= now().getTime()) map.delete(key);
-    }
+    prune();
     await next();
   });
   app.get('/workbench', c => c.redirect('/workbench/'));

@@ -24,6 +24,7 @@ export interface RsiAppDeps {
   browserOrigin?: string;
   browserLease?: (client: string, release: boolean) => void;
   project?: ProjectLifetime;
+  projectRuntime?: ProjectLifetime["runtime"];
   repo: RsiRepo;
   ingest: RsiIngestService;
   adminToken: string;
@@ -83,6 +84,8 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     },
   });
   app.get("/healthz", (c) => c.json({
+    workbench_instance: deps.projectRuntime && !deps.project && c.req.header("x-uep-nonce")
+      ? projectServiceProof(deps.adminToken, "rsi-server", c.req.header("x-uep-nonce")) : undefined,
     project_instance: deps.project && projectServiceProof(deps.project.binding.instance, "rsi-server", c.req.header("x-uep-nonce")),
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
     harbor_profile_revision: deps.harborProfileRevision,
@@ -105,6 +108,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     "/console/v1",
     consoleRoutes({
       project: deps.project,
+      projectRuntime: deps.projectRuntime,
       repo: deps.repo,
       ingest: deps.ingest,
       adapterClient,
