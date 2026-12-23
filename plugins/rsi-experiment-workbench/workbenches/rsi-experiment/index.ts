@@ -9,6 +9,7 @@ import { projectConnections } from "./projects.js";
 // required surface small so the bridge and the test host use the same contract.
 interface ExperimentHost {
   localConsole?: L3Config;
+  concurrency?: number;
   dataPaths(scope: "agent"): { stateDir: string };
   createSession(options: {
     approvalMode: "deny-all";
@@ -709,6 +710,7 @@ async function callL3Json(
   const headers: Record<string, string> = {
     authorization: `Bearer ${cfg.console_token}`,
     accept: "application/json",
+    ...(/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.l3_url) ? { "x-uep-client": "workbench" } : {}),
   };
   let bodyStr: string | undefined;
   if (method !== "GET" && method !== "HEAD" && method !== "DELETE") {
@@ -765,6 +767,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 }
 
 interface EmbeddedStackHandle {
+  settings?: () => { concurrency?: number };
   up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   acquireLease?: (clientId: string) => void;
   releaseLease?: (clientId: string) => void;
@@ -1961,7 +1964,13 @@ export default {
 
                 // Experiments
                 if (request.method === "POST" && (route === "/experiments" || route === "/verifications")) {
-                  const body = request.body;
+                  let body = request.body;
+                  if (isPlainObject(body) && body.concurrency === undefined && body.eval_concurrency === undefined &&
+                      resolved.source === "local_handoff") {
+                    const embedded = (globalThis as Record<string, unknown>).__PENGUIN_RSI_WORKBENCH_STACK__ as EmbeddedStackHandle | undefined;
+                    const concurrency = host.localConsole ? host.concurrency : embedded?.settings?.().concurrency;
+                    if (concurrency !== undefined) body = { ...body, concurrency };
+                  }
                   if (isPlainObject(body) && typeof body.source_id === "string" && Array.isArray(body.seed_session_ids)) {
                     const source = body.source_id;
                     const refs = body.seed_session_ids.map(session_id => ({ session_id,

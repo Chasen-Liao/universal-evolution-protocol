@@ -25,7 +25,7 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
   const { origin, now } = opts;
   const host = new URL(origin).host;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw new Error('Expected loopback workbench origin');
-  const tickets = new Map<string, { token: string; expires: number }>();
+  const tickets = new Map<string, { token: string; expires: number; concurrency?: number }>();
   const sessions = new Map<string, { token: string; expires: number; key: string; bridge: Bridge }>();
   app.use('/workbench/*', async (c, next) => {
     const from = c.req.header('origin');
@@ -44,8 +44,11 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     const token = bearerToken(c.req.header('authorization'));
     if (!token || !opts.valid(token)) return c.body(null, 403);
     if (tickets.size >= 128) return c.body(null, 429);
+    const value = c.req.header('x-uep-concurrency');
+    const concurrency = value === undefined ? undefined : Number(value);
+    if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)) return c.body(null, 400);
     const ticket = secret();
-    tickets.set(ticket, { token, expires: now().getTime() + 90_000 });
+    tickets.set(ticket, { token, concurrency, expires: now().getTime() + 90_000 });
     return c.json({ ticket });
   });
   app.get('/workbench/', c => c.html('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>UEP 工作台</title><link rel="icon" href="data:,"><p>请从本机启动入口打开工作台。</p><script src="./launch.js"></script></html>'));
@@ -62,7 +65,7 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     const page = secret(), key = secret();
     const plugin = (await import(new URL('bridge.js', root).href)).default;
     const bridge: Bridge = plugin.modules.Workbench.create({ use: { host: {
-      dataPaths: () => ({ stateDir: '' }), localConsole: { l3_url: origin, console_token: grant.token },
+      dataPaths: () => ({ stateDir: '' }), concurrency: grant.concurrency, localConsole: { l3_url: origin, console_token: grant.token },
     } } }).api.main;
     sessions.set(page, { token: grant.token, expires: now().getTime() + 3600_000, key, bridge });
     setCookie(c, 'uep', key, { path: `/workbench/${page}/`, httpOnly: true, sameSite: 'Strict', maxAge: 3600 });

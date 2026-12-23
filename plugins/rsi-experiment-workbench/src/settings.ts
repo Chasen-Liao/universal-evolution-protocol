@@ -6,6 +6,7 @@ import {
 
 export interface RsiWorkbenchSettings {
   autoStart: boolean;
+  concurrency?: number;
   driver: DriverPreference;
   l3Port: number;
   l2Port: number;
@@ -18,6 +19,8 @@ export function settingsFromRecord(raw: Record<string, unknown>): RsiWorkbenchSe
   const l2Port = Number(raw.l2Port);
   return {
     autoStart: raw.autoStart === true,
+    concurrency: typeof raw.concurrency === "number" && Number.isInteger(raw.concurrency) &&
+      raw.concurrency >= 1 && raw.concurrency <= 32 ? raw.concurrency : 2,
     driver:
       driver === "auto" || (driver !== undefined && isImplementedDriverName(driver))
         ? driver

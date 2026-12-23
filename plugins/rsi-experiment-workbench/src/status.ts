@@ -180,7 +180,7 @@ export function createRsiWorkbenchStatus(
           }
           const result = await stack.up({ installHooks: false, ...(cwd ? { cwd } : {}) });
           if (!result.ok) throw new Error("Stack unavailable.");
-          if (action === "open-browser") await desktop.openBrowser(result);
+          if (action === "open-browser") await desktop.openBrowser(result, stack.settings().concurrency);
           await stack.refreshStatus();
           return cwd ? { ok: true, message: "Project connected.", messageZh: "已连接本机项目。" }
             : { ok: true, message: "Workbench opened.", messageZh: "已打开独立工作台。" };

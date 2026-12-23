@@ -1623,3 +1623,32 @@ it('round trips explicit source selection and null experiment in disconnected st
   }
   console.info('Disconnected state handler P95 (ms)', samples.sort((a,b) => a-b)[18]);
 });
+
+it('keeps local concurrency separate from repeats and attaches only the reviewed page’s preview', async () => {
+  const {dir, main} = makeHandler();
+  const handoff = path.join(dir, 'workbench-handoff.json');
+  writeFileSync(handoff, JSON.stringify({l3_url:'http://127.0.0.1:7373',console_token:'private'}), {mode:0o600});
+  vi.stubEnv('PENGUIN_RSI_HANDOFF_FILE', handoff);
+  vi.stubEnv('PENGUIN_RSI_L3_URL','');
+  vi.stubEnv('PENGUIN_RSI_CONSOLE_TOKEN','');
+  vi.stubEnv('RSI_WORKBENCH_BATCH_SYNC','');
+  vi.stubGlobal('__PENGUIN_RSI_WORKBENCH_STACK__', {settings:()=>({concurrency:4})});
+  const calls: unknown[]=[];
+  const digest = 'a'.repeat(64) + ':' + 'b'.repeat(64);
+  vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
+    if (url.pathname.endsWith('/sessions/source/one')) {
+      return Response.json({session:{ source_id:'source', session_id:'one', preview_digest:digest }, records:['private']});
+    }
+    calls.push(JSON.parse(String(init.body)));
+    return Response.json({ok:true});
+  }));
+  const request = (page:string, route:string, body?:unknown) => main.handle(req({path:'/workbench/'+route,
+    headers:{'x-uep-client':page}, method:body?'POST':'GET',body}));
+  expect((await request('client-A','sync',{})).body).toMatchObject({synced_sessions:0});
+  expect(calls).toHaveLength(0);
+  await request('client-A','sessions/source/one');
+  const input = {source_id:'source',seed_session_ids:['one'],runs_per_case:3};
+  await request('client-A','verifications',input);
+  await request('client-B','verifications',{...input,concurrency:1});
+  expect(calls).toEqual([{...input,concurrency:4,seed_previews:[{session_id:'one',digest}]},{...input,concurrency:1}]);
+});

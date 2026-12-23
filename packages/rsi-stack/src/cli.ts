@@ -208,16 +208,22 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       out(io).write(JSON.stringify(await legacyProjects(effects(io).homedir(), archive)) + "\n");
     });
   attachStackSubcommand(program, "open", "Start the local stack and open its workbench in a browser",
-    cmd => cmd.option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker"),
+    cmd => cmd.option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker")
+      .option("--concurrency <count>", "Parallel evaluation trials for new experiments (1..32, default 2)"),
     async (flags, ioRef) => {
       const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
       if (!opts) return setExit(ioRef, 2);
       try {
         if (flags.choose && flags.cwd) throw new Error("Choose only one directory source.");
+        const concurrency = flags.concurrency === undefined ? undefined : Number(flags.concurrency);
+        if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)) {
+          err(ioRef).write("--concurrency must be an integer from 1 to 32.\n");
+          return setExit(ioRef, 2);
+        }
         const cwd = flags.choose ? await chooseWorkspace() : flags.cwd;
         if (flags.choose && !cwd) return;
         const result = await rsiUp({ ...opts, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
-        await openBrowser(result);
+        await openBrowser(result, concurrency);
         out(ioRef).write(flags.json ? '{"ok":true}\n' : 'Opened the local UEP workbench.\n');
       } catch {
         err(ioRef).write("Unable to open the local UEP workbench. Check the stack status and local handoff.\n");

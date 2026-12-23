@@ -5,7 +5,10 @@ import { execFile, spawn } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
 import type { RsiUpResult } from './stack.js';
 
-export async function browserUrl(stack: RsiUpResult) {
+export async function browserUrl(stack: RsiUpResult, concurrency?: number) {
+  if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32)) {
+    throw new Error('Expected concurrency from 1 to 32.');
+  }
   if (!stack.ok || !/^http:\/\/127\.0\.0\.1:\d+$/.test(stack.l3_url)) throw new Error('Local stack unavailable.');
   const file = await lstat(stack.handoff_file);
   if (!file.isFile() || file.nlink !== 1 || file.size > 16384 || (process.platform !== 'win32' &&
@@ -16,14 +19,15 @@ export async function browserUrl(stack: RsiUpResult) {
     throw new Error('Workbench handoff does not match the local stack.');
   }
   const res = await fetch(`${stack.l3_url}/workbench/ticket`, { method: 'POST', redirect: 'error',
-    headers: { authorization: `Bearer ${handoff.console_token}` }, signal: AbortSignal.timeout(5000) });
+    headers: { authorization: `Bearer ${handoff.console_token}`,
+      ...(concurrency !== undefined ? { 'x-uep-concurrency': String(concurrency) } : {}) }, signal: AbortSignal.timeout(5000) });
   const grant = res.ok ? await res.json() as { ticket?: string } : null;
   if (!grant?.ticket || !/^[a-f0-9]{64}$/.test(grant.ticket)) throw new Error('Workbench access unavailable.');
   return `${stack.l3_url}/workbench/#${grant.ticket}`;
 }
 
-export async function openBrowser(stack: RsiUpResult) {
-  const url = await browserUrl(stack);
+export async function openBrowser(stack: RsiUpResult, concurrency?: number) {
+  const url = await browserUrl(stack, concurrency);
   const [command, args] = process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] as const
     : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]] as const;
   await new Promise<void>((resolve, reject) => {

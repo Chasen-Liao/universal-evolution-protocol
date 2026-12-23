@@ -92,6 +92,16 @@ export { resolveBundledBinary, stackServiceFor } from "./stack-service.js";
             descriptionZh: "`penguin rsi up` 与 HTTP 栈控制的默认驱动偏好。",
             default: "auto",
           },
+          concurrency: {
+            type: "number",
+            title: "Evaluation concurrency",
+            titleZh: "评测并发数",
+            description: "Maximum simultaneous trials for new local experiments. This does not change the repeat count.",
+            descriptionZh: "新建本机实验时同时执行的评测次数上限，不改变每题重复次数和预算。",
+            default: 2,
+            minimum: 1,
+            maximum: 32,
+          },
           l3Port: {
             type: "number",
             title: "L3 port",
