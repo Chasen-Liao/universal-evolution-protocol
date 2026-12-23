@@ -1661,3 +1661,37 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
   await request('client-B','verifications',{...input,concurrency:1});
   expect(calls).toEqual([{...input,concurrency:4,seed_previews:[{session_id:'one',digest}]},{...input,concurrency:1}]);
 });
+
+describe("本机项目目录选择器", () => {
+  it("只允许宿主选择目录，取消时不登记，不接受网页传入的路径", async () => {
+    const { main, dir } = makeHandler();
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", path.join(dir, "handoff.json"));
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+    const chooseProject = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(["codex:demo:1"]);
+    vi.stubGlobal("__PENGUIN_RSI_WORKBENCH_STACK__", { up: vi.fn(), chooseProject });
+    const choose = (body: unknown) => main.handle(req({ path: "/workbench/workspaces/choose", method: "POST", body }));
+    expect((await choose({ cwd: "/" })).status).toBe(403);
+    expect(chooseProject).not.toHaveBeenCalled();
+    expect((await choose({})).body).toEqual({ cancelled: true, sources: [] });
+    expect((await choose({})).body).toEqual({ cancelled: false, sources: ["codex:demo:1"] });
+    writeFileSync(path.join(dir,"l3-config.json"), JSON.stringify({ l3_url:"https://example.org", console_token:"fixture" }));
+    expect((await choose({})).status).toBe(409);
+    expect(chooseProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("只展示本机登记且当前 Console 有权限的来源，不返回凭据和目录路径", async () => {
+    const { main, dir } = makeHandler();
+    vi.stubEnv("RSI_SERVER_HOME", dir);
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+    const handoff = path.join(dir, "handoff.json");
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", handoff);
+    writeFileSync(handoff,JSON.stringify({l3_url:"http://127.0.0.1:7373",console_token:"fixture"}));
+    const bindings = ["one","two"].map(source_id => ({source_id,driver:"codex",project_root:"/private/示例",worktree_id:"tree_1",control_token:"secret"}));
+    writeFileSync(path.join(dir,"adapter-bindings.json"),JSON.stringify({bindings}),{mode:0o600});
+    vi.stubGlobal("fetch",vi.fn(async () => Response.json({sources:[{source_id:"one"},{source_id:"unregistered"}]})));
+    const response = await main.handle(req({path:"/workbench/workspaces"}));
+    expect(response.body).toEqual({local:true,picker:true,workspaces:[{id:"one",name:"示例",driver:"codex",tree:"tree_1"}]});
+  });
+});

@@ -24,8 +24,7 @@ for (const [, name] of html.matchAll(/(?:href|src)="\.\/([\w.-]+)"/g)) {
     // Standalone has no Penguin plugin routes. Send heartbeats to its own page session.
     const transport = readFileSync(source, 'utf8').replaceAll('"/api/rsi-workbench/stack/heartbeat"', 'API_BASE + "/stack/heartbeat"')
       .replaceAll('"/api/rsi-workbench/stack/up"', 'API_BASE + "/stack/up"')
-      .replace('[`${API_BASE}/stack/release`, "/api/rsi-workbench/stack/release"]', '[`${API_BASE}/stack/release`]')
-      .replace('...(opts.body !== undefined &&', '"x-uep-client": WB_CLIENT_ID, ...(opts.body !== undefined &&');
+      .replace('[`${API_BASE}/stack/release`, "/api/rsi-workbench/stack/release"]', '[`${API_BASE}/stack/release`]');
     writeFileSync(`${out}/${name}`, transport);
   } else copyFileSync(source, `${out}/${name}`);
 }

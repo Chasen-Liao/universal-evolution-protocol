@@ -767,6 +767,7 @@ function publicConnectionView(resolved: ResolvedConfig) {
 }
 
 interface EmbeddedStackHandle {
+  chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
   up: (opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   acquireLease?: (clientId: string) => void;
@@ -826,9 +827,9 @@ async function resolveEmbeddedStackService(): Promise<EmbeddedStackHandle | null
       const mod = await dynamicImport(fileUrl);
       if (typeof mod.stackServiceFor === "function") {
         const svc = (
-          mod.stackServiceFor as (cfg: { getGroup: () => Record<string, unknown> }) => EmbeddedStackHandle
+          mod.stackServiceFor as (cfg: { get: () => Record<string, unknown> }) => EmbeddedStackHandle
         )({
-          getGroup: () => ({}),
+          get: () => ({}),
         });
         g.__PENGUIN_RSI_WORKBENCH_STACK__ = svc;
         return svc;
@@ -985,6 +986,25 @@ export default {
                 if (request.method === "POST" &&
                     (route === "/assistant/send" || route === "/assistant/result")) {
                   return assistant(route, request.body);
+                }
+
+                if (route === "/workspaces/choose" && request.method === "POST") {
+                  if (host.localConsole || !isPlainObject(request.body) || Object.keys(request.body).length) {
+                    return errorResponse(403, "permission_denied", "请通过 Penguin 的系统目录选择器添加项目。");
+                  }
+                  const connection = await resolveL3Config(stateDir);
+                  if (connection.source === "saved" || connection.source === "env" || connection.disconnected) {
+                    return errorResponse(409, "not_local", "请先在连接设置中切换到本机 RSI。");
+                  }
+                  try {
+                    const stack = await resolveEmbeddedStackService();
+                    if (!stack?.chooseProject) return errorResponse(503, "picker_unavailable", "当前插件未加载目录选择器。请完全退出 Penguin 后重新打开。");
+                    const sources = await stack.chooseProject();
+                    if (sources && pageId) stack.acquireLease?.(pageId);
+                    return { status: 200, body: { cancelled: sources === null, sources: sources ?? [] } };
+                  } catch {
+                    return errorResponse(502, "workspace_failed", "未能添加项目。请检查目录权限；若刚更新插件，请完全退出 Penguin 后重新打开。");
+                  }
                 }
 
                 if (route === "/projects" || route.startsWith("/projects/")) {
@@ -1168,6 +1188,32 @@ export default {
                 const resolved: ResolvedConfig = host.localConsole
                   ? { config: host.localConsole, source: "local_handoff", error: null }
                   : await resolveL3Config(stateDir);
+
+                if (request.method === "GET" && route === "/workspaces") {
+                  const local = !resolved.disconnected && (!resolved.source || resolved.source === "local_handoff");
+                  const result = { local, picker: local && !host.localConsole, workspaces: [] as Array<{
+                    id: string; name: string; driver: string; tree: string;
+                  }> };
+                  if (!local || !resolved.config) return { status: 200, body: result };
+                  const registry = path.join(process.env.RSI_SERVER_HOME?.trim() || path.dirname(resolveLocalHandoffPath()), "adapter-bindings.json");
+                  const stat = await lstat(registry).catch(() => null);
+                  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 4194304 || (process.platform !== "win32" &&
+                      (stat.uid !== process.getuid?.() || (stat.mode & 0o077)))) return { status: 200, body: result };
+                  const file = await readSafeJsonFile(registry);
+                  if (!isPlainObject(file) || !Array.isArray(file.bindings)) return { status: 200, body: result };
+                  const response = await callL3Json(resolved.config, "GET", "/sources", { timeoutMs: STATE_TIMEOUT_MS }).catch(() => null);
+                  if (response?.status !== 200 || !isPlainObject(response.payload) || !Array.isArray(response.payload.sources)) {
+                    return errorResponse(503, "local_unavailable", "暂时无法读取项目，请检查本机 RSI 服务。");
+                  }
+                  const allowed = new Set(response.payload.sources.filter(isPlainObject).map(s => s.source_id));
+                  for (const item of file.bindings) {
+                    if (!isPlainObject(item) || !allowed.has(item.source_id) || typeof item.source_id !== "string" ||
+                        typeof item.project_root !== "string" || typeof item.worktree_id !== "string" ||
+                        typeof item.driver !== "string" || !["codex", "claude_code", "opencode"].includes(item.driver)) continue;
+                    result.workspaces.push({ id: item.source_id, name: path.basename(item.project_root), driver: item.driver, tree: item.worktree_id });
+                  }
+                  return { status: 200, body: result };
+                }
 
                 if (request.method === "GET" && route === "/state") {
                   const selRaw = await readSelection();

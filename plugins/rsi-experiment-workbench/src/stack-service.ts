@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  chooseWorkspace,
   importBenchmarkDir,
   realEffects,
   resolveNodeExecutable,
@@ -176,6 +177,14 @@ export class RsiStackService implements RsiWorkbenchStack {
 
   mergeOptions(overrides?: Partial<RsiUpOptions>): RsiUpOptions {
     return { ...this.defaultUpOptions(), ...overrides };
+  }
+
+  async chooseProject() {
+    const cwd = await chooseWorkspace();
+    if (!cwd) return null;
+    const result = await this.up({ cwd, installHooks: false });
+    if (!result.ok || !result.bound_sources?.length) throw new Error("Project registration failed.");
+    return result.bound_sources;
   }
 
   async up(overrides?: Partial<RsiUpOptions>): Promise<RsiUpResult> {

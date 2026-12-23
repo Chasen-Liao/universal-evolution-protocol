@@ -25,7 +25,6 @@ const agentOnboardDialog = field("agent-onboard-dialog");
 const jsonInput = field("import-json");
 const folderInput = field("import-folder");
 
-const RSI_UP_CMD = "penguin exec rsi.up";
 const CODEX_SMOKE_PROMPT = "请检查当前工作目录的主要文件并给出三行总结。";
 
 const STARTER_BENCHMARK_PAYLOAD = {
@@ -449,6 +448,7 @@ async function api(route, opts = {}) {
     keepalive: opts.keepalive,
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
     headers: {
+      "x-uep-client": WB_CLIENT_ID,
       ...(opts.body !== undefined && { "content-type": "application/json" }),
       ...(route === "/projects" || route.startsWith("/projects/") ? { "x-uep-page": projectPageKey() } : {}),
     },
@@ -549,14 +549,14 @@ async function startLocalRsiStack(opts = {}) {
     await api("/connection/use-local", { method: "POST", body: {} }).catch(() => null);
     await syncLocalSessions(true).catch(() => null);
     if (!silent) {
-      announce("本机 RSI 栈已启动并同步存量会话，正在刷新工作台…");
+      announce("本机 RSI 服务已启动，正在刷新工作台…");
     }
     signature = "";
     await refresh(true);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!silent) {
-      announce(`插件 API 不可用（${msg}）。请在终端执行：${RSI_UP_CMD}`);
+      announce(`本机服务未能启动（${msg}）。请在插件设置中检查服务状态。`);
     }
   } finally {
     hydratingStack = false;
