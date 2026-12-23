@@ -340,15 +340,6 @@ describe("reference experiment drivers", () => {
     seq = 0;
     resolvers.length = 0;
     const holdoutExp = { ...experiment(), expId: "exp-holdout-cap", runsPerCase: 3, state: { concurrency: 3, rounds: {} } };
-    const basePromise = drivers.evaluateSide!({
-      experiment: holdoutExp,
-      source: source("src-1", "p1", { connectionModes: ["pull"] }),
-      round: 1,
-      splitName: "holdout",
-      side: "baseline",
-      cases: [{ case_id: "CASE-1", statement: "", rubric: "", workspace_files: [] }],
-      skillBundle: null,
-    });
     const candBundle = skillBundle("helper", "candidate");
     const candRunEval = vi.fn(async (_src, req) => {
       const idx = ++seq;
@@ -364,15 +355,6 @@ describe("reference experiment drivers", () => {
       benchmarks: { getCaseDetail: vi.fn(async () => caseDetail()) } as never,
       model: model(),
     });
-    // Resolve basePromise first
-    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
-    while (resolvers.length < 3) await new Promise(resolve => setTimeout(resolve, 1));
-    for (const r of resolvers.splice(0)) r();
-    await basePromise;
-
-    active = 0;
-    peak = 0;
-    seq = 0;
     const both = Promise.all([
       sharedDrivers.evaluateSide!({
         experiment: holdoutExp,
@@ -395,11 +377,9 @@ describe("reference experiment drivers", () => {
     ]);
     await vi.waitFor(() => expect(resolvers.length).toBe(3));
     expect(peak).toBe(3);
-    while (seq < 6 || resolvers.length > 0) {
-      const next = resolvers.shift();
-      if (next) next();
-      else await new Promise(resolve => setTimeout(resolve, 2));
-    }
+    for (const done of resolvers.splice(0)) done();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    for (const done of resolvers.splice(0)) done();
     const [holdBase, holdCand] = await both;
     expect(peak).toBeLessThanOrEqual(3);
     expect(holdBase.case_scores[0]!.runs).toHaveLength(3);

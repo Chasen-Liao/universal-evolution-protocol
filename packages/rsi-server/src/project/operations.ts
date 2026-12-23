@@ -258,26 +258,41 @@ function view(ctx: Context, id: string, review = false) {
   };
 }
 
-let operationLock = Promise.resolve();
+const transitions = new WeakMap<ConsoleDeps["repo"], Map<string, Promise<void>>>();
 
-function serializeOperation<T>(work: () => Promise<T>): Promise<T> {
-  const next = operationLock.then(work);
-  operationLock = next.then(() => {}, () => {});
-  return next;
+async function serializeOperation<T>(ctx: Context, work: () => Promise<T>): Promise<T> {
+  const { repo } = ctx.deps;
+  const source = ctx.source.sourceId;
+  const locks = transitions.get(repo) ?? new Map<string, Promise<void>>();
+  transitions.set(repo, locks);
+  const next = (locks.get(source) ?? Promise.resolve()).then(() => {
+    const { auth } = ctx;
+    const token = repo.getToken(auth.token.tokenId);
+    if (!token || token.revokedAt || (token.expiresAt !== null && !(Date.parse(token.expiresAt) > ctx.deps.now().getTime())) ||
+        token.projectId !== auth.projectId || (token.agentId ?? null) !== auth.agentId ||
+        !auth.scopes.every(scope => token.scopes.includes(scope))) {
+      throw new ConsoleError(403, "permission_denied", "Reopen with current permissions.");
+    }
+    return work();
+  });
+  const tail = next.then(() => {}, () => {});
+  locks.set(source, tail);
+  try { return await next; }
+  finally { if (locks.get(source) === tail) locks.delete(source); }
 }
 
 export async function projectOperation(ctx: Context, action: string, body: Body): Promise<Body> {
   const normalized = action === "save" || action === "save_plan" ? "save-plan" : action;
   if (normalized === "plan" || normalized === "draft") return prepare(ctx, normalized, body);
   if (normalized === "save-plan" || normalized === "start") {
-    return serializeOperation(() => prepare(ctx, normalized, body));
+    return serializeOperation(ctx, () => prepare(ctx, normalized, body));
   }
   const isView = normalized === "show" || normalized === "review";
   if (isView) {
     const { exp } = current(ctx, body.exp_id, false);
     return view(ctx, exp.expId, normalized === "review");
   }
-  return serializeOperation(async () => {
+  return serializeOperation(ctx, async () => {
     const { deps, auth, source } = ctx;
     const { exp, plan, round } = current(ctx, body.exp_id, true);
     const id = exp.expId;
