@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
 
 const tables = ['rsi_sessions', 'rsi_revisions', 'rsi_revision_pins', 'rsi_experiments', 'rsi_experiment_runs',
   'rsi_targets', 'rsi_target_versions', 'rsi_target_writes'];
