@@ -37,6 +37,14 @@ export async function openBrowser(stack: RsiUpResult, concurrency?: number) {
   });
 }
 
+function isLinuxPickerCancel(failure: { code?: number | string; stdout?: string; stderr?: string }) {
+  if (failure.code !== 1 || String(failure.stdout ?? '').trim()) return false;
+  // Zenity cancel exits 1 with empty stdout. GTK may still write Gtk-Message lines.
+  // Display and other runtime failures also exit 1, but they write warnings or errors.
+  const lines = String(failure.stderr ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return lines.every(line => line.includes('Gtk-Message:'));
+}
+
 export async function chooseWorkspace() {
   const [command, args] = process.platform === 'darwin'
     ? ['/usr/bin/osascript', ['-e', 'try', '-e', 'POSIX path of (choose folder with prompt "UEP · 选择本机项目")', '-e', 'on error number -128', '-e', 'return ""', '-e', 'end try']] as const
@@ -47,8 +55,8 @@ export async function chooseWorkspace() {
   try {
     ({ stdout } = await promisify(execFile)(command, [...args], { encoding: 'utf8' }));
   } catch (err) {
-    const failure = err as { code?: number | string; stdout?: string };
-    if (process.platform !== 'darwin' && process.platform !== 'win32' && failure.code === 1 && !String(failure.stdout ?? '').trim()) {
+    const failure = err as { code?: number | string; stdout?: string; stderr?: string };
+    if (process.platform !== 'darwin' && process.platform !== 'win32' && isLinuxPickerCancel(failure)) {
       return undefined;
     }
     throw err;

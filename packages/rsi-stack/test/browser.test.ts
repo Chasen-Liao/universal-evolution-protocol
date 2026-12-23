@@ -25,17 +25,43 @@ it('keeps the Console secret out of browser launch URLs and rejects mismatched h
   }));
 });
 
-it('treats a cancelled Linux folder picker as no selection', async () => {
-  if (process.platform === 'win32' || process.platform === 'darwin') return;
+function installFakeZenity(script: string) {
   const dir = mkdtempSync(join(tmpdir(), 'picker-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const zenity = join(dir, 'zenity');
-  writeFileSync(zenity, '#!/bin/sh\nexit 1\n');
+  writeFileSync(zenity, script);
   chmodSync(zenity, 0o755);
   const previous = process.env.PATH;
   process.env.PATH = dir + ':' + previous;
+  onTestFinished(() => { process.env.PATH = previous; });
+}
+
+it('treats a cancelled Linux folder picker as no selection', async () => {
+  if (process.platform === 'win32' || process.platform === 'darwin') return;
+  installFakeZenity('#!/bin/sh\nexit 1\n');
+  await expect(chooseWorkspace()).resolves.toBeUndefined();
+});
+
+it('treats a Linux folder picker cancel that only writes Gtk-Message as no selection', async () => {
+  if (process.platform === 'win32' || process.platform === 'darwin') return;
+  installFakeZenity('#!/bin/sh\necho "Gtk-Message: GtkDialog mapped without a transient parent. This is discouraged." >&2\nexit 1\n');
+  await expect(chooseWorkspace()).resolves.toBeUndefined();
+});
+
+it('does not treat a Linux folder picker display failure as a cancel', async () => {
+  if (process.platform === 'win32' || process.platform === 'darwin') return;
+  installFakeZenity('#!/bin/sh\necho "(zenity): Gtk-WARNING **: Failed to open display" >&2\nexit 1\n');
+  await expect(chooseWorkspace()).rejects.toThrow();
+});
+
+it('throws when the Linux folder picker command is missing', async () => {
+  if (process.platform === 'win32' || process.platform === 'darwin') return;
+  const dir = mkdtempSync(join(tmpdir(), 'picker-missing-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const previous = process.env.PATH;
+  process.env.PATH = dir;
   try {
-    await expect(chooseWorkspace()).resolves.toBeUndefined();
+    await expect(chooseWorkspace()).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     process.env.PATH = previous;
   }

@@ -43,7 +43,7 @@ HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `
 2. The workbench reads `workbench-handoff.json` (from `penguin rsi up`) or saved `l3-config.json` in the Agent workbench state — **credentials stay server-side**; the iframe never receives tokens.
 3. Non-loopback L3 URLs require `https://`.
 
-The workbench renews its lease via `POST /api/rsi-workbench/stack/heartbeat` and releases it via `POST /api/rsi-workbench/stack/release`. With auto-start off, the plugin checks for idle shutdown five seconds after the last lease is released or detected as expired. It defers shutdown while an experiment is running.
+The workbench renews its lease via `POST /api/rsi-workbench/stack/heartbeat` and releases it via `POST /api/rsi-workbench/stack/release`. With auto-start on, the plugin keeps the local stack running. With auto-start off, L3 shuts the managed stack down five seconds after the last lease is released or detected as expired. It defers shutdown while an experiment is running.
 
 ## Choose a target scope
 

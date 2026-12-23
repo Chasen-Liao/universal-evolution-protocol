@@ -47,7 +47,7 @@ HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/
 2. 工作台从 `workbench-handoff.json`（由 `penguin rsi up` 写入）或 Agent 工作台 state 中已保存的 `l3-config.json` 读取配置 — **凭据仅留在服务端**，iframe 不接触 Token。
 3. 非本机 L3 地址须使用 `https://`。
 
-工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。关闭自动启动后，最后一个客户端释放租约或租约到期时，插件会等待 5 秒再检查。若仍有实验运行，会推迟停栈。
+工作台通过 `POST /api/rsi-workbench/stack/heartbeat` 续租，退出时通过 `POST /api/rsi-workbench/stack/release` 释放租约。开启自动启动时，插件会保持本机栈运行。关闭自动启动后，最后一个客户端释放租约或租约到期时，L3 会等待 5 秒再停止托管栈。若仍有实验运行，会推迟停栈。
 
 ## 选择目标范围
 

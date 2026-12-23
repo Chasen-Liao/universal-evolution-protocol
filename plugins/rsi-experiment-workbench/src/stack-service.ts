@@ -150,6 +150,7 @@ export class RsiStackService implements RsiWorkbenchStack {
   private cached: RsiStatusResult | null = null;
   private lastAutoStart = false;
   private upInFlight: Promise<RsiUpResult> | null = null;
+  private autoStartLeaseTimer: ReturnType<typeof setInterval> | null = null;
   constructor(
     private readonly config: RsiWorkbenchConfigReader,
     effectsOverrides?: Partial<RsiStackEffects>,
@@ -211,22 +212,32 @@ export class RsiStackService implements RsiWorkbenchStack {
             : {}),
         },
       };
-      let result = await rsiUp(merged, fxWithConcurrency);
-      if (
-        !result.ok &&
-        !result.l3.healthy &&
-        result.l3.status === "not_started" &&
-        !result.l2.healthy &&
-        result.l2.status === "not_started" &&
-        typeof result.detail === "string" &&
-        result.detail.includes("Stack identity could not be verified")
-      ) {
-        const recovered = await this.recoverStaleLockOrOrphanL2(merged);
-        if (recovered) {
-          result = await rsiUp(merged, fxWithConcurrency);
+      const leasePoll = this.settings().autoStart
+        ? setInterval(() => { void this.holdAutoStartLease(); }, 50)
+        : null;
+      leasePoll?.unref?.();
+      let result: RsiUpResult;
+      try {
+        result = await rsiUp(merged, fxWithConcurrency);
+        if (
+          !result.ok &&
+          !result.l3.healthy &&
+          result.l3.status === "not_started" &&
+          !result.l2.healthy &&
+          result.l2.status === "not_started" &&
+          typeof result.detail === "string" &&
+          result.detail.includes("Stack identity could not be verified")
+        ) {
+          const recovered = await this.recoverStaleLockOrOrphanL2(merged);
+          if (recovered) {
+            result = await rsiUp(merged, fxWithConcurrency);
+          }
         }
+      } finally {
+        if (leasePoll !== null) clearInterval(leasePoll);
       }
       await this.refreshStatus().catch(() => undefined);
+      if (result.l3.healthy) await this.holdAutoStartLease();
       return result;
     })();
     if (!hasCustom) {
@@ -347,8 +358,10 @@ export class RsiStackService implements RsiWorkbenchStack {
   }
 
   async down(overrides?: Partial<RsiUpOptions>): Promise<RsiDownResult> {
+    this.stopAutoStartLease(false);
     const result = await rsiDown(this.mergeOptions(overrides), this.fx);
     await this.refreshStatus().catch(() => undefined);
+    if (this.settings().autoStart && this.cached?.l3.healthy) await this.holdAutoStartLease();
     return result;
   }
 
@@ -360,6 +373,32 @@ export class RsiStackService implements RsiWorkbenchStack {
     void this.forwardLeaseToL3(clientId, true);
   }
 
+  private async holdAutoStartLease(): Promise<void> {
+    if (!this.settings().autoStart) {
+      this.stopAutoStartLease(true);
+      return;
+    }
+    if (this.autoStartLeaseTimer === null) {
+      this.autoStartLeaseTimer = setInterval(() => {
+        if (!this.settings().autoStart) {
+          this.stopAutoStartLease(true);
+          return;
+        }
+        void this.forwardLeaseToL3("autostart", false);
+      }, 30_000);
+      this.autoStartLeaseTimer.unref?.();
+    }
+    await this.forwardLeaseToL3("autostart", false);
+  }
+
+  private stopAutoStartLease(release: boolean): void {
+    if (this.autoStartLeaseTimer !== null) {
+      clearInterval(this.autoStartLeaseTimer);
+      this.autoStartLeaseTimer = null;
+    }
+    if (release) void this.forwardLeaseToL3("autostart", true);
+  }
+
   private async forwardLeaseToL3(clientId: string, release: boolean): Promise<void> {
     try {
       const s = this.settings();
@@ -368,16 +407,20 @@ export class RsiStackService implements RsiWorkbenchStack {
       const handoffPath =
         this.fx.env.PENGUIN_RSI_HANDOFF_FILE?.trim() ||
         path.join(l3Home, "workbench-handoff.json");
-      const raw = await this.fx.readTextFile(handoffPath);
-      if (!raw) return;
-      const handoff = JSON.parse(raw) as { l3_url?: string; console_token?: string };
-      if (!handoff.console_token) return;
       const l3Url = `http://127.0.0.1:${s.l3Port}`;
-      if (handoff.l3_url !== l3Url) return;
+      const raw = await this.fx.readTextFile(handoffPath);
+      const handoff = raw ? JSON.parse(raw) as { l3_url?: string; console_token?: string } : null;
+      let token = handoff?.console_token && handoff.l3_url === l3Url ? handoff.console_token : "";
+      // Auto-start must lease L3 before rsiUp writes the handoff; otherwise a short idle
+      // timeout can stop the server while L2 is still starting.
+      if (!token && clientId === "autostart") {
+        token = (await this.fx.readTextFile(path.join(l3Home, "admin-token")))?.trim() ?? "";
+      }
+      if (!token) return;
       await this.fx.fetch(`${l3Url}/stack/${release ? "release" : "heartbeat"}`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${handoff.console_token}`,
+          authorization: `Bearer ${token}`,
           "content-type": "application/json",
         },
         redirect: "error",
@@ -423,8 +466,11 @@ export class RsiStackService implements RsiWorkbenchStack {
    */
   async handleSaved(): Promise<void> {
     const s = this.settings();
-    const becameAutoStart = s.autoStart && !this.lastAutoStart;
+    const wasAutoStart = this.lastAutoStart;
+    const becameAutoStart = s.autoStart && !wasAutoStart;
     this.lastAutoStart = s.autoStart;
+
+    if (!s.autoStart && wasAutoStart) this.stopAutoStartLease(true);
 
     if (becameAutoStart) {
       const live = await this.status();
@@ -434,6 +480,7 @@ export class RsiStackService implements RsiWorkbenchStack {
         return;
       }
     }
+    if (s.autoStart) await this.holdAutoStartLease();
     await this.refreshStatus();
   }
 }
