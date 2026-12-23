@@ -1047,6 +1047,10 @@ export class RsiRepo {
     ).map(experimentRunOf);
   }
 
+  hasPendingRuns(): boolean {
+    return this.get("SELECT 1 FROM rsi_experiment_runs WHERE status IN ('queued','running') LIMIT 1") !== undefined;
+  }
+
   /** Runs left queued/running by a previous process; used to recover after a restart. */
   listInterruptedExperimentRuns(): RsiExperimentRunRow[] {
     return this.all(

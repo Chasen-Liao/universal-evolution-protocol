@@ -231,6 +231,14 @@ async function serve(flags: Flags): Promise<void> {
   }
   const options = optionsFrom(flags);
   const config = resolveConfig(options);
+  const parentFile = config.projectRoot || config.managed ? process.env.RSI_LOCAL_PROJECT_SERVER_LOCK : undefined;
+  const readParent = () => {
+    if (!parentFile) return undefined;
+    const parent = JSON.parse(readFileSync(parentFile, "utf8"));
+    if (parent.pid !== watchParentPid || typeof parent.startedAt !== "string") throw new Error("Unexpected L3 instance.");
+    return parent.startedAt;
+  };
+  const parentStartedAt = readParent();
   const release = acquireAdapterLock(config.stateDir, watchParentPid);
   try {
     const started = await startRsiAdapter(options);
@@ -254,10 +262,9 @@ async function serve(flags: Flags): Promise<void> {
       if (watchParentPid !== undefined) {
         watchdog = setInterval(() => {
           if (!pidAlive(watchParentPid)) return stop();
-          const file = process.env.RSI_LOCAL_PROJECT_SERVER_LOCK;
-          if (config.projectRoot && file) {
+          if (parentFile) {
             try {
-              if (JSON.parse(readFileSync(file, "utf8")).pid !== watchParentPid) stop();
+              if (readParent() !== parentStartedAt) stop();
             } catch {
               stop();
             }
