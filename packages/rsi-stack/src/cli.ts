@@ -222,7 +222,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
         }
         const cwd = flags.choose ? await chooseWorkspace() : flags.cwd;
         if (flags.choose && !cwd) return;
-        const result = await rsiUp({ ...opts, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
+        const result = await rsiUp({ ...opts, managed: true, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
         await openBrowser(result, concurrency);
         out(ioRef).write(flags.json ? '{"ok":true}\n' : 'Opened the local UEP workbench.\n');
       } catch {

@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchRequest } from "@prismshadow/penguin-server/api";
+import { projectServiceProof } from "@prismshadow/rsi-adapter";
 import type { RsiStackEffects } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchConfigReader } from "../src/config.js";
 import { RsiStackService } from "../src/stack-service.js";
@@ -1434,11 +1435,15 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
       writeFileAtomic: async (filePath, content) => {
         files.set(path.normalize(filePath), content);
       },
-      mkdir: async () => {},
+      mkdir: async dir => { mkdirSync(dir, { recursive: true }); },
       spawnDetached: async ({ args }) => {
         if (args.some((a) => a.includes("rsi-server") || a === "--data-dir")) {
           spawnedServer = true;
           l3Alive = true;
+          alivePids.add(42222);
+          files.set(path.join(opts.home, ".penguin", "rsi-server", "server.lock"), JSON.stringify({
+            pid: 42222, port: 7373, host: "127.0.0.1", startedAt: new Date(nowMs).toISOString(),
+          }));
         }
         if (args.some((a) => a.includes("rsi-adapter") || a === "--driver")) {
           spawnedAdapter = true;
@@ -1460,6 +1465,7 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
             service: "rsi-server",
             protocol_version: "v1",
             diagnostic_policy: "auto",
+            workbench_instance: projectServiceProof("adm_tok", "rsi-server", new Headers(init?.headers).get("x-uep-nonce") ?? undefined),
           });
         }
         if (target === "http://127.0.0.1:7374/healthz") {
@@ -1517,7 +1523,8 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
   }
 
   it("clears stale adapter.lock when L2 port is down and retries rsiUp without killing unrelated PIDs", async () => {
-    const home = path.join(os.tmpdir(), "rsi-fake-home-stale");
+    const home = mkdtempSync(path.join(os.tmpdir(), "rsi-fake-home-stale-"));
+    tempDirs.push(home);
     const adapterDir = path.join(home, ".penguin", "rsi-adapter", "codex-local");
     const lockPath = path.normalize(path.join(adapterDir, "adapter.lock"));
     const credsPath = path.normalize(path.join(adapterDir, "local-credentials.json"));
@@ -1548,7 +1555,8 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
   });
 
   it("stops an orphaned rsi-adapter holding port 7374 from another config when L3 is down", async () => {
-    const home = path.join(os.tmpdir(), "rsi-fake-home-orphan");
+    const home = mkdtempSync(path.join(os.tmpdir(), "rsi-fake-home-orphan-"));
+    tempDirs.push(home);
     const penguinDir = path.join(home, ".penguin", "rsi-adapter", "penguin-local");
     const lockPath = path.normalize(path.join(penguinDir, "adapter.lock"));
     const credsPath = path.normalize(path.join(penguinDir, "local-credentials.json"));
@@ -1585,7 +1593,8 @@ describe("RsiStackService stale lock and orphan L2 recovery", () => {
   });
 
   it("does not kill anything when port 7374 is occupied by a non-rsi-adapter service", async () => {
-    const home = path.join(os.tmpdir(), "rsi-fake-home-foreign");
+    const home = mkdtempSync(path.join(os.tmpdir(), "rsi-fake-home-foreign-"));
+    tempDirs.push(home);
     const adapterDir = path.join(home, ".penguin", "rsi-adapter", "codex-local");
     const lockPath = path.normalize(path.join(adapterDir, "adapter.lock"));
 

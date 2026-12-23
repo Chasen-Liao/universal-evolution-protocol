@@ -7,7 +7,7 @@ import { browserUrl } from "./browser.js";
 import { readServerLock, assertOwnerOnly } from "@prismshadow/rsi-server";
 import { loadAdapterBindingsFile, projectServiceProof, locateProject } from "@prismshadow/rsi-adapter";
 import { importBenchmarkDir } from "./benchmark-import.js";
-import { realEffects, rsiStatus, rsiUp, type LocalRsiHandoff, type RsiStackEffects, type RsiUpOptions } from "./stack.js";
+import { locked, realEffects, rsiStatus, rsiUp, type LocalRsiHandoff, type RsiStackEffects, type RsiUpOptions } from "./stack.js";
 
 type ProjectOptions = Pick<RsiUpOptions, "adapterBin" | "serverBin"> & {
   cwd: string;
@@ -30,25 +30,6 @@ async function freePort(): Promise<number> {
       else resolve(addr.port);
     });
   });
-}
-
-/** The SQLite lock is released by the OS even if a launcher crashes during startup. */
-async function locked<T>(dir: string, fx: RsiStackEffects, work: () => Promise<T>) {
-  const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
-  const db = new DatabaseSync(path.join(dir, "launcher.db"));
-  try {
-    const deadline = Date.now() + 40_000;
-    for (;;) {
-      try { db.exec("BEGIN IMMEDIATE"); break; }
-      catch (error) {
-        if ((error as { errcode?: number }).errcode !== 5 || Date.now() > deadline) throw error;
-        await fx.sleep(80);
-      }
-    }
-    return await work();
-  } finally {
-    db.close();
-  }
 }
 
 const actions = new Set(["open", "catalog", "preview", "plan", "save-plan", "start", "show", "pause", "resume", "cancel",
