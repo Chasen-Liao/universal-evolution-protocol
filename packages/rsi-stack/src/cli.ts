@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { openBrowser, chooseWorkspace } from "./browser.js";
 import { runProjectCommand } from "./project.js";
 import type { Command } from "commander";
 import {
@@ -199,6 +200,23 @@ function attachStackSubcommand(
 }
 
 export function registerRsiStackCommands(program: Command, io?: RsiStackIo): void {
+  attachStackSubcommand(program, "open", "Start the local stack and open its workbench in a browser",
+    cmd => cmd.option("--cwd <directory>", "Bind a local workspace").option("--choose", "Choose a workspace using the native folder picker"),
+    async (flags, ioRef) => {
+      const opts = stackOptionsFromFlags(flags as Parameters<typeof stackOptionsFromFlags>[0], ioRef);
+      if (!opts) return setExit(ioRef, 2);
+      try {
+        if (flags.choose && flags.cwd) throw new Error("Choose only one directory source.");
+        const cwd = flags.choose ? await chooseWorkspace() : flags.cwd;
+        if (flags.choose && !cwd) return;
+        const result = await rsiUp({ ...opts, installHooks: false, ...(typeof cwd === 'string' ? {cwd} : {}) }, effects(ioRef));
+        await openBrowser(result);
+        out(ioRef).write(flags.json ? '{"ok":true}\n' : 'Opened the local UEP workbench.\n');
+      } catch {
+        err(ioRef).write("Unable to open the local UEP workbench. Check the stack status and local handoff.\n");
+        setExit(ioRef, 1);
+      }
+    }, io);
   program.command("project <action>")
     .description("Manage a local project (open, catalog, preview, plan, draft, import, start, status, show, pause, resume, cancel, review, apply, rollback, stop)")
     .option("--cwd <directory>", "Invoking workspace", process.cwd())

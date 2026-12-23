@@ -1,0 +1,47 @@
+import { isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
+import { realpath, stat } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { lstat, readFile } from 'node:fs/promises';
+import type { RsiUpResult } from './stack.js';
+
+export async function browserUrl(stack: RsiUpResult) {
+  if (!stack.ok || !/^http:\/\/127\.0\.0\.1:\d+$/.test(stack.l3_url)) throw new Error('Local stack unavailable.');
+  const file = await lstat(stack.handoff_file);
+  if (!file.isFile() || file.nlink !== 1 || file.size > 16384 || (process.platform !== 'win32' &&
+      (file.uid !== process.getuid!() || (file.mode & 0o077)))) throw new Error('Unsafe workbench handoff.');
+  const handoff = JSON.parse(await readFile(stack.handoff_file, 'utf8'));
+  if (handoff.l3_url !== stack.l3_url || handoff.project_id !== stack.project_id || handoff.agent_id !== stack.agent_id ||
+      handoff.source_id !== stack.source_id || typeof handoff.console_token !== 'string' || !handoff.console_token) {
+    throw new Error('Workbench handoff does not match the local stack.');
+  }
+  const res = await fetch(`${stack.l3_url}/workbench/ticket`, { method: 'POST', redirect: 'error',
+    headers: { authorization: `Bearer ${handoff.console_token}` }, signal: AbortSignal.timeout(5000) });
+  const grant = res.ok ? await res.json() as { ticket?: string } : null;
+  if (!grant?.ticket || !/^[a-f0-9]{64}$/.test(grant.ticket)) throw new Error('Workbench access unavailable.');
+  return `${stack.l3_url}/workbench/#${grant.ticket}`;
+}
+
+export async function openBrowser(stack: RsiUpResult) {
+  const url = await browserUrl(stack);
+  const [command, args] = process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] as const
+    : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]] as const;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, { stdio: 'ignore', shell: false });
+    child.once('error', () => reject(new Error('Cannot launch the default browser.')));
+    child.once('exit', code => code === 0 ? resolve() : reject(new Error('Cannot open the workbench.')));
+  });
+}
+
+export async function chooseWorkspace() {
+  const [command, args] = process.platform === 'darwin'
+    ? ['/usr/bin/osascript', ['-e', 'try', '-e', 'POSIX path of (choose folder with prompt "UEP · 选择本机项目")', '-e', 'on error number -128', '-e', 'return ""', '-e', 'end try']] as const
+    : process.platform === 'win32'
+      ? ['powershell.exe', ['-NoProfile', '-STA', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq "OK") { $d.SelectedPath }']] as const
+      : ['zenity', ['--file-selection', '--directory', '--title=UEP']] as const;
+  const { stdout } = await promisify(execFile)(command, [...args], { encoding: 'utf8' });
+  const directory = stdout.replace(/\r?\n$/, '');
+  if (!directory) return undefined;
+  if (!isAbsolute(directory) || !(await stat(directory)).isDirectory()) throw new Error('Expected a local directory.');
+  return realpath(directory);
+}

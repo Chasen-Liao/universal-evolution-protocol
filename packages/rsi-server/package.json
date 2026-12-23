@@ -32,7 +32,7 @@
     "workbench"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node build-browser.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

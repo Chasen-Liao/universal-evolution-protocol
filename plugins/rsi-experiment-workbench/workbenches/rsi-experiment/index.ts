@@ -8,6 +8,7 @@ import { projectConnections } from "./projects.js";
 // Penguin injects the host described by this workbench's manifest. Keep the
 // required surface small so the bridge and the test host use the same contract.
 interface ExperimentHost {
+  localConsole?: L3Config;
   dataPaths(scope: "agent"): { stateDir: string };
   createSession(options: {
     approvalMode: "deny-all";
@@ -866,6 +867,8 @@ export default {
         // Only address sessions created by this workbench instance. A client must never
         // be able to pass an arbitrary project session ID to run() or sessionResult().
         const projects = projectConnections();
+        const reviewed = new Map<string, string>();
+        const pageSelections = new Map<string, UiSelection>();
         const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
 
         async function assistant(route: string, body: unknown): Promise<WorkbenchResponse> {
@@ -964,6 +967,18 @@ export default {
                   ? (request.headers as Record<string, string>)
                   : {};
 
+                const page = headers["x-uep-client"];
+                const pageId = page && /^[a-zA-Z0-9_-]{8,96}$/.test(page) ? page : undefined;
+                const readSelection = () => pageId ? pageSelections.get(pageId) : readSafeJsonFile(selectionFile);
+                if (host.localConsole) {
+                  if (route === "/connection" || route === "/connection/use-local") {
+                    const connection = publicConnectionView({ config: host.localConsole, source: "local_handoff", error: null });
+                    return { status: 200, body: { ok: true, connection } };
+                  }
+                  if (/^\/(assistant|connection|stack)(\/|$)/.test(route) || route === "/sessions/ingest") {
+                    return errorResponse(403, "permission_denied", "This operation requires the Penguin host.");
+                  }
+                }
                 if (request.method === "POST" &&
                     (route === "/assistant/send" || route === "/assistant/result")) {
                   return assistant(route, request.body);
@@ -1102,7 +1117,7 @@ export default {
                       "Selection body must be an object.",
                     );
                   }
-                  const prevRaw = await readSafeJsonFile(selectionFile);
+                  const prevRaw = await readSelection();
                   const prev: UiSelection = isPlainObject(prevRaw) ? (prevRaw as UiSelection) : {};
                   const next: UiSelection = {
                     ...prev,
@@ -1139,14 +1154,20 @@ export default {
                         }
                       : {}),
                   };
-                  await writeAtomicJsonFile(selectionFile, next, 0o600);
+                  if (pageId) {
+                    pageSelections.delete(pageId);
+                    if (pageSelections.size >= 128) pageSelections.delete(pageSelections.keys().next().value!);
+                    pageSelections.set(pageId, next);
+                  } else await writeAtomicJsonFile(selectionFile, next, 0o600);
                   return { status: 200, body: { ok: true, selection: next } };
                 }
 
-                const resolved = await resolveL3Config(stateDir);
+                const resolved: ResolvedConfig = host.localConsole
+                  ? { config: host.localConsole, source: "local_handoff", error: null }
+                  : await resolveL3Config(stateDir);
 
                 if (request.method === "GET" && route === "/state") {
-                  const selRaw = await readSafeJsonFile(selectionFile);
+                  const selRaw = await readSelection();
                   const selection: UiSelection = isPlainObject(selRaw)
                     ? (selRaw as UiSelection)
                     : {};
@@ -1386,6 +1407,8 @@ export default {
                 }
                 const cfg = resolved.config;
 
+                const reviewKey = (source: string, session: string) => createHash("sha256")
+                  .update(JSON.stringify([cfg.l3_url, cfg.console_token, pageId, source, session])).digest("hex");
                 // Sources
                 let match: RegExpMatchArray | null;
                 if (
@@ -1545,7 +1568,7 @@ export default {
                       "Request body must be a JSON object.",
                     );
                   }
-                  const selRaw = await readSafeJsonFile(selectionFile);
+                  const selRaw = await readSelection();
                   const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
                   const rawSourceId =
                     typeof request.body.source_id === "string" && request.body.source_id.trim() !== ""
@@ -1707,8 +1730,11 @@ export default {
                 }
 
                 if (request.method === "POST" && route === "/sync") {
+                  if (host.localConsole || process.env.RSI_WORKBENCH_BATCH_SYNC !== "1" || !/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.l3_url)) {
+                    return { status: 200, body: { ok: true, synced_sessions: 0, session_ids: [], skipped: "not_authorized" } };
+                  }
                   try {
-                    const selRaw = await readSafeJsonFile(selectionFile);
+                    const selRaw = await readSelection();
                     const sel: UiSelection = isPlainObject(selRaw) ? (selRaw as UiSelection) : {};
                     const sourcesRes = await callL3Json(cfg, "GET", "/sources", {
                       timeoutMs: STATE_TIMEOUT_MS,
@@ -1878,7 +1904,16 @@ export default {
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
-                  return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
+                  const response = await forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
+                  const session = isPlainObject(response.body) ? response.body.session : undefined;
+                  if (response.status === 200 && isPlainObject(session) && typeof session.preview_digest === "string" &&
+                      session.source_id === decodeURIComponent(sourceId) && session.session_id === decodeURIComponent(sessionId)) {
+                    const key = reviewKey(session.source_id, session.session_id);
+                    reviewed.delete(key);
+                    if (reviewed.size >= 512) reviewed.delete(reviewed.keys().next().value!);
+                    reviewed.set(key, session.preview_digest);
+                  }
+                  return response;
                 }
 
                 if (
@@ -1926,7 +1961,14 @@ export default {
 
                 // Experiments
                 if (request.method === "POST" && (route === "/experiments" || route === "/verifications")) {
-                  return forwardL3(cfg, "POST", route, { body: request.body });
+                  const body = request.body;
+                  if (isPlainObject(body) && typeof body.source_id === "string" && Array.isArray(body.seed_session_ids)) {
+                    const source = body.source_id;
+                    const refs = body.seed_session_ids.map(session_id => ({ session_id,
+                      digest: typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined }));
+                    return forwardL3(cfg, "POST", route, { body: { ...body, seed_previews: refs.some(ref => ref.digest) ? refs : undefined } });
+                  }
+                  return forwardL3(cfg, "POST", route, { body });
                 }
                 if ((match = route.match(/^\/experiments\/([^/]+)\/rounds\/([1-9]\d*)\/(plan|verify|resume|cancel|report)$/))) {
                   const id = decodeAndEncodeSeg(match[1]!);

@@ -1283,6 +1283,7 @@ describe("L3 bridge resilience and null-safety", () => {
   });
 
   it("returns structured 200 results from POST /workbench/sync when selected source is push-only or L2 is offline", async () => {
+    vi.stubEnv("RSI_WORKBENCH_BATCH_SYNC", "1");
     const { main } = makeHandler();
     vi.stubEnv("PENGUIN_RSI_L3_URL", "http://127.0.0.1:7373");
     vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "rsi_console_env_tok");

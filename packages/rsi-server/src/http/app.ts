@@ -12,6 +12,8 @@ import { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
 import type { RsiRepo } from "../store/repo.js";
 import type { ProjectLifetime } from "../project/lifecycle.js";
+import { mountBrowser } from "./browser.js";
+import { hashRsiToken } from "../service/keys.js";
 import { projectAssets } from "../project/assets.js";
 import { adminRoutes } from "./admin-routes.js";
 import { consoleRoutes } from "./console-routes.js";
@@ -19,6 +21,8 @@ import { EdgeRefusal, inferPhase, v1ErrorResponse } from "./edge.js";
 import { receiverRoutes } from "./receiver-routes.js";
 
 export interface RsiAppDeps {
+  browserOrigin?: string;
+  browserLease?: (client: string, release: boolean) => void;
   project?: ProjectLifetime;
   repo: RsiRepo;
   ingest: RsiIngestService;
@@ -70,6 +74,14 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     return c.json({ error: { code: "internal", message: "Internal error." } }, 500);
   });
   if (deps.project) projectAssets(app);
+  else if (deps.browserOrigin) mountBrowser(app, {
+    origin: deps.browserOrigin, lease: deps.browserLease, now,
+    valid(secret) {
+      const row = deps.repo.findTokenByHash(hashRsiToken(secret));
+      return !!row && row.role === "console" && !row.revokedAt && row.scopes.includes("experiment:read") &&
+        (row.expiresAt === null || Date.parse(row.expiresAt) > now().getTime());
+    },
+  });
   app.get("/healthz", (c) => c.json({
     project_instance: deps.project && projectServiceProof(deps.project.binding.instance, "rsi-server", c.req.header("x-uep-nonce")),
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
