@@ -1,3 +1,4 @@
+export { chooseWorkspace, openBrowser } from "./browser.js";
 export {
   collectOfficialBenchmarkFiles,
   importBenchmarkDir,

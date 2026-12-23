@@ -1,5 +1,5 @@
 import type { PluginConfiguration, SettingsGroupStatus } from "@prismshadow/penguin-server/plugin";
-import type { RsiStatusResult } from "@prismshadow/rsi-stack";
+import { chooseWorkspace, openBrowser, type RsiStatusResult } from "@prismshadow/rsi-stack";
 import type { RsiWorkbenchStack } from "./config.js";
 function tierHealthy(healthy: boolean): "ok" | "action" {
   return healthy ? "ok" : "action";
@@ -44,7 +44,10 @@ function healthSummary(status: RsiStatusResult | null): { state: "ready" | "atte
   };
 }
 
-export function createRsiWorkbenchStatus(getStack: () => RsiWorkbenchStack): SettingsGroupStatus {
+export function createRsiWorkbenchStatus(
+  getStack: () => RsiWorkbenchStack,
+  desktop = { chooseWorkspace, openBrowser },
+): SettingsGroupStatus {
   return {
     report() {
       const stack = getStack();
@@ -137,6 +140,20 @@ export function createRsiWorkbenchStatus(getStack: () => RsiWorkbenchStack): Set
           descriptionZh: "在本机启动或附着到内置 L3 rsi-server 与 L2 rsi-adapter。",
         },
         {
+          id: "choose-workspace",
+          title: "Choose a local project",
+          titleZh: "选择本机项目",
+          description: "Choose a project on this desktop to make its Skills available in the workbench.",
+          descriptionZh: "在这台电脑上选择项目，授权工作台访问它的 Skill。",
+        },
+        {
+          id: "open-browser",
+          title: "Open in browser",
+          titleZh: "在浏览器中打开工作台",
+          description: "Open a private workbench session on this desktop.",
+          descriptionZh: "在本机默认浏览器打开独立工作台。",
+        },
+        {
           id: "stop",
           title: "Stop RSI Stack",
           titleZh: "停止本地 RSI 栈",
@@ -155,6 +172,22 @@ export function createRsiWorkbenchStatus(getStack: () => RsiWorkbenchStack): Set
 
     async run(action: string) {
       const stack = getStack();
+      if (action === "choose-workspace" || action === "open-browser") {
+        try {
+          const cwd = action === "choose-workspace" ? await desktop.chooseWorkspace() : undefined;
+          if (action === "choose-workspace" && !cwd) {
+            return { ok: true, message: "No project selected.", messageZh: "未选择项目。" };
+          }
+          const result = await stack.up({ installHooks: false, ...(cwd ? { cwd } : {}) });
+          if (!result.ok) throw new Error("Stack unavailable.");
+          if (action === "open-browser") await desktop.openBrowser(result);
+          await stack.refreshStatus();
+          return cwd ? { ok: true, message: "Project connected.", messageZh: "已连接本机项目。" }
+            : { ok: true, message: "Workbench opened.", messageZh: "已打开独立工作台。" };
+        } catch {
+          return { ok: false, message: "Check your local desktop and stack.", messageZh: "请检查本机桌面与服务状态。" };
+        }
+      }
       if (action === "start") {
         const result = await stack.up();
         await stack.refreshStatus();
