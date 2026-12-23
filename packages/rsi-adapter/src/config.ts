@@ -126,6 +126,7 @@ export interface AdapterConfig {
   requirePublishGrant?: boolean;
   strictWrites?: boolean;
   managed: boolean;
+  coordinatorDir?: string;
   backgroundCapture: boolean;
   projectInstance?: string;
   bindings?: readonly AdapterConfig[];
@@ -521,6 +522,7 @@ export function resolveBindingConfig(
     strictWrites,
     ...(requirePublishGrant !== undefined ? { requirePublishGrant } : {}),
     managed: true,
+    coordinatorDir: baseConfig.stateDir,
     backgroundCapture: projectRoot ? false : (input.backgroundCapture ?? false),
     evalImage: blankToUndefined(input.evalImage) ?? baseConfig.evalImage,
     penguinEvalImage: blankToUndefined(input.penguinEvalImage) ?? baseConfig.penguinEvalImage,

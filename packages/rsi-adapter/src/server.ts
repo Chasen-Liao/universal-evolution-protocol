@@ -169,6 +169,7 @@ export async function startRsiAdapter(
         requireProofSignature: bindingConfig.requireProofSignature,
       });
       const targets = createTargetEngine({
+        coordinatorDir: bindingConfig.coordinatorDir,
         db,
         driver,
         sourceId: bindingConfig.sourceId,

@@ -433,6 +433,8 @@ it('separates profiles and projects without reusing an Agent identity or a dupli
   const options = { managed:true, host:'127.0.0.1', stateDir:path.join(root,'adapter') };
   const config = resolveConfig({...options,bindings:inputs}, {});
   expect(new Set(config.bindings!.map(item=>item.sourceId)).size).toBe(3);
+  expect(new Set(config.bindings!.map(item=>item.stateDir)).size).toBe(3);
+  expect(config.bindings!.every(item=>item.coordinatorDir===options.stateDir)).toBe(true);
   expect(config.bindings!.every(item=>item.agentId==='authorized')).toBe(true);
   expect(()=>resolveConfig({...options,bindings:inputs.map(item=>({...item,sourceId:'duplicate'}))},{})).toThrow(/Duplicate source/);
   expect(()=>resolveConfig({...options,bindings:inputs.map(item=>({...item,controlToken:'shared'}))},{})).toThrow(/multiple sources/);

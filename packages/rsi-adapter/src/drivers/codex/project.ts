@@ -713,7 +713,7 @@ export class WorktreeProject {
           for (const name of await listInstalledSkillNames(dir)) {
             const slot = assetSlot("skill", dir, name);
             const version = await withAssetLocks(
-              this.config.stateDir,
+              this.config.coordinatorDir ?? this.config.stateDir,
               [slot],
               "skills",
               async () => {

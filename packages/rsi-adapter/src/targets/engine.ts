@@ -112,6 +112,7 @@ export interface TargetEngineOptions {
   driver: HarnessDriver;
   sourceId: string;
   stateDir: string;
+  coordinatorDir?: string;
   defaultAgentId?: string;
   trustedVerifierKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
   trustedPublisherKeys?: Readonly<Record<string, ProofPublicKeyInput>>;
@@ -516,7 +517,7 @@ async function readDigest(slot: AssetSlot): Promise<string> {
 
 export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
   const now = options.now ?? (() => new Date());
-  const { db, driver, sourceId, stateDir } = options;
+  const { db, driver, sourceId, stateDir, coordinatorDir = stateDir } = options;
   if (driver.project) options = { ...options, strictWrites: true };
   const requireSignature = options.strictWrites ? true : options.requireProofSignature;
   const requireGrant = options.strictWrites || (options.requirePublishGrant ??
@@ -527,7 +528,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
     }
   }
 
-  const journal = createTargetJournal(db, stateDir, sourceId, now, readDigest, driver.project);
+  const journal = createTargetJournal(db, stateDir, sourceId, now, readDigest, driver.project, coordinatorDir);
 
   function replay(
     agentId: string,
@@ -608,7 +609,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         sourceId, agentId, scope, kind, bindingId, assetId: slot.id, actualDigest, nowIso,
       });
     };
-    if (held === undefined) return withAssetLocks(stateDir, [slot], "skills", read);
+    if (held === undefined) return withAssetLocks(coordinatorDir, [slot], "skills", read);
     if (held.id !== slot.id) {
       throw new RsiError("binding_conflict", "Physical binding changed during the operation.", { phase: "push" });
     }
@@ -934,7 +935,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       const roots = await resolveRoots(driver, agentId, scope, phase);
       const kind = candidate.target_id.split(":", 1)[0] as TargetKind;
       const slot = await resolveSlot(roots, kind, candidate.binding_id, phase);
-      return withAssetLocks(stateDir, [slot], phase, async () => {
+      return withAssetLocks(coordinatorDir, [slot], phase, async () => {
         await journal.recoverSlot(slot, candidate.binding_id);
         const cached = replay(agentId, scope, requestId, slot, phase, intentSha, legacySha, grantRef, dryRun);
         if (cached !== null) return cached;
@@ -1159,7 +1160,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
       }
       const roots = await resolveRoots(driver, agentId, scope, phase);
       const slot = await resolveSlot(roots, receiptKind(original), bindingId, phase);
-      return withAssetLocks(stateDir, [slot], phase, async () => {
+      return withAssetLocks(coordinatorDir, [slot], phase, async () => {
         await journal.recoverSlot(slot, bindingId);
         const cached = replay(agentId, scope, requestId, slot, phase, intentSha, legacySha, grantRef, false);
         if (cached !== null) return cached;
@@ -1327,7 +1328,7 @@ export function createTargetEngine(options: TargetEngineOptions): TargetEngine {
         try {
           const roots = await resolveRoots(driver, row.agentId, row.scope, row.action);
           const slot = await resolveSlot(roots, receiptKind(row), row.bindingId, row.action, row.assetId);
-          const result = await withAssetLocks(stateDir, [slot], row.action, () => journal.recover(slot, row));
+          const result = await withAssetLocks(coordinatorDir, [slot], row.action, () => journal.recover(slot, row));
           if (result === "completed") completed.push(row.requestId);
           if (result === "aborted") aborted.push(row.requestId);
         } catch {
