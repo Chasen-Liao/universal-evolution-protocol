@@ -24,6 +24,7 @@ export interface RsiAppDeps {
   browserOrigin?: string;
   browserLease?: (client: string, release: boolean) => void;
   project?: ProjectLifetime;
+  lifetime?: ProjectLifetime;
   projectRuntime?: ProjectLifetime["runtime"];
   repo: RsiRepo;
   ingest: RsiIngestService;
@@ -108,6 +109,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     "/console/v1",
     consoleRoutes({
       project: deps.project,
+      lifetime: deps.lifetime,
       projectRuntime: deps.projectRuntime,
       repo: deps.repo,
       ingest: deps.ingest,

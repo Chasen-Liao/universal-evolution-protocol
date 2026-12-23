@@ -450,3 +450,17 @@ it('separates profiles and projects without reusing an Agent identity or a dupli
   expect(()=>resolveConfig({...options,bindings:inputs.map(item=>({...item,sourceId:'duplicate'}))},{})).toThrow(/Duplicate source/);
   expect(()=>resolveConfig({...options,bindings:inputs.map(item=>({...item,controlToken:'shared'}))},{})).toThrow(/multiple sources/);
 });
+
+it('gives primary project-root adapters distinct source ids for different worktrees', () => {
+  const base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'uep-source-')));
+  clean.push(() => rmSync(base, {recursive:true,force:true}));
+  const home = path.join(base, 'home');
+  const first = path.join(base, 'one');
+  const second = path.join(base, 'two');
+  mkdirSync(home, {recursive:true});
+  mkdirSync(path.join(first, '.git'), {recursive:true});
+  mkdirSync(path.join(second, '.git'), {recursive:true});
+  const left = resolveConfig({ driver:'codex', projectRoot:first, codexHome:home, stateDir:path.join(base,'state-one') }, {});
+  const right = resolveConfig({ driver:'codex', projectRoot:second, codexHome:home, stateDir:path.join(base,'state-two') }, {});
+  expect(left.sourceId).not.toBe(right.sourceId);
+});

@@ -176,24 +176,24 @@ export class ProjectLifetime {
     }
   }
 
-  requestStop(bindingId?: string): void {
+  requestStop(bindingId?: string): boolean {
     if (this.pending > 1 || this.busy()) {
       throw new ConsoleError(409, "project_busy", "Wait for active work to finish or pause it first.");
     }
-    if (bindingId !== undefined) {
-      this.activeBindings.delete(bindingId.trim());
-      if (this.sharedStack || this.activeBindings.size > 0 || this.activeLeaseCount() > 0) {
-        return;
-      }
-    } else if (this.sharedStack) {
-      if (this.binding.sourceId) {
+    if (this.sharedStack) {
+      if (bindingId !== undefined) {
+        this.activeBindings.delete(bindingId.trim());
+      } else if (this.binding.sourceId) {
         this.activeBindings.delete(this.binding.sourceId);
       }
       if (this.activeBindings.size > 0 || this.activeLeaseCount() > 0) {
-        return;
+        return false;
       }
+    } else if (bindingId !== undefined) {
+      this.activeBindings.delete(bindingId.trim());
     }
     this.stopping = true;
+    return true;
   }
 
   readyToExit(): boolean {

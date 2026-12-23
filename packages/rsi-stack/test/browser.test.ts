@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it, expect, vi, onTestFinished } from 'vitest';
-import { browserUrl } from '../src/browser.js';
+import { browserUrl, chooseWorkspace } from '../src/browser.js';
 import type { RsiUpResult } from '../src/stack.js';
 
 it('keeps the Console secret out of browser launch URLs and rejects mismatched handoffs before fetch', async () => {
@@ -23,4 +23,20 @@ it('keeps the Console secret out of browser launch URLs and rejects mismatched h
   expect(request).toHaveBeenCalledWith(local.l3_url + '/workbench/ticket', expect.objectContaining({
     redirect:'error', headers:{ authorization:'Bearer '+token },
   }));
+});
+
+it('treats a cancelled Linux folder picker as no selection', async () => {
+  if (process.platform === 'win32' || process.platform === 'darwin') return;
+  const dir = mkdtempSync(join(tmpdir(), 'picker-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const zenity = join(dir, 'zenity');
+  writeFileSync(zenity, '#!/bin/sh\nexit 1\n');
+  chmodSync(zenity, 0o755);
+  const previous = process.env.PATH;
+  process.env.PATH = dir + ':' + previous;
+  try {
+    await expect(chooseWorkspace()).resolves.toBeUndefined();
+  } finally {
+    process.env.PATH = previous;
+  }
 });

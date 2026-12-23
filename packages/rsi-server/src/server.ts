@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server";
 import { createHash } from "node:crypto";
+import { createServer } from "node:net";
 import {
   dockerBackend,
   hostCodexBackend,
@@ -105,6 +106,22 @@ function listen(server: ListeningServer): Promise<void> {
   });
 }
 
+async function allocateLoopbackPort(host: string): Promise<number> {
+  const socket = createServer();
+  await new Promise<void>((resolve, reject) => {
+    socket.once("error", reject);
+    socket.listen(0, host, () => resolve());
+  });
+  const address = socket.address();
+  await new Promise<void>((resolve, reject) => {
+    socket.close((err) => (err ? reject(err) : resolve()));
+  });
+  if (address === null || typeof address === "string") {
+    throw new Error("rsi-server did not allocate a TCP port");
+  }
+  return address.port;
+}
+
 function isPollingOrPassiveConsoleRoute(method: string, pathname: string): boolean {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
   if (pathname.endsWith("/targets/list") || pathname.endsWith("/targets/pull")) return true;
@@ -120,7 +137,10 @@ function isPollingOrPassiveConsoleRoute(method: string, pathname: string): boole
 }
 
 export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<RunningRsiServer> {
-  const config = resolveConfig(opts);
+  const resolved = resolveConfig(opts);
+  const config = resolved.port === 0
+    ? { ...resolved, port: await allocateLoopbackPort(resolved.host) }
+    : resolved;
   if (opts.localProject && config.host !== "127.0.0.1") throw new Error("Local projects require loopback.");
   if (config.harborProfile && opts.experimentDrivers) {
     throw new Error("The isolated Harbor runner cannot use custom experiment drivers.");
@@ -319,6 +339,7 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
           : undefined,
       browserLease: managedEnabled ? (client, release) => lifetime.lease(client, release) : undefined,
       project,
+      lifetime: managedEnabled ? lifetime : undefined,
       projectRuntime: managedEnabled ? runtimeInfo : undefined,
       codexModel,
       harborProfileRevision: config.harborProfile?.revision,
@@ -411,8 +432,9 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     const gcHandle = gc;
     const bus = eventBus;
     const expEngine = experiments;
-    const close = async () => {
+    const close = async (idle = false) => {
       if (closed) return;
+      if (idle && managedEnabled && lifetime.activeLeaseCount() > 0) return;
       closed = true;
       if (lifecycleWatchdog !== undefined) {
         clearInterval(lifecycleWatchdog);
@@ -434,20 +456,25 @@ export async function startRsiServer(opts: StartRsiServerOptions = {}): Promise<
     };
 
     if (managedEnabled) {
-      lifecycleWatchdog = setInterval(() => {
+      const watchIdle = () => {
         if (closed) return;
-        if (lifetime.readyToExit()) {
+        if (!lifetime.readyToExit() || lifetime.activeLeaseCount() > 0) return;
+        if (opts.onIdle) {
           if (lifecycleWatchdog !== undefined) {
             clearInterval(lifecycleWatchdog);
             lifecycleWatchdog = undefined;
           }
-          if (opts.onIdle) {
-            opts.onIdle();
-          } else {
-            void close();
+          if (lifetime.activeLeaseCount() > 0) {
+            lifecycleWatchdog = setInterval(watchIdle, 100);
+            lifecycleWatchdog.unref();
+            return;
           }
+          opts.onIdle();
+          return;
         }
-      }, 100);
+        void close(true);
+      };
+      lifecycleWatchdog = setInterval(watchIdle, 100);
       lifecycleWatchdog.unref();
     }
 

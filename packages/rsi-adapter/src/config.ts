@@ -245,6 +245,7 @@ export function resolveConfig(
     claudeConfigDir,
     penguinDataDir,
     profile,
+    projectRoot: resolvedProjectRoot,
   });
 
   const resolvedStateDir =

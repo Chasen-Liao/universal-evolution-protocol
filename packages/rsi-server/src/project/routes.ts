@@ -142,8 +142,9 @@ export function mountProjectRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps, pro
       }
       if (action === "stop") {
         requirePermission("project:run");
-        if (project) project.requestStop(sourceId);
-        return c.json({ stopping: true });
+        const lifetime = project ?? deps.lifetime;
+        const stopping = lifetime ? lifetime.requestStop(sourceId) : false;
+        return c.json({ stopping });
       }
       if (action === "disconnect" && session) {
         sessions.delete(key);

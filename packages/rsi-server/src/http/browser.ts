@@ -64,13 +64,13 @@ export function mountBrowser(app: Hono, opts: Options, root = bundle) {
     const ticket = c.req.header('x-uep-ticket') ?? '';
     const grant = tickets.get(ticket);
     if (c.req.header('origin') !== origin || !grant || !opts.valid(grant.token)) return c.body(null, 403);
-    tickets.delete(ticket);
     if (sessions.size >= 64) return c.body(null, 429);
     const page = secret(), key = secret();
     const plugin = (await import(new URL('bridge.js', root).href)).default;
     const bridge: Bridge = plugin.modules.Workbench.create({ use: { host: {
       dataPaths: () => ({ stateDir: '' }), concurrency: grant.concurrency, localConsole: { l3_url: origin, console_token: grant.token },
     } } }).api.main;
+    tickets.delete(ticket);
     sessions.set(page, { token: grant.token, expires: now().getTime() + 3600_000, key, bridge });
     setCookie(c, 'uep', key, { path: `/workbench/${page}/`, httpOnly: true, sameSite: 'Strict', maxAge: 3600 });
     return c.json({ page });

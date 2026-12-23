@@ -67,6 +67,7 @@ import { mountProjectRoutes } from "../project/routes.js";
 
 export interface ConsoleDeps {
   project?: ProjectLifetime;
+  lifetime?: ProjectLifetime;
   projectRuntime?: ProjectLifetime["runtime"];
   repo: RsiRepo;
   ingest: Pick<RsiIngestService, "readSessionRecords" | "deleteUnreferencedBlobs" | "ingestPush">;

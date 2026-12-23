@@ -43,7 +43,16 @@ export async function chooseWorkspace() {
     : process.platform === 'win32'
       ? ['powershell.exe', ['-NoProfile', '-STA', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq "OK") { $d.SelectedPath }']] as const
       : ['zenity', ['--file-selection', '--directory', '--title=UEP']] as const;
-  const { stdout } = await promisify(execFile)(command, [...args], { encoding: 'utf8' });
+  let stdout = '';
+  try {
+    ({ stdout } = await promisify(execFile)(command, [...args], { encoding: 'utf8' }));
+  } catch (err) {
+    const failure = err as { code?: number | string; stdout?: string };
+    if (process.platform !== 'darwin' && process.platform !== 'win32' && failure.code === 1 && !String(failure.stdout ?? '').trim()) {
+      return undefined;
+    }
+    throw err;
+  }
   const directory = stdout.replace(/\r?\n$/, '');
   if (!directory) return undefined;
   if (!isAbsolute(directory) || !(await stat(directory)).isDirectory()) throw new Error('Expected a local directory.');

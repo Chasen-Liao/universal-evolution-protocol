@@ -63,3 +63,24 @@ it('requires one-time loopback authorization, excludes the host widget and isola
   ms += 3600_001;
   expect((await get(api + 'state')).status).toBe(401);
 });
+
+it('keeps a one-time ticket when redeem cannot create a session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'uep-browser-cap-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(process.execPath, ['build-browser.mjs', dir]);
+  const app = new Hono();
+  const origin = 'http://127.0.0.1:7373', host = '127.0.0.1:7373';
+  mountBrowser(app, { origin, valid: token => token === 'secret', now: () => new Date() }, pathToFileURL(dir + '/'));
+  const post = async (path: string, headers: Record<string, string>) => app.request(origin + path, {
+    method: 'POST', headers: { host, origin, ...headers },
+  });
+  const issue = () => post('/workbench/ticket', { authorization: 'Bearer secret' }).then(r => r.json() as Promise<{ticket: string}>);
+  const redeem = (ticket: string) => post('/workbench/redeem', { 'x-uep-ticket': ticket });
+  for (let i = 0; i < 64; i++) {
+    const { ticket } = await issue();
+    expect((await redeem(ticket)).status).toBe(200);
+  }
+  const extra = await issue();
+  expect((await redeem(extra.ticket)).status).toBe(429);
+  expect((await redeem(extra.ticket)).status).toBe(429);
+});
