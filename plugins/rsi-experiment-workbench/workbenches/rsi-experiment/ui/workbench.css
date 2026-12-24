@@ -114,7 +114,7 @@
       transform 0.16s;
   }
   button:disabled {
-    cursor: default;
+    cursor: not-allowed;
     opacity: 0.45;
   }
   :focus-visible {
@@ -316,6 +316,13 @@
   }
   &.dark .primary:hover:enabled {
     opacity: 0.9;
+  }
+  .btn:disabled,
+  .primary:disabled {
+    color: var(--sub);
+    background: var(--back);
+    border-color: var(--line);
+    box-shadow: none;
   }
   .link {
     padding: 3px 0;
