@@ -276,11 +276,12 @@ function createWorkbench() {
     true,
   );
 
-  const btn = (title, action, glyph = "", type = "btn", disabled = false) =>
-    `<button class="${type}" data-workbench-action="${esc(action)}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
-  const primary = (title, action, glyph = "arrow") => btn(title, action, glyph, "primary");
-  const command = (title, action, type = "btn", disabled = false) =>
-    `<button class="${type}" data-action="${action}" ${disabled ? "disabled" : ""}>${esc(title)}</button>`;
+  const btn = (title, action, glyph = "", type = "btn", disabled = false, hint = "") =>
+    `<button class="${type}" data-workbench-action="${esc(action)}" ${disabled ? "disabled" : ""}${hint ? ` title="${esc(hint)}"` : ""}>${glyph ? icon(glyph) : ""}${esc(title)}</button>`;
+  const primary = (title, action, glyph = "arrow", disabled = false, hint = "") =>
+    btn(title, action, glyph, disabled ? "btn" : "primary", disabled, hint);
+  const command = (title, action, type = "btn", disabled = false, hint = "") =>
+    `<button class="${type}" data-action="${action}" ${disabled ? "disabled" : ""}${hint ? ` title="${esc(hint)}"` : ""}>${esc(title)}</button>`;
   const pill = (title, type = "") => `<span class="pill ${type}">${esc(title)}</span>`;
   const facts = (...pairs) =>
     `<dl class="factGrid">${pairs
@@ -302,6 +303,34 @@ function createWorkbench() {
   const targetName = (exp) => exp.target_id || exp.skill_name;
   const hasScope = (scope) => state.session?.scopes?.includes(scope) === true;
   const canRun = () => hasScope("experiment:run");
+  const isReadOnlyRound = (exp, r) =>
+    ["observe", "comparison"].includes(exp?.verification_mode) || r?.diagnostic_policy === "observe";
+  const isPushOnlyExp = (exp) =>
+    Array.isArray(exp?.connection_modes) && !exp.connection_modes.includes("pull");
+
+  function canOpenDelivery(r) {
+    return !!(r?.stages?.holdout_eval?.status === "completed" || r?.deployed || r?.proof_sha256);
+  }
+
+  function canStartNextRound(exp, r, p) {
+    if (!exp || !r || exp.current_round !== r.round || !canRun() || exp.active_run || p?.run) return false;
+    if (r.status === "paused") return false;
+    if (p?.failed || r.status === "failed") return true;
+    if (!p?.done) return false;
+    if (r.deployed) return true;
+    if (r.gate_status === "rejected" || r.gate_status === "overridden" || r.status === "gate_rejected") return true;
+    if (["no_change", "diagnosis_only", "cancelled", "compared"].includes(r.status)) return true;
+    if (isReadOnlyRound(exp, r) || isPushOnlyExp(exp)) return true;
+    return false;
+  }
+
+  function nextRoundBlockReason(exp, r, p) {
+    if (exp?.active_run || p?.run) return "本轮正在执行中，暂不可开启下一轮";
+    if (r?.status === "paused") return "本轮已暂停，请先继续验证或结束本轮";
+    if (!canRun()) return "当前连接只有查看权限";
+    if (r?.gate_status === "approved" && !r?.deployed) return "请先完成本轮写回验证后再开启下一轮";
+    return "需待本轮完成写回、失败或进入终态后开启下一轮";
+  }
   const localTime = (ts) => {
     const d = new Date(ts);
     return ts && Number.isFinite(d.getTime())
@@ -884,7 +913,9 @@ function createWorkbench() {
       const curAction = progress?.run
         ? { label: "暂停运行", attr: 'data-action="pause-run"', primary: true }
         : progress?.done
-          ? { label: "验证与交付", attr: 'data-workbench-action="gate"', primary: true }
+          ? canOpenDelivery(round)
+            ? { label: "验证与交付", attr: 'data-workbench-action="gate"', primary: true }
+            : { label: "查看轨迹", attr: 'data-workbench-action="core"', primary: true }
           : exp.verification_mode
             ? { label: "查看验证进度", attr: 'data-workbench-action="core"', primary: true }
           : canRun()
@@ -1139,7 +1170,7 @@ function createWorkbench() {
     const quickBtn = progress?.run
       ? `<button class="dock-mini" data-action="pause-run" title="暂停运行" aria-label="暂停运行">${icon("pause", "icon-xs")}</button>`
       : "";
-    const ctaTarget = round.gate_status === "approved" || round.gate_status === "rejected" ? "gate" : "core";
+    const ctaTarget = canOpenDelivery(round) && (round.gate_status === "approved" || round.gate_status === "rejected") ? "gate" : "core";
     const ctaLabel =
       round.gate_status === "approved" && !round.deployed
         ? "审核写回"
@@ -2190,14 +2221,15 @@ function createWorkbench() {
 
   function gatePage(exp, r, p) {
     const current = r.round === exp.current_round;
-    const isPushOnly =
-      Array.isArray(exp.connection_modes) && !exp.connection_modes.includes("pull");
+    const isPushOnly = isPushOnlyExp(exp);
     const writable = current && !isPushOnly && !exp.active_run;
-    const readOnly = ["observe", "comparison"].includes(exp.verification_mode) || r.diagnostic_policy === "observe";
+    const readOnly = isReadOnlyRound(exp, r);
     const canDeploy = writable && !readOnly && r.candidate_hash && !r.deployed && r.status !== "failed" &&
       r.stages?.holdout_eval?.status === "completed" && hasScope("skills:deploy_approved");
     const canRollback = writable && (r.deployed?.backup_id || r.write_receipt?.restore_ref) &&
       hasScope("skills:rollback");
+    const nextReady = canStartNextRound(exp, r, p);
+    const nextHint = nextReady ? "" : nextRoundBlockReason(exp, r, p);
     const controls =
       btn("运行轨迹", "core", "history") +
       (r.proof_sha256
@@ -2210,11 +2242,13 @@ function createWorkbench() {
         ? command("强制覆盖写回…", "open-override")
         : "") +
       (canRollback ? command("回滚本轮写回", "rollback-skill") : "") +
-      (current && p.done && !exp.active_run && canRun()
+      (current && canRun() && (p.done || p.run || r.status === "paused" || p.failed)
         ? command(
             "开启下一轮",
             "next-round",
-            canDeploy && r.gate_status === "approved" ? "btn" : "primary",
+            nextReady && !(canDeploy && r.gate_status === "approved") ? "primary" : "btn",
+            !nextReady,
+            nextHint,
           )
         : "");
     const deployStatus = r.deployed
@@ -2293,20 +2327,27 @@ function createWorkbench() {
     const isPaused = r.status === "paused";
     const managed = !!exp.verification_mode;
     const unconfirmed = isPaused && exp.active_run?.pause_reason === "evaluation_unconfirmed";
+    const deliverable = canOpenDelivery(r);
+    const nextReady = canStartNextRound(exp, r, p);
+    const nextHint = nextReady ? "" : nextRoundBlockReason(exp, r, p);
+    const deliveryHint = deliverable ? "" : "本轮未生成可交付候选或未进入盲测";
+    const nextBtn = (asPrimary = false) =>
+      current && canRun()
+        ? command("开启下一轮", "next-round", asPrimary && nextReady ? "primary" : "btn", !nextReady, nextHint)
+        : "";
     const controls = p.done
-      ? (current && canRun() && !exp.active_run ? command("开启下一轮", "next-round") : "") +
-        (unchanged ? "" : primary("验证与交付", "gate"))
+      ? nextBtn(!deliverable) + primary("验证与交付", "gate", "arrow", !deliverable, deliveryHint)
       : p.run
-        ? command("暂停运行", "pause-run", "btn", !canRun() || (managed && p.run.status === "queued")) + btn("刷新状态", "refresh")
+        ? nextBtn(false) + command("暂停运行", "pause-run", "btn", !canRun() || (managed && p.run.status === "queued")) + btn("刷新状态", "refresh")
         : managed && current && isPaused
-          ? command("结束本轮", "cancel-verification", "btn", !canRun()) +
+          ? nextBtn(false) + command("结束本轮", "cancel-verification", "btn", !canRun()) +
             (unconfirmed ? "" : command("继续验证", "resume-verification", "primary", !canRun()))
         : managed && current && p.failed
-          ? command("开启下一轮", "next-round", "primary", !canRun())
+          ? command("开启下一轮", "next-round", "primary", !nextReady, nextHint)
         : managed && current
           ? command("核对验证计划", "run-auto", "primary", disabled || avail.auto === false)
         : current
-          ? command(
+          ? (isPaused || p.failed ? nextBtn(false) : "") + command(
               (isPaused ? "继续" : p.failed ? "重试" : "运行") + (stage?.title || "当前阶段"),
               "run-recommended-stage",
               pending && avail.auto ? "btn" : "primary",
@@ -2681,7 +2722,7 @@ function createWorkbench() {
       `<button class="briefCase" data-case="${esc(id)}" data-round="${esc(round.round)}" data-side="candidate" data-split="holdout">
         <span>${esc(id)}</span><span class="mono">${scoreText(base)} → ${scoreText(score)}</span>查看题目</button>`
     ).join("");
-    const review = progress?.done && round.status !== "no_change";
+    const review = progress?.done && canOpenDelivery(round);
     const actions = round
       ? (review ? primary("验证与交付", "gate") + btn("查看轨迹", "core", "history")
         : primary("查看轨迹", "core", "history") + btn("刷新状态", "refresh"))

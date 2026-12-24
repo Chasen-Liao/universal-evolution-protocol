@@ -1515,6 +1515,115 @@ describe("UI assets contract", () => {
     expect(gateHtml).toContain('class="diff-line add"');
     expect(gateHtml).toContain('class="diff-line del"');
   });
+
+  it("disables delivery without a holdout candidate and gates next-round until deploy, failure, or non-writable completion", async () => {
+    const { elements, makeState, reply, click, pollCallbacks, pendingFetches, requests } = openWorkbench("#core", {
+      EventSource: class {
+        addEventListener() {}
+        close() {}
+      },
+    });
+    const allDone = Object.fromEntries(model.STAGES.map(({ key }) => [key, { status: "completed" }]));
+    const diagOnlyStages = {
+      diagnose_eval: { status: "completed" },
+      diagnose: { status: "completed" },
+      propose: { status: "skipped" },
+      holdout_eval: { status: "skipped" },
+    };
+    const state = makeState("session");
+    const scopes = ["experiment:read", "experiment:run", "skills:deploy_approved"];
+    const buttonTag = (html: string, attr: string) =>
+      html.match(new RegExp(`<button[^>]*${attr}[^>]*>`))?.[0] ?? "";
+    let step = 0;
+    let nextReq = 0;
+
+    const renderCore = async (expPatch: Record<string, unknown>, round: Record<string, unknown>) => {
+      if (step > 0) pollCallbacks[0]!();
+      step += 1;
+      const payload = {
+        ...state,
+        session: { ...state.session, scopes },
+        active_experiment: { exp_id: "exp", current_round: 1, rounds: [round], ...expPatch },
+      };
+      while (pendingFetches.length > 0) {
+        const url = requests[nextReq++]?.url ?? "";
+        await reply(
+          url.includes("/events") ? { exp_id: "exp", round: 1, events: [] }
+            : url.includes("/attempts") ? { attempts: [] }
+            : url.includes("/report") ? { report: null }
+            : payload,
+        );
+      }
+      return elements.get("page")!.innerHTML;
+    };
+
+    // 1. diagnosis_only (no candidate / no holdout): next-round enabled, gate disabled, quick actions skip gate.
+    const diagHtml = await renderCore({}, { round: 1, status: "diagnosis_only", stages: diagOnlyStages });
+    expect(buttonTag(diagHtml, 'data-action="next-round"')).toContain("primary");
+    expect(buttonTag(diagHtml, 'data-action="next-round"')).not.toContain("disabled");
+    expect(buttonTag(diagHtml, 'data-workbench-action="gate"')).toContain("disabled");
+    expect(elements.get("quick")!.innerHTML).not.toContain('data-workbench-action="gate"');
+
+    // 2. no_change and cancelled without holdout: next-round enabled, gate disabled.
+    for (const status of ["no_change", "cancelled"]) {
+      const html = await renderCore({}, { round: 1, status, stages: diagOnlyStages });
+      expect(buttonTag(html, 'data-action="next-round"')).not.toContain("disabled");
+      expect(buttonTag(html, 'data-workbench-action="gate"')).toContain("disabled");
+    }
+
+    // 3. running and paused: next-round shown disabled.
+    const runningHtml = await renderCore(
+      { active_run: { run_id: "run-1", round: 1, stage: "diagnose_eval", status: "running" } },
+      { round: 1, status: "running", stages: { diagnose_eval: { status: "running" } } },
+    );
+    expect(buttonTag(runningHtml, 'data-action="next-round"')).toContain("disabled");
+
+    const pausedHtml = await renderCore(
+      { verification_mode: "evolve" },
+      { round: 1, status: "paused", stages: { diagnose_eval: { status: "completed" } } },
+    );
+    expect(buttonTag(pausedHtml, 'data-action="next-round"')).toContain("disabled");
+
+    // 4. failed: next-round enabled for both managed and manual experiments.
+    const managedFailedHtml = await renderCore(
+      { verification_mode: "evolve" },
+      { round: 1, status: "failed", stages: { diagnose_eval: { status: "failed" } } },
+    );
+    expect(buttonTag(managedFailedHtml, 'data-action="next-round"')).not.toContain("disabled");
+
+    const manualFailedHtml = await renderCore(
+      {},
+      { round: 1, status: "failed", stages: { diagnose_eval: { status: "failed" } } },
+    );
+    expect(buttonTag(manualFailedHtml, 'data-action="next-round"')).not.toContain("disabled");
+
+    // 5. approved awaiting deploy: next-round disabled on both core and gate pages, gate enabled.
+    const awaitingRound = {
+      round: 1, status: "awaiting_deploy", stages: allDone,
+      candidate_hash: "sha256:cand", gate_status: "approved", proof_sha256: "proof-1",
+    };
+    const awaitingCoreHtml = await renderCore({}, awaitingRound);
+    expect(buttonTag(awaitingCoreHtml, 'data-action="next-round"')).toContain("disabled");
+    expect(buttonTag(awaitingCoreHtml, 'data-workbench-action="gate"')).toContain("primary");
+    expect(buttonTag(awaitingCoreHtml, 'data-workbench-action="gate"')).not.toContain("disabled");
+
+    click("gate");
+    const awaitingGateHtml = elements.get("page")!.innerHTML;
+    expect(buttonTag(awaitingGateHtml, 'data-action="next-round"')).toContain("disabled");
+    expect(buttonTag(awaitingGateHtml, 'data-action="deploy-round"')).not.toContain("disabled");
+
+    // 6. deployed, rejected (after holdout), and read-only comparison unlock next-round.
+    click("core");
+    for (const [expPatch, round] of [
+      [{}, { ...awaitingRound, status: "deployed", deployed: { request_id: "req-1", backup_id: "b1" } }],
+      [{}, { round: 1, status: "gate_rejected", stages: allDone, candidate_hash: "sha256:cand", gate_status: "rejected" }],
+      [{ verification_mode: "comparison" }, { round: 1, status: "compared", stages: allDone, candidate_hash: "sha256:cand" }],
+    ] as const) {
+      const html = await renderCore(expPatch, round);
+      expect(buttonTag(html, 'data-action="next-round"')).not.toContain("disabled");
+      expect(buttonTag(html, 'data-workbench-action="gate"')).not.toContain("disabled");
+    }
+  });
 });
 
 describe("Desktop workbench viewport", () => {
