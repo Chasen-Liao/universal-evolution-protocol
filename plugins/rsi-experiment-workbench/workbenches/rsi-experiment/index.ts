@@ -373,6 +373,35 @@ async function probeLocalHandoff(): Promise<{
   };
 }
 
+async function readActiveLocalSourceIds(): Promise<ReadonlySet<string> | null> {
+  const handoffPath = resolveLocalHandoffPath();
+  const handoff = await readSafeJsonFile(handoffPath);
+  if (!isPlainObject(handoff) || typeof handoff.source_id !== "string" || !handoff.source_id.trim()) {
+    return null;
+  }
+  const active = new Set<string>([handoff.source_id.trim()]);
+  const registryDir = process.env.RSI_SERVER_HOME?.trim() || path.dirname(handoffPath);
+  const bindingsFile = await readSafeJsonFile(path.join(registryDir, "adapter-bindings.json"));
+  const list = Array.isArray(bindingsFile)
+    ? bindingsFile
+    : isPlainObject(bindingsFile) && Array.isArray(bindingsFile.bindings)
+      ? bindingsFile.bindings
+      : null;
+  if (list) {
+    for (const item of list) {
+      if (
+        isPlainObject(item) &&
+        !item.project_root &&
+        typeof item.source_id === "string" &&
+        item.source_id.trim() !== ""
+      ) {
+        active.add(item.source_id.trim());
+      }
+    }
+  }
+  return active;
+}
+
 async function resolveL3Config(stateDir: string): Promise<ResolvedConfig> {
   const savedPath = path.join(stateDir, "l3-config.json");
   const saved = await readSafeJsonFile(savedPath);
@@ -1183,6 +1212,8 @@ export default {
                   return buildCanvasOverview({
                     resolved,
                     hostKind: host.localConsole ? "browser" : "penguin",
+                    activeLocalSourceIds:
+                      resolved.source === "local_handoff" ? await readActiveLocalSourceIds() : null,
                     callL3Read: (cfg, consolePath, timeoutMs) =>
                       callL3Json(cfg, "GET", consolePath, { timeoutMs: timeoutMs ?? STATE_TIMEOUT_MS }),
                   });

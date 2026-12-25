@@ -122,6 +122,13 @@ export function withCatalog(draft: Draft, catalog: SkillCatalog): Draft {
   return { ...draft, source, catalog, sessionIndex: retained ? draft.sessionIndex : undefined };
 }
 
+export function selectSource(draft: Draft, source: Source): Draft {
+  if (draft.source?.source_id === source.source_id) return draft;
+  const target = draft.target?.source_id === source.source_id ? draft.target : undefined;
+  if (target) return { ...draft, source };
+  return { catalog: draft.catalog, source };
+}
+
 export function selectSkill(draft: Draft, source: Source, target: Target): Draft {
   if (draft.source?.source_id !== source.source_id || (draft.target && !sameSkillVersion(draft.target, target))) {
     return { catalog: draft.catalog, source, target };

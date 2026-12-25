@@ -37,6 +37,7 @@ for (const dir of ['.agents','.claude','.opencode']) {
 }
 for (const dir of [env.CODEX_HOME,env.CLAUDE_CONFIG_DIR,join(env.XDG_DATA_HOME,'opencode')]) mkdirSync(dir,{recursive:true});
 writeFileSync(join(home,'codex'), '#!/bin/sh\n[ "$1" = "--version" ] && echo codex-fixture\n',{mode:0o700});
+writeFileSync(join(home,'claude'), '#!/bin/sh\n[ "$1" = "--version" ] && echo claude-fixture\n',{mode:0o700});
 const globalSkill = join(env.CODEX_HOME,'skills','orders','SKILL.md');
 mkdirSync(join(env.CODEX_HOME,'skills','orders'),{recursive:true});
 const originalSkill = '---\nname: orders\ndescription: Reconcile orders\n---\n## Rules\nCheck totals\n\n## Output format\nKeep report files unchanged.\n';
@@ -111,7 +112,7 @@ try {
   // Exercise the desktop routes before legacy /state, which syncs the active targets.
   const overview = await call('canvas/overview');
   const globalSources = overview.sources.filter(s => s.global_skills);
-  assert.deepEqual(globalSources.map(s => s.driver), ['codex']);
+  assert.deepEqual(globalSources.map(s => s.driver), ['codex', 'claude_code']);
   const globalId = encodeURIComponent(globalSources[0].source_id);
   const prefix = 'sources/'+globalId+'/targets/';
   assert.deepEqual(overview.targets,[]);

@@ -2310,4 +2310,121 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       },
     });
   });
+
+  it("filters out stale unmounted -local sources in local_handoff mode while keeping mounted global bindings", async () => {
+    const { dir, main } = makeHandler();
+    const handoffFile = path.join(dir, "workbench-handoff.json");
+    vi.stubEnv("RSI_SERVER_HOME", dir);
+    vi.stubEnv("PENGUIN_RSI_HANDOFF_FILE", handoffFile);
+    vi.stubEnv("PENGUIN_RSI_L3_URL", "");
+    vi.stubEnv("PENGUIN_RSI_CONSOLE_TOKEN", "");
+
+    writeFileSync(
+      handoffFile,
+      JSON.stringify({
+        version: 1,
+        l3_url: "http://127.0.0.1:7373",
+        console_token: "rsi_con_local",
+        project_id: "default_project",
+        agent_id: null,
+        source_id: "claude_code-local",
+        driver: "claude_code",
+      }),
+      "utf8",
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: URL) => {
+        const route = url.pathname.slice("/console/v1".length);
+        if (route === "/session") {
+          return Response.json({
+            project_id: "default_project",
+            agent_id: null,
+            scopes: ["experiment:read"],
+          });
+        }
+        if (route === "/sources") {
+          return Response.json({
+            sources: [
+              {
+                source_id: "claude_code-local",
+                project_id: "default_project",
+                agent_id: null,
+                harness_type: "claude_code",
+                connection_modes: ["push", "pull"],
+                endpoint_url: "http://127.0.0.1:7374",
+                has_control_token: true,
+                capabilities: { skills: { pull: true } },
+              },
+              {
+                source_id: "codex-local",
+                project_id: "default_project",
+                agent_id: null,
+                harness_type: "codex",
+                connection_modes: ["pull"],
+                endpoint_url: "http://127.0.0.1:7374",
+                has_control_token: true,
+                capabilities: { skills: { pull: true } },
+              },
+            ],
+          });
+        }
+        if (route === "/sources/claude_code-local/targets" || route === "/sources/codex-local/targets") {
+          return Response.json({ targets: [] });
+        }
+        if (route === "/benchmarks") return Response.json({ benchmarks: [] });
+        if (route === "/experiments") return Response.json({ experiments: [] });
+        return Response.json({});
+      }),
+    );
+
+    const withoutBinding = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(withoutBinding.status).toBe(200);
+    expect((withoutBinding.body as { sources: unknown[] }).sources).toEqual([
+      {
+        source_id: "claude_code-local",
+        name: "claude_code-local",
+        driver: "claude_code",
+        global_skills: true,
+      },
+    ]);
+
+    writeFileSync(
+      path.join(dir, "adapter-bindings.json"),
+      JSON.stringify({
+        version: 1,
+        bindings: [
+          {
+            source_id: "codex-local",
+            driver: "codex",
+            project_id: "default_project",
+            agent_id: null,
+            config_identity: "/tmp/.codex",
+            control_token: "secret",
+            control_scopes: ["control:read"],
+            connection_modes: ["pull"],
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const withBinding = await main.handle(req({ method: "GET", path: "/workbench/canvas/overview" }));
+    expect(withBinding.status).toBe(200);
+    expect((withBinding.body as { sources: unknown[] }).sources).toEqual([
+      {
+        source_id: "claude_code-local",
+        name: "claude_code-local",
+        driver: "claude_code",
+        global_skills: true,
+      },
+      {
+        source_id: "codex-local",
+        name: "codex-local",
+        driver: "codex",
+        global_skills: true,
+      },
+    ]);
+  });
 });

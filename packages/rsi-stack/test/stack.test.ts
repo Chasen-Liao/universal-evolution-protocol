@@ -23,7 +23,7 @@ import {
 
 function healthzBodyForUrl(
   url: string,
-  harnessType: "codex" | "penguin" = "codex",
+  harnessType: "codex" | "claude_code" | "penguin" = "codex",
 ): Record<string, unknown> | null {
   try {
     const port = Number(new URL(url).port || "80");
@@ -91,7 +91,12 @@ function baseEffects(
   const l2Dir = path.join(root, "l2");
   files.set(path.join(l3Dir, "admin-token"), "admin-secret\n");
 
-  const driver = over.isCodexAvailable?.() === false ? "penguin" : "codex";
+  const driver =
+    over.isCodexAvailable?.() === false
+      ? over.isClaudeAvailable?.()
+        ? "claude_code"
+        : "penguin"
+      : "codex";
   const credentials = path.join(l2Dir, "local-credentials.json");
   if (!files.has(credentials)) {
     files.set(credentials, JSON.stringify({
@@ -157,6 +162,7 @@ function baseEffects(
   const fx: RsiStackEffects = {
     fetch: over.fetchImpl ?? over.fetch ?? defaultFetch,
     isCodexAvailable: over.isCodexAvailable ?? (() => true),
+    isClaudeAvailable: over.isClaudeAvailable ?? (() => false),
     spawnDetached:
       over.spawnDetached ??
       (async (req) => {
@@ -826,6 +832,127 @@ describe("driver auto resolution", () => {
     expect(result.ok).toBe(true);
     expect(result.driver).toBe("penguin");
     expect(result.source_id).toBe("penguin-local");
+  });
+
+  it("resolves auto to claude_code when Codex is unavailable and Claude Code is available", async () => {
+    const inner = baseEffects(root, {
+      isCodexAvailable: () => false,
+      isClaudeAvailable: () => true,
+    });
+    const fx: RsiStackEffects = {
+      ...inner,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/healthz") && (init?.method ?? "GET") === "GET") {
+          const body = healthzBodyForUrl(url, "claude_code");
+          if (body === null) return new Response("bad url", { status: 500 });
+          return new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return inner.fetch(input, init);
+      },
+    };
+    const result = await rsiUp(
+      {
+        driver: "auto",
+        l3DataDir: path.join(root, "l3"),
+        l2StateDir: path.join(root, "l2"),
+        handoffFile: path.join(root, "l3", "handoff.json"),
+        installHooks: false,
+      },
+      fx,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.driver).toBe("claude_code");
+    expect(result.source_id).toBe("claude_code-local");
+  });
+
+  it("mounts both codex-local and claude_code-local in managed mode when both are available", async () => {
+    const l3Dir = path.join(root, "l3");
+    const l2Dir = path.join(root, "l2");
+    const upsertedSources: Record<string, unknown>[] = [];
+    const inner = baseEffects(root, {
+      isCodexAvailable: () => true,
+      isClaudeAvailable: () => true,
+      isPidAlive: (pid) => pid === 42,
+      files: {
+        [path.join(l3Dir, "server.lock")]: JSON.stringify({
+          pid: 42,
+          port: 7373,
+          host: "127.0.0.1",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      },
+    });
+    const fx: RsiStackEffects = {
+      ...inner,
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith(":7373/healthz") && (init?.method ?? "GET") === "GET") {
+          const nonce = new Headers(init?.headers).get("x-uep-nonce") ?? undefined;
+          return Response.json({
+            ok: true,
+            service: "rsi-server",
+            protocol_version: "v1",
+            workbench_instance: projectServiceProof("admin-secret", "rsi-server", nonce),
+          });
+        }
+        if (url.endsWith("/admin/v1/sources") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+          upsertedSources.push(body);
+          return Response.json({ source: { source_id: body.source_id } });
+        }
+        if (url.endsWith("/v1/info")) {
+          const auth = new Headers(init?.headers).get("authorization") ?? "";
+          if (auth === "Bearer claude-control-secret") {
+            return Response.json({
+              protocol_version: "v1",
+              source_id: "claude_code-local",
+              harness_type: "claude_code",
+              access_level: "white_box",
+              connection_modes: ["pull"],
+              extensions: { binding: { project_id: "default_project", agent_id: "default_agent" } },
+            });
+          }
+        }
+        if (url.includes("/admin/v1/sources/claude_code-local/tokens") && init?.method === "POST") {
+          return new Response(JSON.stringify({ secret: "claude-control-secret" }), { status: 201 });
+        }
+        return inner.fetch(input, init);
+      },
+    };
+    const result = await rsiUp(
+      {
+        driver: "auto",
+        managed: true,
+        l3DataDir: l3Dir,
+        l2StateDir: l2Dir,
+        handoffFile: path.join(l3Dir, "workbench-handoff.json"),
+        installHooks: false,
+      },
+      fx,
+    );
+    expect(result.ok).toBe(true);
+    expect(result.driver).toBe("codex");
+    expect(result.source_id).toBe("codex-local");
+
+    const bindingsRaw = await fx.readTextFile(path.join(l3Dir, "adapter-bindings.json"));
+    expect(bindingsRaw).not.toBeNull();
+    const bindings = JSON.parse(bindingsRaw!) as { bindings: Array<Record<string, unknown>> };
+    expect(bindings.bindings).toHaveLength(1);
+    expect(bindings.bindings[0]).toMatchObject({
+      source_id: "claude_code-local",
+      driver: "claude_code",
+      project_id: "default_project",
+      connection_modes: ["pull"],
+      control_token: "claude-control-secret",
+    });
+    expect(bindings.bindings[0]?.project_root).toBeUndefined();
+    expect(new Set(upsertedSources.map((s) => s.source_id))).toEqual(
+      new Set(["codex-local", "claude_code-local"]),
+    );
   });
 });
 
