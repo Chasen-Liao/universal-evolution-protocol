@@ -119,8 +119,6 @@ export function diagnosisPrompt(project: boolean, algorithm?: string) {
     'Return ONLY JSON {"summary": <string>, "clusters": [' + schema + ']}.'].join(" ");
 }
 
-export const DIAGNOSE_SYSTEM_PROMPT = diagnosisPrompt(false);
-
 const PROPOSE_SKILL_TAIL_RULES = [
   "Replace conflicting rules and distill high-level, generalizable reasoning principles and verification workflows from the diagnostic clusters.",
   "Check the resulting behavior on unseen inputs. Never hardcode case answers.",

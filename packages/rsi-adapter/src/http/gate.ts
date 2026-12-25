@@ -1,10 +1,5 @@
-/**
- * Control-token gate. The presented secret is hashed and compared, in constant time, with every
- * stored hash. A miss is 401. A hit that lacks the route's scope is 403. Cookies are never read.
- */
+/** Match hashed Bearer credentials against every stored token. Routes enforce scopes. */
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { MiddlewareHandler } from "hono";
-import { RsiError, type RsiErrorPhase } from "@prismshadow/rsi-protocol";
 
 export interface StoredControlToken {
   tokenHash: string;
@@ -32,32 +27,6 @@ export function matchStoredToken(
     if (hashesEqual(presentedHash, token.tokenHash)) matched = token;
   }
   return matched;
-}
-
-export function requireControl(
-  tokens: readonly StoredControlToken[],
-  opts: { scope: string | readonly string[]; phase: RsiErrorPhase },
-): MiddlewareHandler {
-  const allowedScopes = typeof opts.scope === "string" ? [opts.scope] : opts.scope;
-  const primaryScope = allowedScopes[0] ?? "control:read";
-  const unauthorized = () =>
-    new RsiError("unauthorized", "A valid Bearer token is required.", { phase: opts.phase });
-  return async (c, next) => {
-    const secret = bearer(c.req.header("authorization"));
-    if (secret === null) throw unauthorized();
-    const presented = hashControlToken(secret);
-    const matched = matchStoredToken(presented, tokens);
-    if (matched === undefined) throw unauthorized();
-    if (!allowedScopes.some((s) => matched.scopes.includes(s))) {
-      throw new RsiError("permission_denied", `The token lacks the ${primaryScope} scope.`, {
-        phase: opts.phase,
-      });
-    }
-    c.set("targetWriteAllowed", matched.scopes.includes("targets:write"));
-    c.set("controlReadAllowed", matched.scopes.includes("control:read"));
-    c.set("projectPreviewAllowed", matched.scopes.includes("project:preview"));
-    await next();
-  };
 }
 
 function bearer(header: string | undefined): string | null {

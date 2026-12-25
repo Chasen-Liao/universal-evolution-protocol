@@ -6,7 +6,6 @@ import { MAX_SESSION_BYTES, MAX_SESSION_RECORDS } from "../src/service/ingest.js
 import { hashRsiToken } from "../src/service/keys.js";
 import { DEFAULT_CAPABILITIES } from "../src/service/validate.js";
 import {
-  ADMIN,
   AVAILABLE,
   admin,
   deltaPush,

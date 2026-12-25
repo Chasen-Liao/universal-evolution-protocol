@@ -15,27 +15,6 @@ function metaTag(key: string): HTMLMetaElement | null {
   return tag;
 }
 
-export function useRouteCanonical(pathname: string): void {
-  useEffect(() => {
-    if (pathname === "/") {
-      // A visitor can leave a directly opened static shell before its lazy page ever mounts.
-      const homeTitle = document.head.querySelector("title")?.dataset.default;
-      if (homeTitle !== undefined) document.title = homeTitle;
-      for (const tag of document.head.querySelectorAll<HTMLMetaElement>("meta[data-default]"))
-        tag.content = tag.dataset.default!;
-    }
-    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (!canonical) return;
-    const url = new URL(canonical.href);
-    url.pathname = import.meta.env.BASE_URL.replace(/\/+$/, "") + pathname.replace(/\/?$/, "/");
-    canonical.href = url.href;
-    for (const key of ["og:url", "twitter:url"]) {
-      const tag = metaTag(key);
-      if (tag) tag.content = url.href;
-    }
-  }, [pathname]);
-}
-
 export function useDocumentMeta(
   title: string | undefined,
   description: string | undefined,

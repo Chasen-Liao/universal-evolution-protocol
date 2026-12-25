@@ -323,8 +323,8 @@ export default function Delivery(props: PanelProps) {
   );
 
   const applyEligibility = useMemo(
-    () => evaluateApplyEligibility(detail, report, roundSummary, permissions, statusView),
-    [detail, report, roundSummary, permissions, statusView],
+    () => evaluateApplyEligibility(report, roundSummary, permissions, statusView),
+    [report, roundSummary, permissions, statusView],
   );
 
   const rollbackEligibility = useMemo(

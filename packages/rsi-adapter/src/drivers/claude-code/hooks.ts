@@ -27,7 +27,7 @@ import {
 import type { AdapterDatabase } from "../../db.js";
 import { sha256Prefixed } from "../../hash.js";
 import type { HookRow } from "../../queue/store.js";
-import { hasHookMarker, resolveHookNodeExecutable, shimHandlerCommand } from "../codex/hooks.js";
+import { hasHookMarker, shimHandlerCommand } from "../codex/hooks.js";
 import { claudeSettingsPath } from "./paths.js";
 
 export interface ClaudeHookHandler {

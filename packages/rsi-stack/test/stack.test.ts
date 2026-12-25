@@ -708,7 +708,7 @@ describe("rsiUp", () => {
     const l2Dir = path.join(root, "l2");
     let slept = 0;
     const fx = baseEffects(root, {
-      fetchImpl: async (input, init) => {
+      fetchImpl: async (input) => {
         const url = String(input);
         if (url.endsWith("/healthz")) {
           return new Response("down", { status: 503 });
@@ -1056,7 +1056,7 @@ describe("rsiDown", () => {
   it("is idempotent when nothing is running", async () => {
     const fx = baseEffects(root, {
       isPidAlive: () => false,
-      fetchImpl: async (input, init) => {
+      fetchImpl: async (input) => {
         if (String(input).endsWith("/healthz")) {
           return new Response("down", { status: 503 });
         }
@@ -1111,7 +1111,7 @@ describe("rsiDown", () => {
         else alive.delete(pid);
       },
       isPidAlive: (pid) => alive.has(pid),
-      fetchImpl: async (input, init) => {
+      fetchImpl: async (input) => {
         if (String(input).endsWith("/healthz")) {
           return new Response("down", { status: 503 });
         }
@@ -1152,7 +1152,7 @@ describe("rsiDown", () => {
         killed.push([pid, signal]);
         if (pid === 55 || pid === -55) l3Alive = false;
       },
-      fetchImpl: async (input, init) => {
+      fetchImpl: async (input) => {
         if (String(input).endsWith("/healthz")) {
           return new Response("gone", { status: 503 });
         }
