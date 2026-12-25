@@ -140,7 +140,7 @@ Omitted `page` defaults to `1`. Omitted `page_size` defaults to `50`. Advance wh
 
 ## Skills
 
-`skills.pull` and `skills.push` need `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`. `skills.rollback` may omit `agent_id`: a bound adapter uses its bound agent (returning `404 backup_not_found` if the backup belongs to another agent), while an unbound adapter falls back to the agent stored on the backup. A supplied `agent_id` is validated by the driver before backup lookup, so an invalid or unauthorized `agent_id` returns `400 invalid_request` or `403 permission_denied`; a valid `agent_id` that does not match the backup returns `404 backup_not_found`.
+`skills.pull` and `skills.push` need `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`. `skills.rollback` may omit `agent_id`. A bound adapter then uses its bound agent and returns `404 backup_not_found` when the backup belongs to another agent. An unbound adapter uses the agent stored on the backup. A present `agent_id` is compared with the backup after the driver resolves that id. Penguin rejects an invalid id with `400 invalid_request` and an id outside the bound agent with `403 permission_denied`. Codex, Claude Code, and OpenCode accept any string, including an empty string, and a mismatch then returns `404 backup_not_found`.
 
 ### `skills.pull`
 
@@ -248,7 +248,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Success is `200` with `HookStatusResponse`
 - Notable errors are `400 invalid_request`, `404 hook_not_found`, `501 unsupported_capability`
 
-When the host hook configuration file is unreadable or corrupted, current adapters return `200` with `status: "broken"` on the reported hooks instead of `500 hook_config_corrupted`.
+When the status reader cannot read the host hook file, or cannot parse it as a JSON object, current adapters return `200` and mark each reported hook `status: "broken"`. `hooks.install` and `hooks.uninstall` return `500 hook_config_corrupted` for that same file. If the file is a JSON object but `hooks` is not an object, status can report an installed hook as `not_installed`.
 
 ### `hooks.uninstall`
 
@@ -274,7 +274,7 @@ When the host hook configuration file is unreadable or corrupted, current adapte
 - Success is `200` with `EvalRunResult`, or `202` with `EvalJobAccepted` and a `Location` header
 - Notable errors are `400 invalid_request`, `409 request_id_conflict`, `501 unsupported_capability`, `503 source_unavailable`
 
-`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. The same `run_id` with a different payload returns `409 request_id_conflict`. An asynchronous replay while that job is still `queued` or `running` returns `202` with the existing `job_id` and `Location`. A synchronous replay of an in-flight job waits and returns `200` with the result. A replay after the job has a stored result returns `200` without `Location`. A replay of a failed job returns the stored error.
+`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. The same `run_id` with a different payload returns `409 request_id_conflict`. The payload comparison ignores `async`. Changing only `async` reuses the existing job. While that job is `queued` or `running`, the replay's `async` flag still chooses the response: `true` returns `202` with `Location`, and `false` waits and returns `200`. A replay after the job has a stored result returns `200` without `Location`. A replay of a failed job returns the stored error.
 
 ### `eval.jobs.get`
 

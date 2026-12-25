@@ -140,7 +140,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## Skill
 
-`skills.pull` 和 `skills.push` 在 Adapter 未绑定 Agent 时需要 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。`skills.rollback` 可以省略 `agent_id`：已绑定的 Adapter 使用其绑定的 Agent（若备份属于其他 Agent 则返回 `404 backup_not_found`），未绑定时回退到备份上记录的 Agent。提供 `agent_id` 时，驱动会先于备份查询做校验，无效或未授权的 `agent_id` 返回 `400 invalid_request` 或 `403 permission_denied`；有效但与备份不匹配的 `agent_id` 返回 `404 backup_not_found`。
+`skills.pull` 和 `skills.push` 在 Adapter 未绑定 Agent 时需要 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。`skills.rollback` 可以省略 `agent_id`。已绑定的 Adapter 此时使用其绑定的 Agent，备份属于其他 Agent 时返回 `404 backup_not_found`。未绑定的 Adapter 使用备份上记录的 Agent。提供 `agent_id` 时，驱动先解析该 id，再与备份比较。Penguin 对无效 id 返回 `400 invalid_request`，对绑定范围外的 id 返回 `403 permission_denied`。Codex、Claude Code 和 OpenCode 接受任意字符串，包括空字符串，不匹配时返回 `404 backup_not_found`。
 
 ### `skills.pull`
 
@@ -248,7 +248,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 成功状态是 `200`，正文为 `HookStatusResponse`
 - 常见错误包括 `400 invalid_request`、`404 hook_not_found`、`501 unsupported_capability`
 
-当宿主 Hook 配置文件不可读或损坏时，当前 Adapter 会返回 `200` 并在相应 Hook 项上标记 `status: "broken"`，而不是返回 `500 hook_config_corrupted`。
+当状态读取无法读取宿主 Hook 文件，或无法把它解析为 JSON 对象时，当前 Adapter 返回 `200`，并把每个已报告的 Hook 标为 `status: "broken"`。同一文件上的 `hooks.install` 和 `hooks.uninstall` 返回 `500 hook_config_corrupted`。若文件是 JSON 对象但 `hooks` 不是对象，状态读取可以把已安装的 Hook 报为 `not_installed`。
 
 ### `hooks.uninstall`
 
@@ -274,7 +274,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 成功状态是 `200` 且正文为 `EvalRunResult`，或 `202` 且正文为 `EvalJobAccepted` 并带 `Location` 头
 - 常见错误包括 `400 invalid_request`、`409 request_id_conflict`、`501 unsupported_capability`、`503 source_unavailable`
 
-`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。相同 `run_id` 配不同正文时返回 `409 request_id_conflict`。任务仍为 `queued` 或 `running` 时，异步重放返回 `202`，并带上原 `job_id` 和 `Location`。同步重放会等待该任务结束，并返回 `200` 和结果。任务已有保存结果后，重放返回 `200`，不带 `Location`。失败任务的重放返回当时保存的错误。
+`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。相同 `run_id` 配不同正文时返回 `409 request_id_conflict`。正文比较忽略 `async`。只改 `async` 会复用已有任务。任务仍为 `queued` 或 `running` 时，重放请求自己的 `async` 仍决定响应：`true` 返回 `202` 和 `Location`，`false` 等待并返回 `200`。任务已有保存结果后，重放返回 `200`，不带 `Location`。失败任务的重放返回当时保存的错误。
 
 ### `eval.jobs.get`
 
