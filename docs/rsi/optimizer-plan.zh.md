@@ -1,6 +1,6 @@
 # UEP 优化器与 Harness 进化开发计划
 
-基线为 [PR #50](https://github.com/Prism-Shadow/universal-evolution-protocol/pull/50) 合入后的 `6424ce7`。开发分支为 `optimizer-decoupling`。以下未勾选项是开发计划，不代表当前 API 已支持。
+本计划始于 PR #50。PR #51 已加入优化器选择与版本绑定，PR #52 至 #54 将 Penguin 和浏览器迁移到共享桌面工作台。未勾选项仍需实现或验收。
 
 **首个里程碑**：用户在 Workbench 选一个 Target，确认优化器和预算，保存计划。重新打开后，实际执行的算法、预览和报告必须一致。兼容的 Skill 默认选 SkillOpt，用户可以切回 UEPOpt。
 
@@ -71,12 +71,12 @@ node -e 'const train=4, test=4, repeats=3; const base=2*(train+test)*repeats; co
 
 ### 2.2 打通计划、执行与报告
 
-| 入口 | 待改内容 |
+| 入口 | 核对内容 |
 | --- | --- |
 | [本机项目](../../packages/rsi-server/src/project/operations.ts) | 复用 `algorithm`。让 `plan`、`save-plan`、按 `exp_id` 启动、`createExperiment`、恢复和报告使用同一选择 |
 | [普通验证](../../packages/rsi-server/src/experiments/verification.ts) | 将解析后的算法身份、版本和策略绑定到新计划的 `plan_id`。保持固定版本比较不调用优化器 |
-| [共享 Workbench](../../packages/rsi-server/workbench/app.js) | 选 Target 后展示兼容算法、推荐理由、预算和不兼容原因。用户改选后清除旧确认 |
-| [Penguin 实验入口](../../plugins/rsi-experiment-workbench/workbenches/rsi-experiment/ui/) | 复用已有算法列表，检查 `agent.js` 固定传 `default` 的路径。报告显示实际算法，不只显示别名 |
+| [桌面工作台](../../packages/rsi-workbench/src/engine-plan.tsx) | Penguin 和浏览器共用计划页。核对可用算法、预算和推荐理由，改选后重新确认 |
+| [专用项目页面](../../packages/rsi-server/workbench/app.js) | 核对项目服务返回的算法列表、保存的计划和报告中的实际算法与版本 |
 | [UEP Skill](../../skills/uep/SKILL.md) 和 [Penguin Skill](../../plugins/rsi-experiment-workbench/skills/rsi-workbench/SKILL.md) | 说明如何列出、推荐、改选和确认算法。区分运行授权与写回授权。接口可用后再更新操作示例 |
 
 - [ ] 用户手动选一个 Target。推荐不覆盖明确选择。不兼容时说明原因并给出替代选项，不静默切换。

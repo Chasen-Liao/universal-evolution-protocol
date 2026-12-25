@@ -10,7 +10,7 @@ import { sendTargetWrite } from "../src/service/target-write.js";
 import { RsiRepo } from "../src/store/repo.js";
 import { RsiRevisionNotMonotonicError } from "../src/store/types.js";
 import type { UpdateSourceConnectionInput } from "../src/store/types.js";
-import { NOW, recordsOf, sealedHeader, source } from "./helpers.js";
+import { NOW, sealedHeader, source } from "./helpers.js";
 
 const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
 

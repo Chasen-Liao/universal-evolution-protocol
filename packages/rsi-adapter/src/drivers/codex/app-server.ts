@@ -8,7 +8,7 @@
  * The process is spawned through `executable.ts`, so an npm `codex.cmd` shim works the same as a
  * native `codex.exe`.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   findCodexExecutable,
   resolveCodexCommand,
@@ -88,7 +88,7 @@ export class CodexAppServerClient {
   private stderrChunks: Buffer[] = [];
   private stderrBytes = 0;
 
-  constructor(private readonly options: CodexAppServerOptions = {}) {
+  constructor(options: CodexAppServerOptions = {}) {
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_APP_SERVER_RPC_TIMEOUT_MS;
     this.softThresholdBytes = options.softThresholdBytes ?? DEFAULT_SOFT_READ_THRESHOLD_BYTES;
     const plan = resolveAppServerPlan(options);

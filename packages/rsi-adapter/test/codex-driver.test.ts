@@ -16,9 +16,7 @@ import { openAdapterDatabase, type AdapterDatabase } from "../src/db.js";
 import { CodexDriver } from "../src/drivers/codex/driver.js";
 import { createCodexHooks } from "../src/drivers/codex/hooks.js";
 import { createEvalRunner } from "../src/drivers/codex/eval-runner.js";
-import type { IsolationReport } from "../src/drivers/codex/eval.js";
 
-const NO_ISOLATION: IsolationReport = { docker: false, bubblewrap: false, backend: null };
 const dirs: string[] = [];
 const dbs: AdapterDatabase[] = [];
 

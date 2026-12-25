@@ -348,7 +348,7 @@ describe('A2 plan verification and timeout recovery', () => {
   });
 
   it('submits the exact section and refuses a whole-Skill response with the same version', async () => {
-    const api = vi.fn(async (path:string, body?:unknown) => path === '/verifications'
+    const api = vi.fn<(path: string, body?: unknown) => Promise<unknown>>(async path => path === '/verifications'
       ? {experiment:{exp_id:'exp_1',current_round:1}}
       : {target:{scope:'default',target_id:'skill:review',version:{digest:'abc',generation:1}}});
     const outcome = await runPlanVerification({

@@ -44,7 +44,6 @@ Use Node 24+ and a build containing `uep-rsi project`. Run from the target direc
 ```sh
 uep-rsi project open
 uep-rsi project open --read-only
-uep-rsi project open --penguin
 uep-rsi project catalog
 uep-rsi project import --dir ./suite
 uep-rsi project status
@@ -52,7 +51,7 @@ uep-rsi project status
 
 The first command returns a one-use local link valid for 90 seconds. A normal link allows preview, execution and reviewed publication. An observer can see metadata, progress and scores only. The browser exchanges the fragment for a one-hour project handle and clears the URL. Do not forward the link or log it. The server and adapter bind to loopback on separate ports. Use `--driver claude_code` or `--driver opencode` for an authorized non-Codex workspace. Existing dedicated Codex projects and `--legacy` retain the original project service. A project adapter has no background capture, legacy Skill push or automatic hook installation.
 
-With `--penguin`, enter the single-use `connection_code` under **UEP Workbench → 本机项目** within 90 seconds. Pair on the same computer and OS account. Combine with `--read-only` for observation. Only the redeeming page sees that connection, for up to an hour. Reloading the page or restarting the service requires a fresh code. Disconnecting leaves the run intact. The project runtime in the installed plugin can be used without a global CLI. Copy the command from the project picker.
+For Penguin, choose **选择本机项目** in UEP Workbench settings and load the source under **其他已授权来源**. The legacy `project open --penguin` command issues a single-use `connection_code` for clients that support dedicated Codex project pairing on the same computer and OS account. It expires in 90 seconds. The desktop canvas has no code entry field. Use `project open` for a browser link.
 
 Pass a JSON object via `--stdin` for structured input. The CLI supplies the actual working directory. Benchmark paths resolve against that directory.
 
@@ -247,7 +246,7 @@ From an external harness, use [UEP Skill](../../skills/uep/SKILL.md) or run `nod
 
 The CLI preserves scoped credentials. If the L3 URL, project, agent, source or driver changes, choose a separate `--handoff-file` for the new binding. An invalid or revoked credential will stop startup instead of being replaced with full permissions.
 
-In PenguinHarness you can also open the workbench and choose **启动本机 RSI** (Start local RSI) (same orchestration as `penguin rsi up`).
+In PenguinHarness, choose **启动本地 RSI 栈** (Start RSI Stack) in the plugin settings to run the same orchestration as `penguin rsi up`.
 
 ---
 

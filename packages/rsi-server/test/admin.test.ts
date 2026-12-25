@@ -4,7 +4,7 @@ import type { RsiErrorEnvelope } from "@prismshadow/rsi-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SESSIONS_IMPORT_MAX_BYTES, TRACES_PUSH_MAX_BYTES } from "../src/http/edge.js";
 import { DEFAULT_CAPABILITIES } from "../src/service/validate.js";
-import { ADMIN, AVAILABLE, admin, openStack, recordsOf, snapshotPush } from "./helpers.js";
+import { ADMIN, admin, openStack, recordsOf, snapshotPush } from "./helpers.js";
 
 let stack: Awaited<ReturnType<typeof openStack>>;
 

@@ -73,13 +73,13 @@ pnpm build
 
 ### 从当前项目改进一份 Skill
 
-在 Penguin 的 **UEP 工作台设置** 中选择 **选择本机项目**。如需旧版专用项目连接，在 **UEP工作台 → 本机项目** 复制命令，在目标目录执行并输入返回的一次性接入码。插件已内置项目命令。使用已构建的仓库也可运行 `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project`。省略 `--penguin` 可从浏览器查看同一个项目。只看进度和分数时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
+在 Penguin 的 **UEP 工作台设置** 中点击 **选择本机项目**。回到工作台，展开 **其他已授权来源**，点击对应来源读取项目 Skill。使用已构建的仓库时，可运行 `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project` 获取浏览器链接。只读查看专用 Codex 项目时加 `--read-only`。打开和预览均不会启动评测。详见[项目操作指南](docs/rsi/project-workbench.zh.md)。
 
 ### 1. PenguinHarness（UEP工作台）
 
 在 PenguinHarness App Center 安装 `@penguinharness/rsi-experiment-workbench`（开发期可 `penguin plugin link` 指向 `plugins/rsi-experiment-workbench`）。
 
-执行 `penguin rsi up`，或打开 UEP工作台，点击 **启动本机 RSI**。在系统图中选择来源和 Skill，导入题库或从会话提取题目。完整 Skill 可在核对预算后自动验证并纠错一次。按轮查看诊断归因、逐题方差、用量和测试集对照。写回仍需单独审核。
+执行 `penguin rsi up`，或在插件设置中点击 **启动本地 RSI 栈**。打开 UEP 工作台，点击 **启动扫描** 读取全局 Skill。选好 Skill 后，导入会话并核对任务，再生成测试题库。评测前确认计划与预算。检查测试集得分、退步题和候选差异后，单独确认写回。
 
 详见[工作台操作指南](plugins/rsi-experiment-workbench/README.zh.md)和 [CLI 参数](docs/rsi/cli.md)。
 

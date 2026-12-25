@@ -416,7 +416,7 @@ describe("Codex app-server client, 19-type normalizer, and zstd rollout reader",
     });
 
     it("ignores write, fetch, and destructive shell paths to SKILL.md", () => {
-      const entries = (name: string, id: string, tool: string, args: string) =>
+      const entries = (id: string, tool: string, args: string) =>
         normalizeRolloutEntries(
           [
             sessionMetaLine,
@@ -437,7 +437,6 @@ describe("Codex app-server client, 19-type normalizer, and zstd rollout reader",
 
       expect(
         entries(
-          "patch-skill",
           "call-patch",
           "apply_patch",
           JSON.stringify({ path: "/x/skills/patch-skill/SKILL.md" }),
@@ -445,7 +444,6 @@ describe("Codex app-server client, 19-type normalizer, and zstd rollout reader",
       ).toBeUndefined();
       expect(
         entries(
-          "fetch-skill",
           "call-fetch",
           "web_fetch",
           JSON.stringify({ url: "file:///x/skills/fetch-skill/SKILL.md" }),
@@ -453,7 +451,6 @@ describe("Codex app-server client, 19-type normalizer, and zstd rollout reader",
       ).toBeUndefined();
       expect(
         entries(
-          "rm-skill",
           "call-rm",
           "local_shell",
           JSON.stringify({ command: "rm -f ~/.codex/skills/rm-skill/SKILL.md" }),

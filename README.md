@@ -73,13 +73,13 @@ pnpm build
 
 ### Improve one project Skill
 
-Choose **本机项目** in Penguin's UEP Workbench. Copy the bundled command, run it in the target directory and enter its one-use code. From a built checkout, `node skills/uep/scripts/uep.mjs project open --penguin --cwd /path/to/project` also works. Omit `--penguin` for the same project in a browser. Add `--read-only` for metadata and scores. Opening and planning never start evaluation. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
+In Penguin, open UEP Workbench settings and choose **选择本机项目** (Choose a local project). In the workbench, expand **其他已授权来源** and select the source to load its project Skills. For a browser link from a built checkout, run `node skills/uep/scripts/uep.mjs project open --cwd /path/to/project`. For read-only access to a dedicated Codex project, add `--read-only`. Opening and planning never start evaluation. See the [project guide (中文)](docs/rsi/project-workbench.zh.md).
 
 ### 1. PenguinHarness (UEP Workbench)
 
 Install `@penguinharness/rsi-experiment-workbench` from the PenguinHarness App Center (or link `plugins/rsi-experiment-workbench` while developing).
 
-Run `penguin rsi up` or open UEP Workbench and click **启动本机 RSI** (Start local RSI). Select a source and Skill in the system diagram. Import a benchmark or extract cases from sessions. For whole Skills, review the budget before automatic verification with one optional corrective revision. Inspect attribution, per-case variance, usage and test set comparisons by round. Writeback requires separate approval.
+Run `penguin rsi up` or choose **启动本地 RSI 栈** in the plugin settings. Open UEP Workbench and click **启动扫描** for global Skills. Select a Skill, then import sessions and review the tasks before generating a benchmark. Confirm the plan and budget before evaluation. Review test scores, regressions and the proposed changes before separately approving writeback.
 
 See the [Workbench guide](plugins/rsi-experiment-workbench/README.md) and [CLI reference](docs/rsi/cli.md).
 

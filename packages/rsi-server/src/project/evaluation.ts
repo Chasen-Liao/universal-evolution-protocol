@@ -1,5 +1,5 @@
 import {
-  applyTargetChange, DOMAIN_NAMES, DOMAIN_STATES, RsiError, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
+  applyTargetChange, DOMAIN_NAMES, DOMAIN_STATES, validateAndDecodeSkillBundle, type ProjectExcerpt, type ProjectCatalog, type SkillBundle,
 } from "@prismshadow/rsi-protocol";
 import type { ExperimentDrivers, ExperimentRoundState, SideEvalOutput, StageSlotName } from "../experiments/engine.js";
 import { buildValidatedSkillBundle } from "../experiments/drivers/reference.js";

@@ -103,7 +103,7 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     const status = deriveReportStatus(detail, report, summary);
     const perms = extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] });
 
-    const eligibility = evaluateApplyEligibility(detail, report, summary, perms, status);
+    const eligibility = evaluateApplyEligibility(report, summary, perms, status);
     expect(eligibility.allowed).toBe(true);
     expect(eligibility.isReadyToApply).toBe(true);
 
@@ -123,7 +123,6 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     const status = deriveReportStatus(detail, report, summary);
 
     const noDeploy = evaluateApplyEligibility(
-      detail,
       report,
       summary,
       extractPermissions({ scopes: ['experiment:run'] }),
@@ -135,7 +134,6 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     const pushDetail = makeDetail({ connection_modes: ['push'] });
     const pushStatus = deriveReportStatus(pushDetail, report, summary);
     const pushApply = evaluateApplyEligibility(
-      pushDetail,
       report,
       summary,
       extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] }),
@@ -150,7 +148,6 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     });
     const inconclusiveStatus = deriveReportStatus(detail, inconclusiveReport, summary);
     const inconclusiveApply = evaluateApplyEligibility(
-      detail,
       inconclusiveReport,
       summary,
       extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] }),
@@ -177,7 +174,6 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     const status = deriveReportStatus(detail, report, summary);
 
     const withOverride = evaluateApplyEligibility(
-      detail,
       report,
       summary,
       extractPermissions({ scopes: ['experiment:run', 'skills:override'] }),
@@ -187,7 +183,6 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
     expect(withOverride.canOverride).toBe(false);
 
     const withoutOverride = evaluateApplyEligibility(
-      detail,
       report,
       summary,
       extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] }),
@@ -491,7 +486,7 @@ describe('next-round gate & bridge POST calls', () => {
 
     // Missing detail or report
     const untestedStatus = deriveReportStatus(null, null, undefined);
-    const untestedApply = evaluateApplyEligibility(null, null, undefined, permsRun, untestedStatus);
+    const untestedApply = evaluateApplyEligibility(null, undefined, permsRun, untestedStatus);
     expect(evaluateNextRoundGate(null, null, 1, permsRun, untestedStatus, untestedApply, null).allowed).toBe(false);
     expect(evaluateNextRoundGate(detail, null, 1, permsRun, untestedStatus, untestedApply, null).allowed).toBe(false);
 
@@ -508,13 +503,13 @@ describe('next-round gate & bridge POST calls', () => {
 
     // Pending apply (approved + unapplied)
     const readyStatus = deriveReportStatus(detail, readyReport, summary);
-    const readyApply = evaluateApplyEligibility(detail, readyReport, summary, permsRun, readyStatus);
+    const readyApply = evaluateApplyEligibility(readyReport, summary, permsRun, readyStatus);
     expect(evaluateNextRoundGate(detail, readyReport, 1, permsRun, readyStatus, readyApply, null).allowed).toBe(false);
 
     // Running
     const runningReport = makeReport({ status: 'running' });
     const runningStatus = deriveReportStatus(detail, runningReport, summary);
-    const noApply = evaluateApplyEligibility(detail, runningReport, summary, permsRun, runningStatus);
+    const noApply = evaluateApplyEligibility(runningReport, summary, permsRun, runningStatus);
     expect(evaluateNextRoundGate(detail, runningReport, 1, permsRun, runningStatus, noApply, null).allowed).toBe(false);
 
     // Paused
@@ -576,7 +571,7 @@ describe('next-round gate & bridge POST calls', () => {
       makeReport({ gate: 'diagnosis_only', holdout: { baseline: null, candidate: null } }),
     ]) {
       const status = deriveReportStatus(detail, report, summary);
-      const apply = evaluateApplyEligibility(detail, report, summary, permsRun, status);
+      const apply = evaluateApplyEligibility(report, summary, permsRun, status);
       expect(evaluateNextRoundGate(detail, report, 1, permsRun, status, apply, null).allowed).toBe(true);
     }
   });

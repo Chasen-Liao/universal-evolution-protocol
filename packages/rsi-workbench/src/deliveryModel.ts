@@ -12,7 +12,6 @@ import type {
 } from './deliveryTypes';
 import type { ReportStatusView } from './reportModel';
 import type {
-  BindingVersion,
   ExperimentDetail,
   ExperimentRoundSummary,
   RoundReport,
@@ -130,7 +129,6 @@ export function resolveConfirmationTargetInfo(
 }
 
 export function evaluateApplyEligibility(
-  detail: ExperimentDetail | null | undefined,
   report: RoundReport | null | undefined,
   roundSummary: ExperimentRoundSummary | undefined,
   permissions: SessionPermissions,
