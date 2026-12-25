@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  computeSkillBundleSha256, computeTargetEvidenceSha256, verifyPublishGrant, verifyTargetProof,
+  computeSkillBundleSha256, computeTargetEvidenceSha256, extractMarkdownSections, verifyPublishGrant, verifyTargetProof,
   type HarnessInfo, type SkillBundle, type TargetsPushRequest, type TargetsRollbackRequest,
 } from "@prismshadow/rsi-protocol";
 import { expect, it, vi } from "vitest";
@@ -9,16 +9,20 @@ import { ProofKeyStore } from "../src/proof/key-store.js";
 import { admin, fakeExperimentDrivers, NOW, openStack } from "./helpers.js";
 
 it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
-  "verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("strict whole Skill with %s execution", async (mode) => {
-  const managed = ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
+  "section", "section_comparison", "section_mismatch", "section_unavailable", "section_standard", "section_range",
+  "verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"])("Skill with %s execution", async (mode) => {
+  const section = mode.startsWith("section");
+  const comparison = mode === "comparison" || mode === "section_comparison";
+  const managed = section || ["verified", "pareto", "observe", "comparison", "stale", "paused", "cancelled", "pause_policy", "diagnosis_only", "legacy_verify"].includes(mode);
   const interrupt = ["paused", "cancelled", "pause_policy"].includes(mode);
   const keys = ProofKeyStore.createEphemeral(() => NOW);
   const source_id = "src-strict";
   const agent_id = "default_agent";
   const scope = "default";
   const binding_id = "review";
-  const target_id = "skill:review";
-  const content = "---\nname: review\ndescription: Review\n---\n\nReview the output.\n";
+  const target_id = section ? "skill:review#rules" : "skill:review";
+  const content = "---\nname: review\ndescription: Review\n---\n\n" +
+    (section ? "## Rules\nReview the output.\n\n## Other\nKeep this text.\n" : "Review the output.\n");
   const digest = mode === "absent" ? "absent" : computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
   const bundle: SkillBundle | null = mode === "absent" ? null : {
     kind: "skill", name: binding_id, content_sha256: digest,
@@ -28,7 +32,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
   const legacy = vi.fn();
   const push = vi.fn(async (_source, req: TargetsPushRequest) => {
     const candidate_digest = req.candidate.candidate_digest;
-    expect(req.candidate.change.operation).toBe("bind_artifact");
+    expect(req.candidate.change.operation).toBe(section ? "replace_text" : "bind_artifact");
     expect(verifyTargetProof(req.verification!, {
       source_id, agent_id, scope, binding_id, target_id, base, candidate_digest,
       trusted_keys: keys.publicKeyMap(), require_signature: true, now: NOW,
@@ -64,22 +68,27 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
     pullSkills: mode === "legacy_verify" ? async () => ({ pulled_at: NOW.toISOString(), skills: [bundle!] }) : legacy,
     pushSkills: legacy, rollbackSkills: legacy, pushTarget: push, rollbackTarget: rollback,
     async getInfo() {
-      const strict = mode !== "legacy_verify" && !(mode === "pause_policy" && baselineDispatches > 0);
-      return { source_id, extensions: { targets: {
+      const strict = mode !== "legacy_verify" && mode !== "section_standard" && !(mode === "pause_policy" && baselineDispatches > 0);
+      return { source_id, ...(mode === "legacy_verify" ? {} : { extensions: { targets: {
         version: "1", strict_writes: strict && (mode !== "policy-change" || reads < 2), kinds: ["skill"], scopes: [scope],
         proof_formats: ["target-proof/1"],
         eval_bindings: { baseline: mode !== "mirror", candidate: mode !== "mirror" },
-      } } } as HarnessInfo;
+      } } }) } as HarnessInfo;
     },
-    async pullTarget() {
+    async pullTarget(_source, input) {
+      expect(input.target_id).toBe(target_id);
       reads++;
       const current_version = (mode === "changed" || mode === "stale") && reads > 1 ? { ...base, generation: 8 } : base;
+      const sections = extractMarkdownSections(content, "SKILL.md");
+      if (mode === "section_range") sections.rules = sections.other!;
       return {
         pulled_at: NOW.toISOString(), binding_version: current_version, target_value: bundle,
-        asset: { kind: "skill", format: "skill-bundle/1", digest, body: bundle },
+        asset: { kind: "skill", format: "skill-bundle/1", digest, body: bundle,
+          ...(section ? { sections } : {}) },
         target: {
           target_id, binding_id, kind: "skill", locator: "skills/review", contract_version: "1", scope,
-          current_version, operations: [{ type: "bind_artifact", schema: { type: "object" } }],
+          current_version, operations: section && mode !== "section_unavailable"
+            ? [{type: "replace_text", schema: {type: "string"}}] : [{ type: "bind_artifact", schema: { type: "object" } }],
           capabilities: { observe: true, experiment: true, publish: true, rollback: true },
         },
       };
@@ -99,9 +108,15 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
       },
       async proposeCandidate(ctx) {
         proposals++;
+        if (section) expect(ctx.baseValue).toBe("Review the output.");
         return fakeExperimentDrivers().proposeCandidate({ ...ctx, round: proposals });
       },
       async evaluateSide(ctx) {
+        if (section && ctx.side === "candidate") {
+          expect(ctx.candidateBinding?.target_id).toBe(target_id);
+          expect(ctx.candidateBinding?.change.operation).toBe("replace_text");
+          expect(ctx.skillBundle?.files[0]?.content).toBe(content.replace("Review the output.", String(ctx.candidateBinding?.change.value)));
+        }
         expect(ctx.baseBinding).toEqual(mode === "legacy_verify" ? { ...base, generation: 0 } : base);
         if (ctx.splitName === "diagnostic" && ctx.side === "baseline") {
           baselineDispatches++;
@@ -173,20 +188,35 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
     });
     expect(imported.status).toBe(201);
     const created = await request(managed ? "verifications" : "experiments", {
-      ...(managed ? { verification_mode: mode === "comparison" || mode === "observe" ? mode : "evolve" } : {}),
+      ...(managed ? { verification_mode: comparison ? "comparison" : mode === "observe" ? "observe" : "evolve" } : {}),
+      ...(section ? { target_id, operation: mode === "section_mismatch" ? "bind_artifact" : "replace_text" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
       ...(mode === "pareto" ? { gate_policy: "pareto" } : {}),
       eval_environment: mode === "mirror" ? "platform_mirror" : "target_harness",
     });
+    if (mode === "section_mismatch") {
+      expect(created.status).toBe(409);
+      return;
+    }
+    expect(created.status).toBe(201);
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
     const path = "experiments/" + experiment.exp_id;
     const roundPath = path + "/rounds/1/";
     if (managed) {
-      const selection = mode === "comparison" ? { candidate: content + "\nUpdated.\n" } : {};
+      const selection = comparison ? { candidate: section ? "Updated rules." : content + "\nUpdated.\n" } : {};
       const plan = await request(roundPath + "plan", selection);
+      if (mode === "section_unavailable" || mode === "section_range") {
+        expect(plan.status).toBe(409);
+        expect(await plan.json()).toMatchObject({ error: {
+          code: mode === "section_range" ? "binding_conflict" : "unsupported_capability",
+        } });
+        expect(baselineDispatches).toBe(0);
+        return;
+      }
       expect(plan.status, await plan.clone().text()).toBe(200);
+      if (section) expect(await plan.clone().json()).toMatchObject({target:{target_id,version:base},before:"Review the output."});
       const { plan_id, max_trials } = await plan.json() as { plan_id: string; max_trials: number };
-      expect(max_trials).toBe(mode === "comparison" ? 8 : 10);
+      expect(max_trials).toBe(comparison ? 8 : 10);
       expect((await request(roundPath + "stages/auto/run", {})).status).toBe(409);
       expect((await request(roundPath + "verify", { ...selection, plan_id, max_trials: max_trials + 1 })).status).toBe(409);
       expect(baselineDispatches).toBe(0);
@@ -236,7 +266,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
         return;
       }
       const twice = mode === "verified" || mode === "pareto" || mode === "observe";
-      expect(proposals).toBe(mode === "comparison" ? 0 : twice ? 2 : 1);
+      expect(proposals).toBe(comparison ? 0 : twice ? 2 : 1);
       expect(report).toMatchObject({
         completed: twice ? 10 : 8, max_trials, trial_counts: { recorded: twice ? 10 : 8 },
         token_usage: { total: { cached_input: twice ? 20 : 16 }, trials: { cached_input: twice ? 20 : 16 } },
@@ -262,7 +292,7 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
           round: 1, selected_attempt: 2, completed: 10, max_trials: 10,
         });
       }
-      if (mode === "comparison" || mode === "observe") {
+      if (comparison || mode === "observe") {
         expect(report.proof_issued).toBe(false);
         const candidate_hash = stack.repo.getExperimentRun(run_id)?.result?.candidate_hash;
         expect((await request(roundPath + "deploy", { candidate_hash, override: { reason: "review" } })).ok).toBe(false);
@@ -298,17 +328,282 @@ it.each(["observed", "missing", "changed", "mirror", "absent", "policy-change",
     const result = await deployed.json() as { write_receipt: { restore_ref: string; applied_version: unknown } };
     expect(result).toMatchObject({ write_receipt: { applied_version: { digest: round.candidate_hash, generation: 8 } } });
     expect(push).toHaveBeenCalledTimes(1);
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({ applied: true, result: "deployed" });
     const reverted = await request("sources/" + source_id + "/targets/rollback", {
       binding_id, restore_ref: result.write_receipt.restore_ref,
       expected_current: result.write_receipt.applied_version, reason: "restore baseline",
     });
     expect(reverted.status, await reverted.text()).toBe(200);
     expect(rollback).toHaveBeenCalledTimes(1);
+    expect(await (await request("experiments")).json()).toMatchObject({
+      experiments: [{ exp_id: experiment.exp_id, status: "rolled_back" }],
+    });
+    expect(await (await request(path)).json()).toMatchObject({
+      experiment: { status: "rolled_back", rounds: [{ status: "rolled_back", deployed: { restore_ref: result.write_receipt.restore_ref } }] },
+    });
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({
+      rolled_back: true, applied: false, result: "rolled_back",
+    });
     expect(stack.repo.getTarget(source_id, scope, target_id)).toMatchObject({
       liveAssetDigest: digest, liveGeneration: 9,
     });
   } finally {
     await stack.close();
     expect(legacy).not.toHaveBeenCalled();
+  }
+});
+
+it("hydrates default-scope whole-Skill plan version via targets/1 on non-strict adapters and reports legacy rollback status", async () => {
+  const keys = ProofKeyStore.createEphemeral(() => NOW);
+  const source_id = "src-standard";
+  const scope = "default";
+  const binding_id = "review";
+  const target_id = `skill:${binding_id}`;
+  const content = "---\nname: review\ndescription: Review\n---\n\nReview the output.\n";
+  const digest = computeSkillBundleSha256([{ rel_path: "SKILL.md", bytes: Buffer.from(content) }]);
+  const bundle: SkillBundle = {
+    kind: "skill",
+    name: binding_id,
+    content_sha256: digest,
+    files: [{ rel_path: "SKILL.md", encoding: "utf8", content }],
+  };
+  let generation = 1;
+  const currentVersion = () => ({ binding_id, digest, generation });
+  const descriptor = () => ({
+    target_id,
+    binding_id,
+    kind: "skill" as const,
+    locator: `skills/${binding_id}`,
+    contract_version: "1" as const,
+    scope,
+    current_version: currentVersion(),
+    operations: [{ type: "bind_artifact" as const, schema: { type: "object" } }],
+    capabilities: { observe: true, experiment: true, publish: true, rollback: true },
+  });
+
+  const pullSkills = vi.fn();
+  const pushTarget = vi.fn();
+  const rollbackTarget = vi.fn();
+  const pushSkills = vi.fn(async (_source, req: { skills: SkillBundle[] }) => ({
+    backup_id: "bak_legacy_std_1",
+    applied: [binding_id],
+    skipped: [],
+    conflicts: [],
+    diffs: [{ name: binding_id, added: [], modified: ["SKILL.md"], removed: [] }],
+    bundle_hashes: { [binding_id]: req.skills[0]!.content_sha256 },
+    trust_state: "active" as const,
+  }));
+  const rollbackSkills = vi.fn(async () => ({
+    restored: [binding_id],
+    removed: [],
+    current_hashes: { [binding_id]: digest },
+    trust_state: "active" as const,
+  }));
+
+  let seenBaseBinding: unknown;
+  let seenStrictSkill: unknown;
+  const client: Partial<AdapterClient> = {
+    pullSkills,
+    pushSkills,
+    rollbackSkills,
+    pushTarget,
+    rollbackTarget,
+    async getInfo() {
+      return {
+        source_id,
+        extensions: {
+          targets: {
+            version: "1",
+            kinds: ["skill"],
+            scopes: [scope],
+            proof_formats: ["target-proof/1"],
+            eval_bindings: { baseline: true, candidate: true },
+          },
+        },
+      } as HarnessInfo;
+    },
+    async listTargets() {
+      return { targets: [descriptor()], has_more: false };
+    },
+    async pullTarget(_source, input) {
+      expect(input.target_id).toBe(target_id);
+      return {
+        pulled_at: NOW.toISOString(),
+        binding_version: currentVersion(),
+        target_value: bundle,
+        asset: { kind: "skill", format: "skill-bundle/1", digest, body: bundle },
+        target: descriptor(),
+      };
+    },
+  };
+
+  const stack = await openStack(() => NOW, {
+    proofKeys: keys,
+    adapterClient: client as AdapterClient,
+    experimentDrivers: {
+      async evaluateSide(ctx) {
+        seenBaseBinding = ctx.baseBinding;
+        seenStrictSkill = ctx.experiment.state.strict_skill;
+        const scores = await fakeExperimentDrivers().evaluateSide(ctx);
+        const actual = ctx.candidateBinding?.candidate_digest ?? digest;
+        scores.agent_state_version = actual;
+        scores.data_coverage.sessions = ctx.experiment.runsPerCase;
+        for (const counts of Object.values(scores.data_coverage.domains)) {
+          counts.available = ctx.experiment.runsPerCase;
+        }
+        for (const item of scores.case_scores) {
+          for (const run of item.runs) {
+            run.session_id += "-" + actual;
+            ctx.onTrial!({
+              trial_id: run.session_id,
+              session_id: run.session_id,
+              score: run.score,
+              unrounded_score: run.score,
+              tokens: { input: 8, cached_input: 2, output: 1 },
+            });
+          }
+        }
+        return scores;
+      },
+    },
+  });
+
+  try {
+    await admin(stack.app, "/admin/v1/sources", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id,
+        project_id: "p1",
+        harness_type: "codex",
+        connection_modes: ["push", "pull"],
+        endpoint_url: "http://127.0.0.1:7374",
+      }),
+    });
+    const token = await admin(stack.app, "/admin/v1/console-tokens", {
+      method: "POST",
+      body: JSON.stringify({ project_id: "p1", name: "standard" }),
+    });
+    const { secret } = (await token.json()) as { secret: string };
+    const request = (urlPath: string, body?: unknown) =>
+      stack.app.request("/console/v1/" + urlPath, {
+        headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      });
+
+    const preview = await request(`sources/${source_id}/targets/preview`, { scope });
+    expect(preview.status, await preview.clone().text()).toBe(200);
+    const previewJson = (await preview.json()) as { targets: Array<{ target_id: string; version: string }> };
+    const importedVersion = previewJson.targets[0]!.version;
+    expect(importedVersion).toBe(`${digest}:1`);
+
+    const importedTarget = await request(`sources/${source_id}/targets/import`, {
+      scope,
+      target_id,
+      version: importedVersion,
+    });
+    expect(importedTarget.status, await importedTarget.clone().text()).toBe(201);
+    expect(await importedTarget.json()).toMatchObject({
+      target: { target_id, scope, version: importedVersion },
+    });
+
+    const importedBench = await request("benchmarks/import", {
+      format: "official",
+      benchmark_id: "bench-std",
+      files: [
+        {
+          rel_path: "benchmark_config.toml",
+          content: 'id = "bench-std"\ntitle = "Standard"\nstatus = "published"\nruns = 2\n',
+        },
+        { rel_path: "CASE-001-a/statement/README.md", content: "Task A\n" },
+        { rel_path: "CASE-002-b/statement/README.md", content: "Task B\n" },
+      ],
+    });
+    expect(importedBench.status).toBe(201);
+
+    const created = await request("verifications", {
+      verification_mode: "evolve",
+      source_id,
+      benchmark_id: "bench-std",
+      target_id,
+      scope,
+      skill_name: binding_id,
+      eval_environment: "target_harness",
+    });
+    expect(created.status).toBe(201);
+    const { experiment } = (await created.json()) as { experiment: { exp_id: string } };
+    const expPath = `experiments/${experiment.exp_id}`;
+    const roundPath = `${expPath}/rounds/1/`;
+
+    const planRes = await request(roundPath + "plan", {});
+    expect(planRes.status, await planRes.clone().text()).toBe(200);
+    const plan = (await planRes.json()) as {
+      plan_id: string;
+      max_trials: number;
+      target: { target_id: string; scope: string; version: { binding_id: string; digest: string; generation: number } };
+    };
+    expect(plan.target).toEqual({
+      scope,
+      target_id,
+      version: { binding_id, digest, generation: 1 },
+    });
+    expect(`${plan.target.version.digest}:${plan.target.version.generation}`).toBe(importedVersion);
+
+    // Generation bump between plan and verify is rejected as drift.
+    generation = 2;
+    expect((await request(roundPath + "verify", { plan_id: plan.plan_id, max_trials: plan.max_trials })).status).toBe(409);
+    generation = 1;
+
+    const started = await request(roundPath + "verify", { plan_id: plan.plan_id, max_trials: plan.max_trials });
+    expect(started.status, await started.clone().text()).toBe(202);
+    const { run_id } = (await started.json()) as { run_id: string };
+    await vi.waitFor(() => expect(stack.repo.getExperimentRun(run_id)?.status).toMatch(/^(completed|failed)$/));
+
+    expect(seenBaseBinding).toEqual({ binding_id, digest, generation: 1 });
+    expect(seenStrictSkill).toBe(false);
+    expect(pullSkills).not.toHaveBeenCalled();
+
+    const overview = (await (await request(expPath)).json()) as {
+      experiment: { rounds: Array<{ candidate_hash: string }> };
+    };
+    const candidate_hash = overview.experiment.rounds[0]!.candidate_hash;
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({
+      status: "completed",
+      proof_issued: true,
+      applied: false,
+    });
+
+    const deployed = await request(roundPath + "deploy", { candidate_hash });
+    expect(deployed.status, await deployed.clone().text()).toBe(200);
+    expect(pushSkills).toHaveBeenCalledTimes(1);
+    expect(pushTarget).not.toHaveBeenCalled();
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({
+      applied: true,
+      result: "deployed",
+    });
+
+    const rolledBack = await request(`sources/${source_id}/skills/rollback`, {
+      backup_id: "bak_legacy_std_1",
+      expected_current_hashes: { [binding_id]: candidate_hash },
+    });
+    expect(rolledBack.status, await rolledBack.clone().text()).toBe(200);
+    expect(rollbackSkills).toHaveBeenCalledTimes(1);
+    expect(rollbackTarget).not.toHaveBeenCalled();
+
+    expect(await (await request("experiments")).json()).toMatchObject({
+      experiments: [{ exp_id: experiment.exp_id, status: "rolled_back" }],
+    });
+    expect(await (await request(expPath)).json()).toMatchObject({
+      experiment: {
+        status: "rolled_back",
+        rounds: [{ status: "rolled_back", deployed: { backup_id: "bak_legacy_std_1" } }],
+      },
+    });
+    expect(await (await request(roundPath + "report")).json()).toMatchObject({
+      rolled_back: true,
+      applied: false,
+      result: "rolled_back",
+    });
+  } finally {
+    await stack.close();
   }
 });

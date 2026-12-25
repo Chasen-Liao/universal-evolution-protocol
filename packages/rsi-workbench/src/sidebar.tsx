@@ -1,5 +1,7 @@
 import {
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,8 +20,10 @@ import {
   type ThemeMode,
   type WorkspaceState,
 } from './canvasState.js';
-import { Glyph, PenguinIcon, SvgIcon } from './boardIcons.js';
+import { Glyph, UepLogo, SvgIcon } from './boardIcons.js';
 import { Thumbnail } from './board.js';
+import { driverName, targetLabel } from './skillCatalog.js';
+import { DiscoveryContext } from './discovery.js';
 
 export type ModalId =
   | null
@@ -206,6 +210,7 @@ export function CompactRail({
   onOpenModal,
 }: CompactRailProps): ReactElement {
   const [peekId, setPeekId] = useState<string | null>(null);
+  const discovery = useContext(DiscoveryContext);
   const [peekTop, setPeekTop] = useState<number>(80);
 
   const visible = useMemo(() => {
@@ -225,8 +230,8 @@ export function CompactRail({
   const peekExp = peekCanvas ? resolveExperiment(workspace, overview, peekCanvas) : undefined;
 
   return (
-    <aside id="rail" aria-label="紧凑画布栏">
-      <div className="rail-top">
+    <aside id="rail" aria-label="紧凑画布栏" inert={!!discovery?.frame}>
+      <div className="rail-head">
         <button
           type="button"
           className="rail-btn rail-brand"
@@ -245,9 +250,11 @@ export function CompactRail({
               strokeDashoffset={ringC * (1 - ratio)}
             />
           </svg>
-          <PenguinIcon size={16} />
+          <UepLogo size={20} />
         </button>
+      </div>
 
+      <div className="rail-top">
         <button
           type="button"
           className="rail-btn"
@@ -273,8 +280,8 @@ export function CompactRail({
         {visible.map((c) => {
           const exp = resolveExperiment(workspace, overview, c);
           const badge = statusLabel(c, overview, exp);
-          const running = Boolean(exp && isRunningStatus(exp.status));
           const isCurrent = c.id === activeId;
+          const running = Boolean((isCurrent && discovery?.frame) || (exp && isRunningStatus(exp.status)));
           return (
             <button
               key={c.id}
@@ -387,6 +394,7 @@ export function Side({
   onCollapse,
   onOpenModal,
 }: SideProps): ReactElement {
+  const scanning = !!useContext(DiscoveryContext)?.frame;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
@@ -407,9 +415,9 @@ export function Side({
     const isRenaming = renamingId === c.id;
     const subtitle = exp
       ? `${statusLabel(c, overview, exp).text} · 第 ${c.round} 轮`
-      : c.draft.source
-        ? `${c.draft.source.name}${c.draft.benchmark ? ` · ${c.draft.benchmark.name}` : ''}`
-        : '点击节点配置实验';
+      : c.draft.target ? targetLabel(c.draft.target.target_id)
+      : c.draft.catalog ? `${c.draft.catalog.skills.length} 个全局 Skill`
+      : c.draft.source ? driverName(c.draft.source) : '等待扫描';
 
     return (
       <div
@@ -421,6 +429,7 @@ export function Side({
         onClick={() => onSelect(c.id)}
         onContextMenu={(ev) => openMenu(c.id, ev)}
         onKeyDown={(ev: ReactKeyboardEvent<HTMLDivElement>) => {
+          if (ev.target !== ev.currentTarget) return;
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
             onSelect(c.id);
@@ -445,7 +454,7 @@ export function Side({
                 <span className="truncate">{c.name}</span>
               </div>
             )}
-            <div className="card-sub truncate">{subtitle}</div>
+            <div className="card-sub truncate" title={subtitle}>{subtitle}</div>
           </div>
           <button
             type="button"
@@ -464,16 +473,11 @@ export function Side({
   const menuCanvas = menu ? workspace.items.find((c) => c.id === menu.id) : undefined;
 
   return (
-    <aside id="side" aria-label="实验画布侧栏">
+    <aside id="side" aria-label="实验画布侧栏" inert={scanning}>
       <div className="side-head">
-        <div className="brand">
-          <span className="brand-mark">
-            <PenguinIcon size={18} />
-          </span>
-          <div className="brand-text">
-            <strong>UEP</strong>
-            <span>RSI 实验工作台</span>
-          </div>
+        <div className="brand" role="img" aria-label="UEP 实验工作台">
+          <UepLogo size={24} wordmark />
+          <span className="brand-caption">实验工作台</span>
         </div>
         <div className="row">
           <button
@@ -489,21 +493,21 @@ export function Side({
       </div>
 
       <div className="side-actions">
-        <button type="button" className="new-canvas-btn" onClick={onCreate}>
-          <Glyph id="plus" size={14} />
-          新建实验画布
-        </button>
         <div className="side-quick">
           <button type="button" className="quick-btn" onClick={() => onOpenModal('search')}>
             <SvgIcon id="search" size={14} />
             <span>搜索</span>
             <kbd>⌘K</kbd>
           </button>
-          <button type="button" className="quick-btn" onClick={() => onOpenModal('archive')}>
-            <SvgIcon id="archive" size={14} />
-            <span>归档</span>
-            {archivedCount > 0 && <span className="pill-num">{archivedCount}</span>}
+          <button type="button" className="quick-btn" onClick={() => onOpenModal('history')}>
+            <SvgIcon id="history" size={14} />运行记录
           </button>
+          <button type="button" className="quick-btn" onClick={() => onOpenModal('connections')}>
+            <SvgIcon id="plug" size={14} />连接管理
+          </button>
+          {archivedCount > 0 && <button type="button" className="quick-btn" onClick={() => onOpenModal('archive')}>
+            <SvgIcon id="archive" size={14} />归档<span className="pill-num">{archivedCount}</span>
+          </button>}
         </div>
       </div>
 
@@ -515,23 +519,17 @@ export function Side({
           </div>
         )}
         <div className="side-group">
-          <div className="side-label">{pinned.length > 0 ? '全部画布' : '实验画布'}</div>
+          <div className="side-label between">{pinned.length > 0 ? '全部画布' : '实验画布'}
+            <button type="button" className="tool" aria-label="新建实验画布" onClick={onCreate}><Glyph id="plus" size={14} /></button>
+          </div>
           <div className="cards">{unpinned.map(renderCard)}</div>
         </div>
       </div>
 
       <div className="side-foot">
-        <button type="button" className="foot-btn" onClick={() => onOpenModal('connections')}>
-          <SvgIcon id="plug" size={14} />
-          环境连接
-        </button>
-        <button type="button" className="foot-btn" onClick={() => onOpenModal('history')}>
-          <SvgIcon id="history" size={14} />
-          实验记录
-        </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('docs')}>
           <SvgIcon id="book" size={14} />
-          说明
+          使用文档
         </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('settings')}>
           <SvgIcon id="settings" size={14} />
@@ -564,6 +562,7 @@ export interface TopProps {
   sidebarCollapsed: boolean;
   refreshing: boolean;
   theme: ThemeMode;
+  onCreate: () => void;
   onExpandSidebar: () => void;
   onRenameCanvas: (name: string) => void;
   onRefresh: () => void;
@@ -580,6 +579,7 @@ export function Top({
   sidebarCollapsed,
   refreshing,
   theme,
+  onCreate,
   onExpandSidebar,
   onRenameCanvas,
   onRefresh,
@@ -587,6 +587,7 @@ export function Top({
   onCycleTheme,
   onOpenModal,
 }: TopProps): ReactElement {
+  const scanning = !!useContext(DiscoveryContext)?.frame;
   const [editing, setEditing] = useState(false);
 
   const themeIcon = theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'monitor';
@@ -594,7 +595,7 @@ export function Top({
   const badge = statusLabel(canvas, overview, experiment);
 
   return (
-    <header id="top" className="between">
+    <header id="top" className="between" inert={scanning}>
       <div className="row top-left">
         {sidebarCollapsed && (
           <button
@@ -608,6 +609,8 @@ export function Top({
           </button>
         )}
 
+        <button type="button" className="top-btn" title="新建实验" onClick={onCreate}><Glyph id="plus" size={14} />新建实验</button>
+        <span className="rule" />
         {editing ? (
           <Rename
             value={canvas.name}
@@ -638,7 +641,7 @@ export function Top({
 
       <div className="row top-right">
         {host === 'penguin' && (
-          <button type="button" className="top-btn primary-soft" onClick={onOpenBrowser}>
+          <button type="button" className="top-btn primary-soft" title="在浏览器打开" onClick={onOpenBrowser}>
             <SvgIcon id="external" size={14} />
             在浏览器打开
           </button>
@@ -683,17 +686,16 @@ export interface OverlayProps {
   modal: ModalId;
   workspace: WorkspaceState;
   overview: Overview;
-  host: 'penguin' | 'browser';
   theme: ThemeMode;
   quiet: boolean;
   deleteTargetId: string | null;
   onClose: () => void;
   onSelectCanvas: (id: string) => void;
   onUnarchiveCanvas: (id: string) => void;
+  onRequestDelete: (id: string) => void;
   onDeleteCanvas: (id: string) => void;
   onOpenExperiment: (exp: Experiment) => void;
   onOpenNode: (node: NodeId) => void;
-  onOpenBrowser: () => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeQuiet: (quiet: boolean) => void;
 }
@@ -702,24 +704,29 @@ export function Overlay({
   modal,
   workspace,
   overview,
-  host,
   theme,
   quiet,
   deleteTargetId,
   onClose,
   onSelectCanvas,
   onUnarchiveCanvas,
+  onRequestDelete,
   onDeleteCanvas,
   onOpenExperiment,
   onOpenNode,
-  onOpenBrowser,
   onChangeTheme,
   onChangeQuiet,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
     setQuery('');
+    el.showModal();
+    el.querySelector<HTMLInputElement>('.modal-input')?.focus();
+    return () => el.close();
   }, [modal]);
 
   if (!modal) return null;
@@ -733,28 +740,30 @@ export function Overlay({
     const q = query.trim().toLowerCase();
     if (!q) return true;
     const exp = resolveExperiment(workspace, overview, c);
+    const targetId = exp?.target_id ?? c.draft.target?.target_id;
     return (
       c.name.toLowerCase().includes(q) ||
       (c.draft.source?.name ?? '').toLowerCase().includes(q) ||
       (c.draft.target?.scope ?? '').toLowerCase().includes(q) ||
-      (c.draft.target?.target_id ?? '').toLowerCase().includes(q) ||
+      (targetId && [targetId, targetLabel(targetId)].some(name => name.toLowerCase().includes(q))) ||
       (c.draft.benchmark?.name ?? '').toLowerCase().includes(q) ||
       (exp?.name ?? '').toLowerCase().includes(q)
     );
   });
 
   return (
-    <div
+    <dialog
+      ref={dialog}
       className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
+      aria-labelledby="overlay-title"
+      onCancel={ev => { ev.preventDefault(); onClose(); }}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) onClose();
       }}
     >
       <div className="modal-card">
         <div className="modal-head">
-          <strong>
+          <strong id="overlay-title">
             {modal === 'search' && '搜索实验画布'}
             {modal === 'archive' && '已归档画布'}
             {modal === 'history' && '实验记录'}
@@ -774,7 +783,8 @@ export function Overlay({
               <input
                 className="modal-input"
                 autoFocus
-                placeholder="按画布名称、Agent 来源、优化目标或题库搜索…"
+                aria-label="搜索实验画布"
+                placeholder="搜索画布、Agent、Skill 或题库"
                 value={query}
                 onChange={(ev) => setQuery(ev.target.value)}
               />
@@ -785,6 +795,9 @@ export function Overlay({
                   searchResults.map((c) => {
                     const exp = resolveExperiment(workspace, overview, c);
                     const badge = statusLabel(c, overview, exp);
+                    const targetId = exp?.target_id ?? c.draft.target?.target_id;
+                    const target = targetId ? targetLabel(targetId) : undefined;
+                    const source = c.draft.source ? driverName(c.draft.source) : undefined;
                     return (
                       <button
                         key={c.id}
@@ -799,9 +812,8 @@ export function Overlay({
                         <div>
                           <strong>{c.name}</strong>
                           <span>
-                            {exp
-                              ? `${exp.name || '已绑定实验'} · 第 ${c.round} 轮`
-                              : c.draft.source?.name ?? '空白草稿'}
+                            {[target !== c.name && target, source, exp && `第 ${c.round} 轮`]
+                              .filter(Boolean).join(' · ') || '空白草稿'}
                             {c.archived ? ' · 已归档' : ''}
                           </span>
                         </div>
@@ -840,7 +852,7 @@ export function Overlay({
                       <button
                         type="button"
                         className="top-btn danger"
-                        onClick={() => onDeleteCanvas(c.id)}
+                        onClick={() => onRequestDelete(c.id)}
                       >
                         移除
                       </button>
@@ -857,7 +869,11 @@ export function Overlay({
                 <div className="modal-empty">暂无历史实验记录</div>
               ) : (
                 overview.experiments.map((exp) => {
-                  const srcName = overview.sources.find((s) => s.source_id === exp.source_id)?.name;
+                  const src = overview.sources.find((s) => s.source_id === exp.source_id);
+                  const srcName = src ? driverName(src) : undefined;
+                  const bound = workspace.items.find(item => item.expId === exp.exp_id);
+                  const target = exp.target_id ? targetLabel(exp.target_id) : exp.name;
+                  const name = bound?.name || target || '实验记录';
                   return (
                     <button
                       key={exp.exp_id}
@@ -869,12 +885,12 @@ export function Overlay({
                       }}
                     >
                       <div>
-                        <strong>{exp.name || '实验记录'}</strong>
+                        <strong>{name}</strong>
                         <span>
-                          第 {exp.current_round} 轮{srcName ? ` · 来源 ${srcName}` : ''}
+                          {[target !== name && target, srcName, `第 ${exp.current_round} 轮`].filter(Boolean).join(' · ')}
                         </span>
                       </div>
-                      <span className="modal-tag">{exp.status}</span>
+                      <span className="modal-tag">{bound ? statusLabel({ ...bound, round: exp.current_round }, overview, exp).text : exp.status}</span>
                     </button>
                   );
                 })
@@ -887,43 +903,28 @@ export function Overlay({
               <div className="modal-section">
                 <div className="between">
                   <h4>Agent 来源 ({overview.sources.length})</h4>
-                  <div className="row">
-                    {host === 'penguin' && (
-                      <button
-                        type="button"
-                        className="top-btn primary-soft"
-                        onClick={() => {
-                          onOpenBrowser();
-                          onClose();
-                        }}
-                      >
-                        <SvgIcon id="external" size={13} />
-                        在浏览器打开
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="top-btn"
-                      onClick={() => {
-                        onOpenNode('agent');
-                        onClose();
-                      }}
-                    >
-                      配置来源
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="top-btn"
+                    onClick={() => {
+                      onOpenNode('agent');
+                      onClose();
+                    }}
+                  >
+                    配置来源
+                  </button>
                 </div>
                 {overview.sources.length === 0 ? (
                   <div className="modal-empty">
-                    尚未连接来源，点击画布「连接 Agent」节点或上方「配置来源」即可接入。
+                    尚未连接 Agent，请先配置来源。
                   </div>
                 ) : (
                   <div className="modal-list">
                     {overview.sources.map((s) => (
                       <div key={s.source_id} className="modal-row static">
                         <div>
-                          <strong>{s.name}</strong>
-                          <span>{s.driver}</span>
+                          <strong>{driverName(s)}</strong>
+                          <span>{s.global_skills ? '全局 Skills' : s.name}</span>
                         </div>
                       </div>
                     ))}
@@ -931,29 +932,28 @@ export function Overlay({
                 )}
               </div>
 
-              <div className="modal-section">
-                <h4>进化目标 Skill ({overview.targets.length})</h4>
+              <details className="modal-section">
+                <summary>已同步目标 · {overview.targets.length}</summary>
                 {overview.targets.length === 0 ? (
                   <div className="modal-empty">暂无已发现目标</div>
                 ) : (
                   <div className="modal-list">
                     {overview.targets.map((t) => (
-                      <div key={`${t.source_id}:${t.target_id}`} className="modal-row static">
+                      <div key={JSON.stringify([t.source_id,t.scope,t.target_id])} className="modal-row static">
                         <div>
-                          <strong>{t.target_id}</strong>
+                          <strong>{t.target_id.replace(/^skill:/,'')}</strong>
                           <span>
-                            {t.scope || 'whole'}
-                            {t.version ? ` · v${t.version}` : ''}
+                            {t.scope === 'default' ? '全局' : t.scope} · {t.source_id}
                           </span>
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
-              </div>
+              </details>
 
-              <div className="modal-section">
-                <h4>题库 ({overview.benchmarks.length})</h4>
+              <details className="modal-section">
+                <summary>已有题库 · {overview.benchmarks.length}</summary>
                 {overview.benchmarks.length === 0 ? (
                   <div className="modal-empty">暂无题库</div>
                 ) : (
@@ -971,24 +971,20 @@ export function Overlay({
                     ))}
                   </div>
                 )}
-              </div>
+              </details>
             </div>
           )}
 
           {modal === 'docs' && (
             <div className="modal-docs">
-              <p>画布按「连接环境 → 准备实验 → 自动进化 → 验证结果」组织 7 个节点，所有节点均可随时点击打开对应面板。</p>
-              <ul>
-                <li>
-                  <strong>多画布隔离：</strong>当前项目下的每个画布独立维护实验配置草稿、轮次、打开面板与缩放平移视角；本地仅记忆画布名称、视角和实验关联，未提交草稿与会话证据不跨刷新保留，复制画布也不会带入会话证据。
-                </li>
-                <li>
-                  <strong>画布操作：</strong>拖拽空白区域平移，滚轮平移，<code>⌘/Ctrl + 滚轮</code> 以光标为中心缩放，双击空白处重置视角。
-                </li>
-                <li>
-                  <strong>快捷键：</strong><code>⌘/Ctrl + K</code> 搜索画布，<code>Esc</code> 关闭当前面板或弹窗。
-                </li>
-              </ul>
+              <ol>
+                <li>点「启动扫描」同步全局 Skill。点击名称选整份，展开分段可只优化其中一节。</li>
+                <li>点「扫描会话」，勾选至少两条任务不同的会话，再导入。</li>
+                <li>检查提取的题目，点「生成测试题库」。训练和测试使用不同的会话。</li>
+                <li>到自进化引擎核对计划和预算，确认后启动。验证通过后再决定是否应用。</li>
+              </ol>
+              <p>刷新会清空未保存的草稿。已保存的实验可以在「运行记录」中打开。</p>
+              <p>拖动画布移动视角，双击空白处复位。按 <code>⌘ / Ctrl + K</code> 搜索，按 <code>Esc</code> 返回。</p>
             </div>
           )}
 
@@ -1007,6 +1003,7 @@ export function Overlay({
                     <button
                       key={val}
                       type="button"
+                      aria-pressed={theme === val}
                       className={`seg-btn${theme === val ? ' active' : ''}`}
                       onClick={() => onChangeTheme(val)}
                     >
@@ -1058,6 +1055,6 @@ export function Overlay({
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

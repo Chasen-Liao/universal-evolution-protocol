@@ -9,24 +9,6 @@ export function SvgDefs(): ReactElement {
       style={{ position: 'absolute', pointerEvents: 'none', overflow: 'hidden' }}
     >
       <defs>
-        <symbol id="uep-penguin" viewBox="0 0 40 40">
-          <path
-            d="M2 29c0-4 2-7 2-11C4 8 10 2 20 2s16 6 16 16c0 4 2 7 2 11l-4-1c-2 6-7 10-14 10S8 34 6 28z"
-            fill="#20242b"
-            stroke="#ffffff77"
-            strokeWidth="1.2"
-          />
-          <path
-            d="M8 23c0-5 1-12 7-12 2 0 4 2 5 4 1-2 3-4 5-4 6 0 7 7 7 12 0 7-6 11-12 11S8 30 8 23"
-            fill="#fff"
-          />
-          <g fill="#1b2027">
-            <ellipse cx="14.5" cy="20" rx="1.65" ry="2.2" />
-            <ellipse cx="25.5" cy="20" rx="1.65" ry="2.2" />
-          </g>
-          <path d="M16 24q4-4 8 0-4 6-8 0" fill="#ff9126" />
-        </symbol>
-
         <linearGradient id="silver" x2=".18" y2="1">
           <stop stopColor="#fff" />
           <stop offset=".52" stopColor="#e9ecf1" />
@@ -174,7 +156,7 @@ export function SvgDefs(): ReactElement {
           <stop offset=".56" stopColor="#ff6927" />
           <stop offset="1" stopColor="#ed400c" />
         </linearGradient>
-        <linearGradient id="side">
+        <linearGradient id="plateSide">
           <stop stopColor="#ffac66" />
           <stop offset=".07" stopColor="#ff8532" />
           <stop offset=".24" stopColor="#ffb066" />
@@ -263,7 +245,7 @@ export function SvgDefs(): ReactElement {
         </linearGradient>
         <g id="orangePlate">
           <use href="#rim" y="1.6" fill="#de410d" stroke="#bb370d" strokeWidth=".5" />
-          <use href="#rim" fill="url(#side)" stroke="#e85b1a" strokeWidth=".6" />
+          <use href="#rim" fill="url(#plateSide)" stroke="#e85b1a" strokeWidth=".6" />
           <use href="#bevel" y="5.6" stroke="#ffb471" strokeWidth="1.1" />
           <use href="#plate" fill="url(#signal)" stroke="#f76c27" strokeWidth=".7" />
           <use href="#plate" transform="scale(.962)" fill="url(#lidSheen)" stroke="#ffe5c6" strokeWidth="1.15" />

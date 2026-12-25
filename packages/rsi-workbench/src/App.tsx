@@ -13,10 +13,12 @@ import {
   addCanvas,
   archiveCanvas,
   bindCanvasExperiment,
+  computeNodeStates,
   createCanvas,
   isRunningStatus,
   loadUiPrefs,
   loadWorkspace,
+  openRunRecord,
   reconcileOverview,
   removeLocalCanvas,
   renameCanvas,
@@ -36,10 +38,13 @@ import {
   type WorkspaceState,
 } from './canvasState.js';
 import { SvgDefs } from './boardDefs.js';
-import { PenguinIcon, SvgIcon } from './boardIcons.js';
+import { UepLogo, SvgIcon } from './boardIcons.js';
 import { Board } from './board.js';
 import { CompactRail, Overlay, Side, Top, type ModalId } from './sidebar.js';
-import { PanelHost } from './canvasPanel.js';
+import { isDetailPage, PanelHost } from './canvasPanel.js';
+import { DiscoveryContext, useDiscovery } from './discovery.js';
+import { syncGlobalSkills, withCatalog } from './skillCatalog.js';
+import { generateFromSessions, generationIssue, sessionPage } from './sessionTasks.js';
 import './style.css';
 
 export interface AppProps {
@@ -47,6 +52,94 @@ export interface AppProps {
   host: 'penguin' | 'browser';
   Panel: ComponentType<PanelProps>;
   openBrowser: () => void;
+  onConnectLocal?: () => void;
+  connectingLocal?: boolean;
+}
+
+const DEGRADED_RESOURCE_LABELS: Record<string, string> = {
+  sources: '来源',
+  targets: 'Skill 目标',
+  benchmarks: '题库',
+  experiments: '实验记录',
+};
+
+export function sanitizeSessionError(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+    .replace(/(token|secret|authorization|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 240 ? `${cleaned.slice(0, 239)}…` : cleaned;
+}
+
+export function isRecoverableLocalOffline(
+  host: 'penguin' | 'browser',
+  session: Record<string, unknown> | null | undefined,
+): boolean {
+  if (host !== 'penguin' || !session) return false;
+  if (session.source === 'local_handoff' && session.connected === false) return true;
+  return !session.configured && !['saved', 'env'].includes(String(session.source));
+}
+
+export function formatSessionError(session: Record<string, unknown> | null | undefined): string {
+  const detail = sanitizeSessionError(session?.error);
+  if (detail) return detail;
+  if (session?.code === 'unauthorized' || session?.http_status === 401) {
+    return '连接认证已失效，请从原入口重新连接。';
+  }
+  if (session?.code === 'permission_denied' || session?.http_status === 403) {
+    return '当前连接权限不足，请检查工作台访问授权。';
+  }
+  return '连接已失效，请从原入口重新连接。';
+}
+
+export function describeSessionDegradation(
+  session: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!session || session.degraded !== true) return null;
+  const rawResources = Array.isArray(session.degraded_resources)
+    ? session.degraded_resources
+    : [];
+  const labels: string[] = [];
+  let allPermissionDenied = rawResources.length > 0;
+  for (const item of rawResources) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { resource?: unknown; code?: unknown; status?: unknown };
+    if (rec.code !== 'permission_denied' && rec.status !== 403) {
+      allPermissionDenied = false;
+    }
+    if (typeof rec.resource === 'string' && rec.resource.trim()) {
+      const label = DEGRADED_RESOURCE_LABELS[rec.resource] ?? rec.resource;
+      if (!labels.includes(label)) labels.push(label);
+    }
+  }
+
+  if (session.project_interface_only === true) {
+    const scopeText = labels.length > 0 ? `（${labels.join('、')}）` : '';
+    return `当前连接仅开放专用项目接口，通用列表${scopeText}已降级展示，空白项不代表无数据。`;
+  }
+
+  if (session.connected === false) {
+    const detail = sanitizeSessionError(session.error);
+    return detail
+      ? `本机工作台服务暂不可达（${detail}），当前列表可能不完整。`
+      : '本机工作台服务暂不可达，请重新连接本机工作台。';
+  }
+
+  if (labels.length > 0) {
+    if (allPermissionDenied) {
+      return `当前会话缺少读取权限，以下数据未加载：${labels.join('、')}（空白不代表无数据）。`;
+    }
+    return `部分后端数据读取失败（${labels.join('、')}），空白列表不代表无数据，可点击刷新重试。`;
+  }
+
+  const detail = sanitizeSessionError(session.error);
+  return detail
+    ? `后端返回部分降级状态（${detail}），空白列表不代表无数据。`
+    : '后端数据读取部分降级，空白列表不代表无数据，可点击刷新重试。';
 }
 
 function nextTheme(current: ThemeMode): ThemeMode {
@@ -76,16 +169,59 @@ function ensureNonEmptyWorkspace(ws: WorkspaceState): WorkspaceState {
   };
 }
 
-export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
+export function SessionDegradationBanner({
+  host,
+  session,
+  onRefresh,
+  onConnectLocal,
+  connectingLocal,
+}: {
+  host: 'penguin' | 'browser';
+  session: Record<string, unknown> | null | undefined;
+  onRefresh: () => void;
+  onConnectLocal?: () => void;
+  connectingLocal?: boolean;
+}): ReactElement | null {
+  const notice = describeSessionDegradation(session);
+  if (!notice) return null;
+  const recoverableLocal = isRecoverableLocalOffline(host, session);
+  return (
+    <div className="inline-banner inline-banner--warn" role="status">
+      <SvgIcon id="alert" size={14} />
+      <span>{notice}</span>
+      {recoverableLocal && onConnectLocal ? (
+        <button
+          type="button"
+          className="banner-retry"
+          disabled={connectingLocal}
+          onClick={onConnectLocal}
+        >
+          {connectingLocal ? '连接中…' : '连接本机工作台'}
+        </button>
+      ) : (
+        <button type="button" className="banner-retry" onClick={onRefresh}>
+          重试
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingLocal }: AppProps): ReactElement {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState('');
   const [modal, setModal] = useState<ModalId>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [systemQuiet, setSystemQuiet] = useState<boolean>(() => prefersReducedMotion());
+  const [narrow, setNarrow] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const collapsed = narrow ? !drawer : prefs.collapsed;
 
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -93,24 +229,35 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const compact = window.matchMedia('(max-width: 720px)');
+    const resize = () => {
+      setNarrow(compact.matches);
+      setDrawer(false);
+    };
     const update = (): void => setSystemQuiet(mql.matches);
     update();
+    resize();
     mql.addEventListener('change', update);
-    return () => mql.removeEventListener('change', update);
+    compact.addEventListener('change', resize);
+    return () => {
+      mql.removeEventListener('change', update);
+      compact.removeEventListener('change', resize);
+    };
   }, []);
 
   const quiet = prefs.reduced || systemQuiet;
 
   useEffect(() => {
     saveUiPrefs(prefs);
-    if (typeof document === 'undefined') return;
+    // Penguin owns the frame's root theme. The workbench has its own data-theme.
+    if (host === 'penguin' || typeof document === 'undefined') return;
     const attr = resolveThemeAttr(prefs.theme);
     if (attr) {
       document.documentElement.setAttribute('data-theme', attr);
     } else {
       document.documentElement.removeAttribute('data-theme');
     }
-  }, [prefs]);
+  }, [host, prefs]);
 
   useEffect(() => {
     if (!workspace) return;
@@ -118,9 +265,10 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
   }, [workspace]);
 
   const loadOverview = useCallback(
-    async (isInitial: boolean): Promise<void> => {
+    async (isInitial: boolean, scanSignal?: AbortSignal): Promise<Overview | undefined> => {
       abortRef.current?.abort();
       const controller = new AbortController();
+      const signal = scanSignal ? AbortSignal.any([scanSignal, controller.signal]) : controller.signal;
       abortRef.current = controller;
       const seq = ++reqSeqRef.current;
 
@@ -131,8 +279,8 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
       }
 
       try {
-        const next = await api<Overview>('/canvas/overview', undefined, controller.signal);
-        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+        const next = await api<Overview>('/canvas/overview', undefined, signal);
+        if (signal.aborted || seq !== reqSeqRef.current) return;
 
         setOverview(next);
         setWorkspace((prev) => {
@@ -143,8 +291,9 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
           return ensureNonEmptyWorkspace(reconcileOverview(base, next));
         });
         setError(null);
+        return next;
       } catch (err) {
-        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+        if (signal.aborted || seq !== reqSeqRef.current) return;
         const message = err instanceof Error ? err.message : '加载实验工作台失败';
         setError(message);
       } finally {
@@ -181,6 +330,8 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
     if (!workspace || !overview || !activeCanvas) return undefined;
     return resolveExperiment(workspace, overview, activeCanvas);
   }, [workspace, overview, activeCanvas]);
+  const discovery = useDiscovery(activeCanvas?.id, quiet);
+  const scanning = !!discovery.frame;
 
   const anyRunning = useMemo(() => {
     if (!overview) return false;
@@ -188,15 +339,24 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
   }, [overview]);
 
   useEffect(() => {
-    if (!anyRunning) return;
+    if (!anyRunning || scanning) return;
     const timer = window.setInterval(() => {
       void loadOverview(false);
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [anyRunning, loadOverview]);
+  }, [anyRunning, loadOverview, scanning]);
+
+  const handleOpenNode = useCallback((canvasId: string, node: NodeId | null): void => {
+    setWorkspace((prev) => (prev ? setCanvasOpenNode(prev, canvasId, node) : prev));
+    const previous = activeCanvas?.openNode;
+    if (!node && isDetailPage(previous)) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`#board [data-node="${previous}"]`)?.focus({ preventScroll: true }));
+    }
+  }, [activeCanvas?.openNode]);
 
   useEffect(() => {
     const onKeyDown = (ev: globalThis.KeyboardEvent): void => {
+      if ((activeCanvas?.openNode && !isDetailPage(activeCanvas.openNode)) || document.querySelector('dialog[open]')) return;
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         setModal((m) => (m === 'search' ? null : 'search'));
@@ -207,21 +367,14 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
           setModal(null);
           return;
         }
-        if (activeCanvas?.openNode) {
-          const targetCanvasId = activeCanvas.id;
-          setWorkspace((prev) =>
-            prev ? setCanvasOpenNode(prev, targetCanvasId, null) : prev,
-          );
-        }
+        if (ev.defaultPrevented || document.querySelector('dialog[open], [role="alertdialog"], [aria-modal="true"]')) return;
+        if (drawer) setDrawer(false);
+        else if (activeCanvas?.openNode) handleOpenNode(activeCanvas.id, null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modal, activeCanvas]);
-
-  const handleOpenNode = useCallback((canvasId: string, node: NodeId | null): void => {
-    setWorkspace((prev) => (prev ? setCanvasOpenNode(prev, canvasId, node) : prev));
-  }, []);
+  }, [modal, activeCanvas, drawer, handleOpenNode]);
 
   const handleSetDraft = useCallback((canvasId: string, nextDraft: Draft): void => {
     setWorkspace((prev) => (prev ? setCanvasDraft(prev, canvasId, nextDraft) : prev));
@@ -249,18 +402,8 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
   }, []);
 
   const handleOpenExperiment = useCallback((exp: Experiment): void => {
-    setWorkspace((prev) => {
-      if (!prev) return prev;
-      const existing = prev.items.find((c) => c.expId === exp.exp_id);
-      if (existing) {
-        const restored = existing.archived ? unarchiveCanvas(prev, existing.id) : prev;
-        return selectCanvas(restored, existing.id);
-      }
-      const created = addCanvas(prev);
-      const targetId = created.currentId;
-      if (!targetId) return created;
-      return bindCanvasExperiment(created, targetId, exp);
-    });
+    setDrawer(false);
+    setWorkspace(prev => prev ? openRunRecord(prev, exp) : prev);
   }, []);
 
   const themeAttr = resolveThemeAttr(prefs.theme);
@@ -274,7 +417,7 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
       >
         <SvgDefs />
         <div className="state-card">
-          <PenguinIcon size={28} />
+          <UepLogo size={32} />
           <strong>正在加载 UEP 实验工作台…</strong>
           <span>正在准备画布与环境连接状态</span>
         </div>
@@ -310,24 +453,109 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
   }
 
   const boundCanvasId = activeCanvas.id;
+  const { draft } = activeCanvas;
+  const states = computeNodeStates(activeCanvas, overview, activeExperiment);
+  const open = (node: NodeId | null) => {
+    if (node && states[node] === 'locked') return;
+    setScanError('');
+    handleOpenNode(boundCanvasId, node);
+  };
+  const finish = (next: Draft) => {
+    handleSetDraft(boundCanvasId, next);
+    open(null);
+  };
+  const failed = (err: Error) => setScanError(err.message || '操作失败，请重试。');
+  const scanSkills = () => {
+    if (scanning || activeExperiment) return;
+    open('agent');
+    void discovery.run('skill', async (signal, progress) => {
+      const next = await loadOverview(false, signal);
+      if (!next || next.namespace !== overview.namespace || next.session.connected === false) return;
+      const catalog = await syncGlobalSkills(api, next, signal, progress);
+      return { count: catalog.skills.length, reveal: () => {
+        finish(withCatalog(draft, catalog));
+        refresh();
+      } };
+    }).catch(failed);
+  };
+  const scanSessions = () => {
+    const source = draft.source;
+    if (scanning || !source || states.sessions === 'locked') return;
+    open('sessions');
+    void discovery.run('sessions', async signal => {
+      const sessionIndex = await sessionPage(api, source.source_id, 0, signal);
+      return { count: sessionIndex.items.length, reveal: () => {
+        handleSetDraft(boundCanvasId, { ...draft, sessionIndex });
+      } };
+    }).catch(failed);
+  };
+  const generateBench = () => {
+    if (scanning || activeExperiment || !draft.imported?.length || states.sessions === 'locked') return;
+    open('sessions');
+    void discovery.run('bench', async signal => {
+      const benchmark = await generateFromSessions(api, draft, signal);
+      return { count: (benchmark.diagnostic ?? 0) + (benchmark.holdout ?? 0), reveal: () => {
+        finish({ ...draft, benchmark });
+        refresh();
+      } };
+    }).catch(failed);
+  };
+  const expand = () => narrow ? setDrawer(true) : setPrefs(p => ({ ...p, collapsed: false }));
+  const collapse = () => narrow ? setDrawer(false) : setPrefs(p => ({ ...p, collapsed: true }));
+  const select = (id: string) => {
+    setDrawer(false);
+    setWorkspace(prev => prev ? selectCanvas(prev, id) : prev);
+  };
+  const create = () => {
+    setDrawer(false);
+    setWorkspace(prev => prev ? addCanvas(prev) : prev);
+  };
 
-  return (
+  const panel = activeCanvas.openNode && states[activeCanvas.openNode] !== 'locked' && (
+    <PanelHost
+      key={boundCanvasId}
+      Panel={Panel}
+      refreshError={error}
+      canvasName={activeCanvas.name}
+      api={api}
+      overview={overview}
+      canvasId={boundCanvasId}
+      node={activeCanvas.openNode}
+      draft={activeCanvas.draft}
+      setDraft={(nextDraft) => handleSetDraft(boundCanvasId, nextDraft)}
+      experiment={activeExperiment}
+      bind={(exp) => handleBindExperiment(boundCanvasId, exp)}
+      round={activeCanvas.round}
+      setRound={(round) => handleSetRound(boundCanvasId, round)}
+      open={open}
+      scanSkills={scanSkills}
+      scanSessions={scanSessions}
+      generateBench={generateBench}
+      scanError={scanError}
+      refresh={refresh}
+      refreshKey={refreshKey}
+    />
+  );
+  const detailPage = panel && isDetailPage(activeCanvas.openNode);
+
+  const desktop = (
     <div
       id="app"
-      className={`uep-root${prefs.collapsed ? ' collapsed' : ''}`}
+      className={`uep-root${collapsed ? ' collapsed' : ''}`}
       data-theme={themeAttr}
       data-motion={quiet ? 'quiet' : 'full'}
     >
       <SvgDefs />
 
-      {prefs.collapsed ? (
+      {drawer && <button type="button" className="drawer-veil" tabIndex={-1} aria-label="关闭侧边栏" onClick={collapse} />}
+      {collapsed ? (
         <CompactRail
           workspace={workspace}
           activeId={boundCanvasId}
           overview={overview}
-          onSelect={(id) => setWorkspace((prev) => (prev ? selectCanvas(prev, id) : prev))}
-          onCreate={() => setWorkspace((prev) => (prev ? addCanvas(prev) : prev))}
-          onExpand={() => setPrefs((p) => ({ ...p, collapsed: false }))}
+          onSelect={select}
+          onCreate={create}
+          onExpand={expand}
           onOpenModal={setModal}
         />
       ) : (
@@ -335,11 +563,12 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
           workspace={workspace}
           activeId={boundCanvasId}
           overview={overview}
-          onSelect={(id) => setWorkspace((prev) => (prev ? selectCanvas(prev, id) : prev))}
-          onCreate={() => setWorkspace((prev) => (prev ? addCanvas(prev) : prev))}
-          onDuplicate={(canvas) =>
-            setWorkspace((prev) => (prev ? addCanvas(prev, canvas) : prev))
-          }
+          onSelect={select}
+          onCreate={create}
+          onDuplicate={(canvas) => {
+            setDrawer(false);
+            setWorkspace((prev) => (prev ? addCanvas(prev, canvas) : prev));
+          }}
           onRename={(id, name) =>
             setWorkspace((prev) => (prev ? renameCanvas(prev, id, name) : prev))
           }
@@ -359,25 +588,29 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
             setDeleteTargetId(id);
             setModal('delete');
           }}
-          onCollapse={() => setPrefs((p) => ({ ...p, collapsed: true }))}
-          onOpenModal={setModal}
+          onCollapse={collapse}
+          onOpenModal={(id) => { setDrawer(false); setModal(id); }}
         />
       )}
 
-      <main id="main">
+      <main id="main" inert={drawer}>
         <Top
           canvas={activeCanvas}
           overview={overview}
           experiment={activeExperiment}
           host={host}
-          sidebarCollapsed={prefs.collapsed}
+          sidebarCollapsed={collapsed}
           refreshing={refreshing}
           theme={prefs.theme}
-          onExpandSidebar={() => setPrefs((p) => ({ ...p, collapsed: false }))}
+          onCreate={create}
+          onExpandSidebar={expand}
           onRenameCanvas={(name) =>
             setWorkspace((prev) => (prev ? renameCanvas(prev, boundCanvasId, name) : prev))
           }
-          onRefresh={refresh}
+          onRefresh={() => {
+            if (detailPage) setRefreshKey(key => key + 1);
+            refresh();
+          }}
           onOpenBrowser={openBrowser}
           onCycleTheme={() => setPrefs((p) => ({ ...p, theme: nextTheme(p.theme) }))}
           onOpenModal={setModal}
@@ -393,44 +626,42 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
           </div>
         )}
 
-        <section id="canvasArea" aria-label="七节点进化画布">
+        {!error && (
+          <SessionDegradationBanner
+            host={host}
+            session={overview.session}
+            onRefresh={refresh}
+            onConnectLocal={onConnectLocal}
+            connectingLocal={connectingLocal}
+          />
+        )}
+
+        {detailPage ? panel : <section id="canvasArea" aria-label="七节点进化画布">
           <Board
             canvas={activeCanvas}
             overview={overview}
             experiment={activeExperiment}
             onCameraChange={(camera) => handleCameraChange(boundCanvasId, camera)}
-            open={(node) => handleOpenNode(boundCanvasId, node)}
+            open={(node, action) => {
+              if (scanning || states[node] === 'locked') return;
+              if (node === 'agent' && !activeExperiment && !draft.source && overview.sources.length) return scanSkills();
+              if (node === 'sessions') {
+                if (!draft.imported?.length) return draft.sessionIndex ? open(node) : scanSessions();
+                if (action && !draft.benchmark && !generationIssue(draft)) return generateBench();
+              }
+              open(node);
+            }}
             quiet={quiet}
           />
-        </section>
+        </section>}
       </main>
 
-      {activeCanvas.openNode && (
-        <PanelHost
-          Panel={Panel}
-          canvasName={activeCanvas.name}
-          host={host}
-          openBrowser={openBrowser}
-          api={api}
-          overview={overview}
-          canvasId={boundCanvasId}
-          node={activeCanvas.openNode}
-          draft={activeCanvas.draft}
-          setDraft={(nextDraft) => handleSetDraft(boundCanvasId, nextDraft)}
-          experiment={activeExperiment}
-          bind={(exp) => handleBindExperiment(boundCanvasId, exp)}
-          round={activeCanvas.round}
-          setRound={(round) => handleSetRound(boundCanvasId, round)}
-          open={(node) => handleOpenNode(boundCanvasId, node)}
-          refresh={refresh}
-        />
-      )}
+      {!detailPage && panel}
 
       <Overlay
         modal={modal}
         workspace={workspace}
         overview={overview}
-        host={host}
         theme={prefs.theme}
         quiet={quiet}
         deleteTargetId={deleteTargetId}
@@ -444,19 +675,23 @@ export function App({ api, host, Panel, openBrowser }: AppProps): ReactElement {
         onUnarchiveCanvas={(id) =>
           setWorkspace((prev) => (prev ? unarchiveCanvas(prev, id) : prev))
         }
+        onRequestDelete={(id) => {
+          setDeleteTargetId(id);
+          setModal('delete');
+        }}
         onDeleteCanvas={(id) =>
           setWorkspace((prev) =>
             prev ? ensureNonEmptyWorkspace(removeLocalCanvas(prev, id)) : prev,
           )
         }
         onOpenExperiment={handleOpenExperiment}
-        onOpenNode={(node) => handleOpenNode(boundCanvasId, node)}
-        onOpenBrowser={openBrowser}
+        onOpenNode={open}
         onChangeTheme={(theme) => setPrefs((p) => ({ ...p, theme }))}
         onChangeQuiet={(nextQuiet) => setPrefs((p) => ({ ...p, reduced: nextQuiet }))}
       />
     </div>
   );
+  return <DiscoveryContext.Provider value={discovery}>{desktop}</DiscoveryContext.Provider>;
 }
 
 export default App;
