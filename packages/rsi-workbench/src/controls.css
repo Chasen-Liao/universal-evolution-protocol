@@ -45,7 +45,11 @@
 }
 .desktop-tools .quiet-link:hover:enabled { color: var(--ink); background: var(--tint); }
 .source-row { padding: 9px 0; border-bottom: 1px solid var(--line); }
-.source-row > span { font-size: 12px; color: var(--sub); flex: none; }
+.desktop-tools button.source-row { display: flex; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.desktop-tools button.source-row[aria-pressed="true"] { background: var(--apricot); border-color: var(--signal-border); color: var(--hot); }
+.source-row > span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); flex: none; }
+.desktop-tools .seg-group { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
+.desktop-tools .seg-btn { text-align: center; padding: 0 10px; }
 .extra-sources button { margin-top: 8px; width: 100%; }
 .extra-sources summary, .scan-issues { font-size: 13px; color: var(--sub); }
 .scan-issues summary { color: var(--hot); }

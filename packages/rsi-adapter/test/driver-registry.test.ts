@@ -26,8 +26,11 @@ describe("driver registry", () => {
     for (const name of HARNESS_DRIVER_NAMES) expect(assertImplementedDriver(name)).toBe(name);
   });
 
-  it("selects Codex when it is present and Penguin otherwise", () => {
+  it("selects Codex when it is present, then Claude Code, and Penguin otherwise", () => {
     expect(resolveAutoDriver(true)).toBe("codex");
+    expect(resolveAutoDriver(true, true)).toBe("codex");
+    expect(resolveAutoDriver(false, true)).toBe("claude_code");
+    expect(resolveAutoDriver(false, false)).toBe("penguin");
     expect(resolveAutoDriver(false)).toBe("penguin");
   });
 });
