@@ -13,9 +13,16 @@ export default function Panel(p: PanelProps) {
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
   if (p.node === 'engine' && !p.experiment && (!p.draft.target || !p.draft.benchmark)) {
+    const missingNode = !p.draft.source ? 'agent' : !p.draft.target ? 'skill' : 'sessions';
+    const missingLabel = !p.draft.source
+      ? '前往连接 Agent'
+      : !p.draft.target
+        ? '前往选择优化目标'
+        : '前往准备测试题库';
     return <section className="desktop-tools">
       <h2>自进化引擎暂不可用</h2>
       <p>{!p.draft.target ? '请先连接 Agent 并选择优化目标。' : '请先从历史会话生成题库。'}</p>
+      <button type="button" className="primary" onClick={() => p.open(missingNode)}>{missingLabel}</button>
     </section>;
   }
   if (p.node === 'engine') return <Engine key={key} {...p}/>;
@@ -65,8 +72,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
     finally { if (!task.signal.aborted) { controller.current = null; setBusy(false); } }
   };
 
-  // Non-global sources stay explicit, outside the default discovery route.
-  function previewOther(source: Source) {
+  function previewExplicitProjectSource(source: Source) {
     void query(async signal => {
       const result = await api<{targets: Target[]}>(`/sources/${encodeURIComponent(source.source_id)}/targets/preview`, {kind:'skill', include_sections:true}, signal);
       if (!signal.aborted) browse({ source, targets: result.targets.filter(t =>
@@ -183,7 +189,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
         <summary>其他已授权来源</summary>
         <small>仅在你点击时读取该来源的全部授权目录，包括项目 Skills。</small>
         {overview.sources.filter(s => ['codex', 'claude_code'].includes(s.driver)).map(s =>
-          <button key={s.source_id} disabled={busy} onClick={() => previewOther(s)}>{s.name}</button>)}
+          <button key={s.source_id} disabled={busy} onClick={() => previewExplicitProjectSource(s)}>{s.name}</button>)}
         {host === 'penguin' && <button disabled={busy} onClick={() => void query(async signal => {
           const result = await api<{cancelled: boolean}>('/workspaces/choose', {}, signal);
           if (!signal.aborted && !result.cancelled) refresh();

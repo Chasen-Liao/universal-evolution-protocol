@@ -48,9 +48,7 @@ async function copyText(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch {
-    // Clipboard unavailable in restricted context.
-  }
+  } catch {}
   return false;
 }
 
@@ -90,8 +88,6 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
   const [errorKind, setErrorKind] = useState<'readonly' | 'confirm'>('readonly');
   const [busy, setBusy] = useState('');
-
-  // Penguin extraction state
   const [extractBenchId, setExtractBenchId] = useState(() => draft.pendingBenchmarkId ?? '');
   const [materializeFailures, setMaterializeFailures] = useState<MaterializeFailure[]>([]);
   const [materializedRows, setMaterializedRows] = useState<SessionItem[]>([]);

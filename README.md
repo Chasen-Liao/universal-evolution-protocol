@@ -100,7 +100,7 @@ Use `node packages/rsi-stack/dist/bin.js benchmark import benchmarks/public/demo
 | `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | Protocol types, RFC 8785 JCS, domain-separated hashes, 8-step Proof verifier |
 | `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Shared Docker `codex exec` eval cell helpers |
 | `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server` (`penguin-rsi-server`), `/v1/traces/push`, `/admin/v1/*`, `/console/v1/*` |
-| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 adapter (`penguin-rsi-adapter`), Penguin + Codex drivers, Skill writeback engine |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 adapter (`penguin-rsi-adapter`), Codex, Claude Code, OpenCode, and Penguin drivers, Skill writeback engine |
 | `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI: `up` / `status` / `down` / `benchmark import` |
 | `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness plugin: `penguin rsi`, workbench UI, agent skill |
 

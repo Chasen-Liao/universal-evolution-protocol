@@ -51,6 +51,7 @@ import {
   type BenchmarkPollController,
 } from './penguinDispatch.js';
 import AskPenguinHelp from './AskPenguinHelp.js';
+import { dismissGuide, guideDismissed, nextGuideAction, shouldAutoShowGuide, type GuideAction } from './guide.js';
 import './style.css';
 
 export interface AppProps {
@@ -256,6 +257,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const pollRef = useRef<BenchmarkPollController | null>(null);
+  const guideCheckedRef = useRef(false);
   const overviewRef = useRef<Overview | null>(null);
   const workspaceRef = useRef<WorkspaceState | null>(null);
   overviewRef.current = overview;
@@ -288,7 +290,6 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
 
   useEffect(() => {
     saveUiPrefs(prefs);
-    // Penguin owns the frame's root theme. The workbench has its own data-theme.
     if (host === 'penguin' || typeof document === 'undefined') return;
     const attr = resolveThemeAttr(prefs.theme);
     if (attr) {
@@ -369,6 +370,20 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     if (!workspace || !overview || !activeCanvas) return undefined;
     return resolveExperiment(workspace, overview, activeCanvas);
   }, [workspace, overview, activeCanvas]);
+
+  useEffect(() => {
+    if (!overview || !workspace || !activeCanvas || guideCheckedRef.current) return;
+    guideCheckedRef.current = true;
+    if (shouldAutoShowGuide({
+      dismissed: guideDismissed(),
+      draft: activeCanvas.draft,
+      openNode: activeCanvas.openNode,
+      hasExperiment: Boolean(activeExperiment),
+    })) {
+      setModal((current) => current ?? 'guide');
+    }
+  }, [overview, workspace, activeCanvas, activeExperiment]);
+
   const discovery = useDiscovery(activeCanvas?.id, quiet);
   const scanning = !!discovery.frame;
 
@@ -403,6 +418,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       }
       if (ev.key === 'Escape') {
         if (modal) {
+          if (modal === 'guide') dismissGuide();
           setModal(null);
           return;
         }
@@ -645,6 +661,15 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     setDrawer(false);
     setWorkspace(prev => prev ? addCanvas(prev) : prev);
   };
+  const startGuide = (override?: GuideAction) => {
+    dismissGuide();
+    setModal(null);
+    if (!overview || !workspace || !activeCanvas) return;
+    const action = override ?? nextGuideAction(activeCanvas.draft, overview, activeExperiment);
+    if (action.type === 'scanSkills') scanSkills();
+    else if (action.type === 'scanSessions') scanSessions();
+    else open(action.node);
+  };
 
   const panel = activeCanvas.openNode &&
     (states[activeCanvas.openNode] !== 'locked' || canOpenNoticeBench(activeCanvas.openNode)) && (
@@ -850,9 +875,11 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             : undefined
         }
         onClose={() => {
+          if (modal === 'guide') dismissGuide();
           setModal(null);
           setDeleteTargetId(null);
         }}
+        onStartGuide={startGuide}
         onSelectCanvas={(id) =>
           setWorkspace((prev) => (prev ? selectCanvas(prev, id) : prev))
         }
