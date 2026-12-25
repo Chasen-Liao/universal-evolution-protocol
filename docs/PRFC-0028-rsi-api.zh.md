@@ -327,13 +327,13 @@ Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_A
 
 ### 多系统 Adapter 边界、部署拓扑与首轮验证契约
 
-内置驱动为 Codex CLI 和 Penguin。Claude Code 和 OpenCode 是适配设计示例。自定义来源可用[只读 SDK](../examples/trace-adapter/) 实现会话发现和读取。下表中的 Codex 版本对应首轮验证。
+内置驱动为 Codex、Claude Code、OpenCode 和 Penguin。自定义来源使用[只读 SDK](../examples/trace-adapter/) 做会话发现和读取。下表中的 Codex 版本对应首轮验证。
 
 | 外部 Harness | Hook 流派 | 会话读取路径 | 核心适配约束 |
 |---|---|---|---|
 | **Codex CLI**（`0.172.0`） | Command（`hooks.json`） | 优先 App Server JSON-RPC（`thread/read`、`thread/turns/list` 设 `itemsView: "full"` 与 `sortDirection: "asc"`、`sourceKinds`）；transcript 回退 | 19 种 `ThreadItem` 逐项映射 AMSP 或记入 `omitted_items` 诊断日志；新改 Hook 进 `pending_trust` 须 `/hooks` 放行；`Stop` 为 turn 级而 `SessionEnd` 仅主线程 |
 | **Claude Code** | Command（`settings.json`） | 原生 transcript / 会话存储 | 严禁返回 `exit 2`（阻断执行）；企业 `allowManagedHooksOnly` 返回 `403 hook_write_denied` |
-| **OpenCode** | 进程内 JS/TS 插件 | 插件事件流写入本地缓冲 | 无子进程开销；保持空 `stdout` 且不改变 Agent 行为 |
+| **OpenCode** | 无 Hook（`hooks.install: false`） | SQLite `opencode.db` | 从 `opencode.db` 读取并归一化，`traces.source_replay: false`、`harness_type: "opencode"`，不安装会话结束 Hook |
 | **通用 HTTP Adapter** | 按 `capabilities` 可选 | 实现 `/v1` | 必须保证稳定 `source_id`、五域可见性与幂等语义 |
 | **Penguin（原生）** | 无 Hook | 直读原生 AMSP 记录 | `normalization: "native"`、`harness_type: "penguin"`，不伪造 `pending_trust` |
 

@@ -327,13 +327,13 @@ All error responses use `{error: {code, message, phase, retryable, repair_hint, 
 
 ### Multi-harness adapters, deployment topologies, and first-round validation
 
-Built-in drivers are Codex CLI and Penguin. Claude Code and OpenCode are design examples. Custom sources can use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
+Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. Custom sources use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
 
 | Harness | Hook style | Session read path | Core adaptation constraints |
 |---|---|---|---|
 | **Codex CLI** (`0.172.0`) | Command (`hooks.json`) | App Server JSON-RPC (`thread/read`, `thread/turns/list` with `itemsView: "full"`, `sortDirection: "asc"`, `sourceKinds`); transcript fallback | Maps 19 `ThreadItem` variants to AMSP records or `omitted_items` diagnostics; new/modified hooks enter `pending_trust` until `/hooks` approval; `Stop` is turn-level while `SessionEnd` is main-thread only |
 | **Claude Code** | Command (`settings.json`) | Native transcript / session store | Never exit `2` (blocks host execution); return `403 hook_write_denied` under `allowManagedHooksOnly` |
-| **OpenCode** | In-process JS/TS plugin | Plugin event stream to local buffer | Zero subprocess overhead; empty `stdout`, no behavior modification |
+| **OpenCode** | No hooks (`hooks.install: false`) | SQLite `opencode.db` | Reads and normalizes `opencode.db` with `traces.source_replay: false` and `harness_type: "opencode"`; no session-end hook installer |
 | **Generic HTTP** | Optional per `capabilities` | `/v1` endpoints | Must uphold stable `source_id`, five-domain visibility, and idempotency |
 | **Penguin (native)** | No hooks | Direct AMSP records | `normalization: "native"`, `harness_type: "penguin"`; never fabricates `pending_trust` |
 

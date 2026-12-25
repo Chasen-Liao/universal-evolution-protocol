@@ -6,6 +6,7 @@
 
 - [UEP 独立协议栈与兼容性](docs/rsi/protocol-stack.zh.md) · [第三方只读 Adapter 示例](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [本机项目看板](docs/rsi/project-workbench.zh.md)
 - **协议规范**：[PRFC-0028：RSI API（中文版）](docs/PRFC-0028-rsi-api.zh.md) · [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md)
+- **API 参考**：[RSI API v1（中文）](docs/rsi/rsi-api.zh.md) · [RSI API v1 (English)](docs/rsi/rsi-api.md)
 - **交互式协议展示页**：[https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/)（源码位于 [`landing/`](landing/)）
 - **相关生态**：[PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
 - **实现参考**：[独立 Codex CLI Adapter](examples/codex-cli-adapter/)包含可运行的契约检查和与 PRFC 的接口差异说明。
