@@ -56,7 +56,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 未知的 `/v1` 方法或路径返回 `404`，错误码为 `invalid_request`。
 - 来源未提供的能力返回 `501 unsupported_capability`。
 
-公开的 `TracesPullRequest` 字段是 `agent_id`、`session_id` 和 `include_raw_path`。Adapter 还接受查询参数 `preview`。该键是 Adapter 本地扩展，不是公开请求字段。出现 `preview` 时取值必须是 `1` 或 `true`。来源必须设置 `supportsPreviewPull`。否则 Adapter 返回 `501 unsupported_capability`。
+公开的 `TracesPullRequest` 字段是 `agent_id`、`session_id` 和 `include_raw_path`。Adapter 还接受查询参数 `preview`。该键是 Adapter 本地扩展，不是公开请求字段。出现 `preview` 时，除 `1` 或 `true` 以外的任何取值都返回 `400 invalid_request`。若来源未设置 `supportsPreviewPull`，Adapter 返回 `501 unsupported_capability`。
 
 ## 发现
 
@@ -96,7 +96,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填查询字段是 `cwd`、`range`、`session_id`
 - 可选查询字段是 `page`
 - 成功状态是 `200`，正文为 `ProjectExcerptsResponse`
-- 常见错误包括 `400 invalid_request`、`403 permission_denied`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`403 permission_denied`、`404 session_not_found`、`413 payload_too_large`、`501 unsupported_capability`
 
 ## 轨迹
 
@@ -140,7 +140,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## Skill
 
-`skills.pull` 和 `skills.push` 在 Adapter 未绑定 Agent 时需要 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。`skills.rollback` 可以省略 `agent_id`，此时使用备份上记录的 Agent。提供的 `agent_id` 与该备份不一致时返回 `404 backup_not_found`。
+`skills.pull` 和 `skills.push` 在 Adapter 未绑定 Agent 时需要 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。`skills.rollback` 可以省略 `agent_id`：已绑定的 Adapter 使用其绑定的 Agent（若备份属于其他 Agent 则返回 `404 backup_not_found`），未绑定时回退到备份上记录的 Agent。提供 `agent_id` 时，驱动会先于备份查询做校验，无效或未授权的 `agent_id` 返回 `400 invalid_request` 或 `403 permission_denied`；有效但与备份不匹配的 `agent_id` 返回 `404 backup_not_found`。
 
 ### `skills.pull`
 
@@ -198,7 +198,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填路径字段是 `target_id`
 - 可选查询字段是 `agent_id`、`scope`
 - 成功状态是 `200`，正文为 `TargetsPullResponse`
-- 常见错误包括 `404 target_not_found`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`404 target_not_found`、`501 unsupported_capability`
 
 ### `targets.push`
 
@@ -208,7 +208,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填正文字段是 `request_id`、`candidate`、`verification`
 - 可选正文字段是 `agent_id`、`scope`、`grant_ref`、`dry_run`
 - 成功状态是 `200`，正文为 `TargetsPushResponse`
-- 常见错误包括 `403 permission_denied`、`409 binding_conflict`、`409 request_id_conflict`、`410 ref_expired`、`413 skill_too_large`、`422 verification_gate_failed`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`403 permission_denied`、`403 target_write_denied`、`404 target_not_found`、`409 binding_conflict`、`409 request_id_conflict`、`410 ref_expired`、`413 skill_too_large`、`422 verification_gate_failed`、`501 unsupported_capability`
 
 `candidate` 是 `CandidateBinding`。`verification` 是 `ProofRef`。`grant_ref` 是可选的 `PublishGrant`。正文上限为 20 MB。非默认 `scope` 要求 `targets:write`。
 
@@ -220,7 +220,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填正文字段是 `request_id`、`binding_id`、`expected_current`、`restore_ref`、`reason`
 - 可选正文字段是 `agent_id`、`scope`、`grant_ref`
 - 成功状态是 `200`，正文为 `TargetsRollbackResponse`
-- 常见错误包括 `403 permission_denied`、`409 binding_conflict`、`409 request_id_conflict`、`410 ref_expired`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`403 permission_denied`、`403 target_write_denied`、`404 backup_not_found`、`409 binding_conflict`、`409 request_id_conflict`、`410 ref_expired`、`422 verification_gate_failed`、`500 rollback_failed`、`501 unsupported_capability`
 
 `expected_current` 是 `BindingVersion`。
 
@@ -234,9 +234,9 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填正文字段是 `hook_id`、`event`、`delivery`
 - 可选正文字段是 `dry_run`
 - 成功状态是 `200`，正文为 `HookInstallResponse`
-- 常见错误包括 `400 invalid_request`、`403 hook_write_denied`、`409 hook_trust_pending`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`403 hook_write_denied`、`500 hook_config_corrupted`、`501 unsupported_capability`
 
-`event` 为 `Stop` 或 `SessionEnd`。`delivery.mode` 为 `local_buffer` 或 `native_log`。当前 Adapter 只实现 `local_buffer`。`native_log` 返回 `400 invalid_request`。当 `traces.source_replay` 为 false 时，安装要求 `local_buffer`。
+`event` 为 `Stop` 或 `SessionEnd`。`delivery.mode` 为 `local_buffer` 或 `native_log`。当前 Adapter 只实现 `local_buffer`。`native_log` 返回 `400 invalid_request`。当 `traces.source_replay` 为 false 时，安装要求 `local_buffer`。`409 hook_trust_pending` 为协议保留错误码；当前 Adapter 改为返回 `200` 并在正文中标记 `hook.status: "pending_trust"`。
 
 ### `hooks.status`
 
@@ -246,7 +246,9 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填字段为无
 - 可选查询字段是 `hook_id`
 - 成功状态是 `200`，正文为 `HookStatusResponse`
-- 常见错误包括 `501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`404 hook_not_found`、`501 unsupported_capability`
+
+当宿主 Hook 配置文件不可读或损坏时，当前 Adapter 会返回 `200` 并在相应 Hook 项上标记 `status: "broken"`，而不是返回 `500 hook_config_corrupted`。
 
 ### `hooks.uninstall`
 
@@ -256,7 +258,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填路径字段是 `hook_id`
 - 可选查询字段是 `purge_buffer`
 - 成功状态是 `200`，正文为 `HookUninstallResponse`
-- 常见错误包括 `400 invalid_request`、`404 hook_not_found`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`403 hook_write_denied`、`404 hook_not_found`、`500 hook_config_corrupted`、`501 unsupported_capability`
 
 `purge_buffer` 默认为 false。非空正文返回 `400 invalid_request`。Adapter 要求调用方使用 `purge_buffer` 查询参数。
 

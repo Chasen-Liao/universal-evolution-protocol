@@ -56,7 +56,7 @@ The catalog lists 18 operations. Paths in the table are relative to `/v1`. Any o
 - An unknown `/v1` method or path returns `404` with code `invalid_request`.
 - A capability the source does not offer returns `501 unsupported_capability`.
 
-Public `TracesPullRequest` fields are `agent_id`, `session_id`, and `include_raw_path`. The adapter also accepts query `preview`. That key is an adapter-local extension. It is not a public request field. When `preview` is present it must be `1` or `true`. The source must set `supportsPreviewPull`. Otherwise the adapter returns `501 unsupported_capability`.
+Public `TracesPullRequest` fields are `agent_id`, `session_id`, and `include_raw_path`. The adapter also accepts query `preview`. That key is an adapter-local extension. It is not a public request field. When `preview` is present, any value other than `1` or `true` returns `400 invalid_request`. If the source does not set `supportsPreviewPull`, the adapter returns `501 unsupported_capability`.
 
 ## Discovery
 
@@ -96,7 +96,7 @@ Read this operation before calling optional families. Ignore unknown `extensions
 - Required query fields are `cwd`, `range`, `session_id`
 - Optional query fields are `page`
 - Success is `200` with `ProjectExcerptsResponse`
-- Notable errors are `400 invalid_request`, `403 permission_denied`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `403 permission_denied`, `404 session_not_found`, `413 payload_too_large`, `501 unsupported_capability`
 
 ## Traces
 
@@ -140,7 +140,7 @@ Omitted `page` defaults to `1`. Omitted `page_size` defaults to `50`. Advance wh
 
 ## Skills
 
-`skills.pull` and `skills.push` need `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`. `skills.rollback` may omit `agent_id` and then uses the agent stored on the backup. A supplied `agent_id` that does not match that backup returns `404 backup_not_found`.
+`skills.pull` and `skills.push` need `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`. `skills.rollback` may omit `agent_id`: a bound adapter uses its bound agent (returning `404 backup_not_found` if the backup belongs to another agent), while an unbound adapter falls back to the agent stored on the backup. A supplied `agent_id` is validated by the driver before backup lookup, so an invalid or unauthorized `agent_id` returns `400 invalid_request` or `403 permission_denied`; a valid `agent_id` that does not match the backup returns `404 backup_not_found`.
 
 ### `skills.pull`
 
@@ -198,7 +198,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required path field is `target_id`
 - Optional query fields are `agent_id`, `scope`
 - Success is `200` with `TargetsPullResponse`
-- Notable errors are `404 target_not_found`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `404 target_not_found`, `501 unsupported_capability`
 
 ### `targets.push`
 
@@ -208,7 +208,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required body fields are `request_id`, `candidate`, `verification`
 - Optional body fields are `agent_id`, `scope`, `grant_ref`, `dry_run`
 - Success is `200` with `TargetsPushResponse`
-- Notable errors are `403 permission_denied`, `409 binding_conflict`, `409 request_id_conflict`, `410 ref_expired`, `413 skill_too_large`, `422 verification_gate_failed`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `403 permission_denied`, `403 target_write_denied`, `404 target_not_found`, `409 binding_conflict`, `409 request_id_conflict`, `410 ref_expired`, `413 skill_too_large`, `422 verification_gate_failed`, `501 unsupported_capability`
 
 `candidate` is a `CandidateBinding`. `verification` is a `ProofRef`. `grant_ref` is an optional `PublishGrant`. The body limit is 20 MB. A non-default `scope` requires `targets:write`.
 
@@ -220,7 +220,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required body fields are `request_id`, `binding_id`, `expected_current`, `restore_ref`, `reason`
 - Optional body fields are `agent_id`, `scope`, `grant_ref`
 - Success is `200` with `TargetsRollbackResponse`
-- Notable errors are `403 permission_denied`, `409 binding_conflict`, `409 request_id_conflict`, `410 ref_expired`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `403 permission_denied`, `403 target_write_denied`, `404 backup_not_found`, `409 binding_conflict`, `409 request_id_conflict`, `410 ref_expired`, `422 verification_gate_failed`, `500 rollback_failed`, `501 unsupported_capability`
 
 `expected_current` is a `BindingVersion`.
 
@@ -234,9 +234,9 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required body fields are `hook_id`, `event`, `delivery`
 - Optional body fields are `dry_run`
 - Success is `200` with `HookInstallResponse`
-- Notable errors are `400 invalid_request`, `403 hook_write_denied`, `409 hook_trust_pending`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `403 hook_write_denied`, `500 hook_config_corrupted`, `501 unsupported_capability`
 
-`event` is `Stop` or `SessionEnd`. `delivery.mode` is `local_buffer` or `native_log`. Current adapters implement `local_buffer` only. `native_log` returns `400 invalid_request`. When `traces.source_replay` is false, install requires `local_buffer`.
+`event` is `Stop` or `SessionEnd`. `delivery.mode` is `local_buffer` or `native_log`. Current adapters implement `local_buffer` only. `native_log` returns `400 invalid_request`. When `traces.source_replay` is false, install requires `local_buffer`. `409 hook_trust_pending` is reserved in the protocol; current adapters return `200` with `hook.status: "pending_trust"` instead.
 
 ### `hooks.status`
 
@@ -246,7 +246,9 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required fields are none
 - Optional query fields are `hook_id`
 - Success is `200` with `HookStatusResponse`
-- Notable errors are `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `404 hook_not_found`, `501 unsupported_capability`
+
+When the host hook configuration file is unreadable or corrupted, current adapters return `200` with `status: "broken"` on the reported hooks instead of `500 hook_config_corrupted`.
 
 ### `hooks.uninstall`
 
@@ -256,7 +258,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required path field is `hook_id`
 - Optional query fields are `purge_buffer`
 - Success is `200` with `HookUninstallResponse`
-- Notable errors are `400 invalid_request`, `404 hook_not_found`, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `403 hook_write_denied`, `404 hook_not_found`, `500 hook_config_corrupted`, `501 unsupported_capability`
 
 `purge_buffer` defaults to false. A non-empty body returns `400 invalid_request`. The adapter tells the caller to use the `purge_buffer` query parameter.
 
