@@ -43,7 +43,7 @@ import { Board } from './board.js';
 import { CompactRail, Overlay, Side, Top, type ModalId } from './sidebar.js';
 import { isDetailPage, PanelHost } from './canvasPanel.js';
 import { DiscoveryContext, useDiscovery } from './discovery.js';
-import { syncGlobalSkills, withCatalog } from './skillCatalog.js';
+import { selectSource, syncGlobalSkills, withCatalog } from './skillCatalog.js';
 import { generateFromSessions, generationIssue, sessionPage } from './sessionTasks.js';
 import {
   buildExtractContextSignature,
@@ -508,9 +508,19 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const canOpenNoticeBench = (node: NodeId | null) =>
     node === 'bench' && Boolean(draft.pendingNoticeBenchmark);
   const open = (node: NodeId | null) => {
-    if (node && states[node] === 'locked' && !canOpenNoticeBench(node)) return;
     setScanError('');
-    handleOpenNode(boundCanvasId, node);
+    setWorkspace((prev) => {
+      if (!prev) return prev;
+      const current = prev.items.find((c) => c.id === boundCanvasId);
+      if (node && current && computeNodeStates(current, overview, activeExperiment)[node] === 'locked' && !canOpenNoticeBench(node)) {
+        return prev;
+      }
+      return setCanvasOpenNode(prev, boundCanvasId, node);
+    });
+    const previous = activeCanvas?.openNode;
+    if (!node && isDetailPage(previous)) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`#board [data-node="${previous}"]`)?.focus({ preventScroll: true }));
+    }
   };
   const startPollingForCanvas = (benchmarkId: string, contextSignature: string) => {
     const targetCanvasId = boundCanvasId;
@@ -590,13 +600,15 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const failed = (err: Error) => setScanError(err.message || '操作失败，请重试。');
   const scanSkills = () => {
     if (scanning || activeExperiment) return;
+    const fromSkill = activeCanvas.openNode === 'skill';
     open('agent');
     void discovery.run('skill', async (signal, progress) => {
       const next = await loadOverview(false, signal);
       if (!next || next.namespace !== overview.namespace || next.session.connected === false) return;
       const catalog = await syncGlobalSkills(api, next, signal, progress);
       return { count: catalog.skills.length, reveal: () => {
-        finish(withCatalog(draft, catalog));
+        handleSetDraft(boundCanvasId, withCatalog(draft, catalog));
+        handleOpenNode(boundCanvasId, fromSkill ? 'skill' : 'agent');
         refresh();
       } };
     }).catch(failed);
@@ -828,6 +840,15 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         theme={prefs.theme}
         quiet={quiet}
         deleteTargetId={deleteTargetId}
+        activeSourceId={draft.source?.source_id}
+        onSelectSource={
+          !activeExperiment
+            ? (source) => {
+                handleSetDraft(boundCanvasId, selectSource(draft, source));
+                handleOpenNode(boundCanvasId, 'skill');
+              }
+            : undefined
+        }
         onClose={() => {
           setModal(null);
           setDeleteTargetId(null);

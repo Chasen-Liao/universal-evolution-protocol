@@ -240,6 +240,7 @@ function mapSources(
   payload: unknown,
   projectId: string | undefined,
   agentId: string | null,
+  activeLocalSourceIds?: ReadonlySet<string> | null,
 ): OverviewSource[] {
   if (!isPlainObject(payload) || !Array.isArray(payload.sources)) return [];
   const seen = new Set<string>();
@@ -248,6 +249,13 @@ function mapSources(
     if (!isPlainObject(item)) continue;
     const sourceId = nonEmptyString(item.source_id);
     if (!sourceId || seen.has(sourceId)) continue;
+    if (
+      activeLocalSourceIds &&
+      /^(?:codex|claude_code|penguin|opencode|custom)-local$/.test(sourceId) &&
+      !activeLocalSourceIds.has(sourceId)
+    ) {
+      continue;
+    }
     const itemProjectId = nonEmptyString(item.project_id);
     if (projectId && itemProjectId && itemProjectId !== projectId) continue;
     const itemAgentId = nonEmptyString(item.agent_id);
@@ -409,6 +417,7 @@ export async function buildCanvasOverview(opts: {
   hostKind: OverviewHostKind;
   callL3Read: CallL3Read;
   timeoutMs?: number;
+  activeLocalSourceIds?: ReadonlySet<string> | null;
 }): Promise<WorkbenchResponse> {
   const { resolved, hostKind, callL3Read } = opts;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -562,7 +571,7 @@ export async function buildCanvasOverview(opts: {
       projectInterfaceOnly =
         recordDegraded(degradedResources, "sources", sourcesOutcome) || projectInterfaceOnly;
     } else {
-      sources = mapSources(sourcesOutcome.payload, projectId, agentId);
+      sources = mapSources(sourcesOutcome.payload, projectId, agentId, opts.activeLocalSourceIds);
     }
 
     if (!benchmarksOk) {

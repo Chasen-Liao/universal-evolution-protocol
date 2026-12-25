@@ -9,7 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
 } from 'react';
-import type { Experiment, NodeId, Overview } from './contract.js';
+import type { Experiment, NodeId, Overview, Source } from './contract.js';
 import {
   completionRatio,
   isRunningStatus,
@@ -22,7 +22,7 @@ import {
 } from './canvasState.js';
 import { Glyph, UepLogo, SvgIcon } from './boardIcons.js';
 import { Thumbnail } from './board.js';
-import { driverName, targetLabel } from './skillCatalog.js';
+import { driverName, globalSources, targetLabel } from './skillCatalog.js';
 import { DiscoveryContext } from './discovery.js';
 
 export type ModalId =
@@ -698,6 +698,8 @@ export interface OverlayProps {
   onOpenNode: (node: NodeId) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeQuiet: (quiet: boolean) => void;
+  activeSourceId?: string;
+  onSelectSource?: (source: Source) => void;
 }
 
 export function Overlay({
@@ -716,6 +718,8 @@ export function Overlay({
   onOpenNode,
   onChangeTheme,
   onChangeQuiet,
+  activeSourceId,
+  onSelectSource,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -920,14 +924,35 @@ export function Overlay({
                   </div>
                 ) : (
                   <div className="modal-list">
-                    {overview.sources.map((s) => (
-                      <div key={s.source_id} className="modal-row static">
-                        <div>
-                          <strong>{driverName(s)}</strong>
-                          <span>{s.global_skills ? '全局 Skills' : s.name}</span>
+                    {overview.sources.map((s) => {
+                      const isActive = s.source_id === activeSourceId;
+                      const canConnect = Boolean(onSelectSource) && globalSources(overview).some((g) => g.source_id === s.source_id);
+                      return (
+                        <div key={s.source_id} className="modal-row static">
+                          <div>
+                            <strong>{driverName(s)}</strong>
+                            <span>
+                              {[s.global_skills ? '全局 Skills' : s.name, isActive && '当前已连接']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          </div>
+                          {canConnect && (
+                            <button
+                              type="button"
+                              className="top-btn"
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                onSelectSource?.(s);
+                                onClose();
+                              }}
+                            >
+                              {isActive ? '已连接' : '连接'}
+                            </button>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

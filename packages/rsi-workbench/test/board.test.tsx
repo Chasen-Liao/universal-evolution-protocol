@@ -8,6 +8,7 @@ import {
   SessionDegradationBanner,
 } from '../src/App';
 import { Board } from '../src/board';
+import Panel from '../src/Panel';
 import { CompactRail, Overlay } from '../src/sidebar';
 import { computeNodeContent, computeNodeStates, computeWireLiveState, createCanvas } from '../src/canvasState';
 import { NODE_ORDER } from '../src/canvasGeometry';
@@ -195,4 +196,103 @@ it('handles Penguin local_handoff offline recovery, sanitized session errors, an
   expect(localOfflineHtml).toContain('连接本机工作台');
   expect(localOfflineHtml).toContain('ECONNREFUSED');
   expect(describeSessionDegradation({ connected: true, degraded: false })).toBeNull();
+});
+
+it('renders 3-step harness discovery and allows switching between Codex and Claude Code in Panel and Connections modal', () => {
+  const codex = { source_id: 'codex:local', driver: 'codex', name: 'Codex', global_skills: true };
+  const claude = { source_id: 'claude_code:local', driver: 'claude_code', name: 'Claude Code', global_skills: true };
+  const codexSkill = { source_id: codex.source_id, scope: 'default', target_id: 'skill:codex_only', version: 'v1' };
+  const claudeSkill = { source_id: claude.source_id, scope: 'default', target_id: 'skill:claude_only', version: 'v1' };
+  const sources = [codex, claude];
+  const skills = [codexSkill, claudeSkill];
+  const catalog = { sources, skills, issues: [] };
+  const overview = {
+    namespace: 'local',
+    sources,
+    targets: skills,
+    benchmarks: [],
+    experiments: [],
+    session: { source: 'local_handoff' },
+  };
+  const noop = () => {};
+  const api = (async () => ({})) as never;
+
+  const canvas = createCanvas('multi-harness', { source: claude, catalog });
+  expect(computeNodeContent(canvas, overview, 'agent')).toEqual({
+    title: 'Claude Code',
+    detail: '已连接 · 共 2 个 Harness',
+    action: '切换来源',
+  });
+
+  const agentPanelHtml = renderToStaticMarkup(
+    <Panel
+      api={api}
+      overview={overview}
+      canvasId={canvas.id}
+      node="agent"
+      draft={canvas.draft}
+      setDraft={noop}
+      bind={noop}
+      round={1}
+      setRound={noop}
+      open={noop}
+      refresh={noop}
+      scanSkills={noop}
+      scanSessions={noop}
+      generateBench={noop}
+      scanError=""
+    />,
+  );
+  expect(agentPanelHtml).toContain('1. 扫描全局 Skills → 2. 选择 Harness → 3. 连接');
+  expect(agentPanelHtml).toContain('Codex');
+  expect(agentPanelHtml).toContain('Claude Code');
+  expect(agentPanelHtml).toContain('连接 Claude Code');
+
+  const skillPanelHtml = renderToStaticMarkup(
+    <Panel
+      api={api}
+      overview={overview}
+      canvasId={canvas.id}
+      node="skill"
+      draft={canvas.draft}
+      setDraft={noop}
+      bind={noop}
+      round={1}
+      setRound={noop}
+      open={noop}
+      refresh={noop}
+      scanSkills={noop}
+      scanSessions={noop}
+      generateBench={noop}
+      scanError=""
+    />,
+  );
+  expect(skillPanelHtml).toContain('aria-label="选择 Harness"');
+  expect(skillPanelHtml).toContain('claude_only');
+  expect(skillPanelHtml).not.toContain('codex_only');
+
+  const connModalHtml = renderToStaticMarkup(
+    <Overlay
+      modal="connections"
+      theme="auto"
+      quiet={false}
+      deleteTargetId={null}
+      overview={overview}
+      workspace={{ items: [canvas], currentId: canvas.id, boundExperiments: {}, namespace: 'local' }}
+      activeSourceId={claude.source_id}
+      onSelectSource={noop}
+      onClose={noop}
+      onSelectCanvas={noop}
+      onUnarchiveCanvas={noop}
+      onRequestDelete={noop}
+      onDeleteCanvas={noop}
+      onOpenExperiment={noop}
+      onOpenNode={noop}
+      onChangeTheme={noop}
+      onChangeQuiet={noop}
+    />,
+  );
+  expect(connModalHtml).toContain('当前已连接');
+  expect(connModalHtml).toContain('已连接');
+  expect(connModalHtml).toContain('>连接<');
 });

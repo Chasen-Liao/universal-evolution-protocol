@@ -701,10 +701,11 @@ export function computeNodeContent(
   switch (id) {
     case 'agent': {
       if (src) {
+        const multi = (catalog?.sources.length ?? 0) > 1;
         return {
-          title: !canvas.draft.target && catalog && catalog.sources.length > 1 ? '本机 Agent' : driverName(src),
-          detail: catalog && !canvas.draft.target ? `已连接 ${catalog.sources.length} 个 Agent` : '已连接 · 查看来源',
-          action: '查看来源',
+          title: driverName(src),
+          detail: multi && !canvas.draft.target ? `已连接 · 共 ${catalog!.sources.length} 个 Harness` : '已连接 · 查看来源',
+          action: multi && !exp ? '切换来源' : '查看来源',
         };
       }
       return {

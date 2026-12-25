@@ -1,5 +1,5 @@
 /**
- * Auto selection prefers Codex when available and otherwise uses Penguin.
+ * Auto selection prefers Codex, then Claude Code, and otherwise uses Penguin.
  */
 export const HARNESS_DRIVER_NAMES = ["penguin", "codex", "claude_code", "opencode"] as const;
 
@@ -17,7 +17,12 @@ export function isImplementedDriverName(value: string): value is ImplementedDriv
   return (IMPLEMENTED_DRIVER_NAMES as readonly string[]).includes(value);
 }
 
-/** Codex when it is on PATH, otherwise Penguin. */
-export function resolveAutoDriver(codexAvailable: boolean): ImplementedDriverName {
-  return codexAvailable ? "codex" : "penguin";
+/** Codex when available, then Claude Code, otherwise Penguin. */
+export function resolveAutoDriver(
+  codexAvailable: boolean,
+  claudeAvailable = false,
+): ImplementedDriverName {
+  if (codexAvailable) return "codex";
+  if (claudeAvailable) return "claude_code";
+  return "penguin";
 }

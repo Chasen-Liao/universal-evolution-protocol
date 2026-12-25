@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Api, Overview, Target } from '../src/contract';
-import { globalSources, selectSkill, skillSections, syncGlobalSkills, withCatalog } from '../src/skillCatalog';
+import { globalSources, selectSkill, selectSource, skillSections, syncGlobalSkills, withCatalog } from '../src/skillCatalog';
 
 const codex = {source_id:'codex:one', name:'Codex', driver:'codex', global_skills:true};
 const claude = {source_id:'cc', name:'Claude Code', driver:'claude_code', global_skills:true};
@@ -42,6 +42,8 @@ describe('automatic global Skill discovery', () => {
     expect(selectSkill(bound,codex,t)).toEqual(bound);
     expect(selectSkill(bound,claude,twin).benchmark).toBeUndefined();
     expect(selectSkill(bound,codex,{...t,version:'digest:3'}).evidence).toBeUndefined();
+    expect(selectSource(bound,codex)).toBe(bound);
+    expect(selectSource(bound,claude)).toEqual({catalog,source:claude});
   });
 
   it('keeps section choices on cached and fresh bundles without pulling each section', async () => {

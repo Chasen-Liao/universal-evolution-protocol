@@ -56,6 +56,9 @@ function stackEffects(overrides?: Partial<RsiStackEffects>): RsiStackEffects {
   const nodeBin = resolveNodeExecutable();
   return {
     ...realEffects,
+    ...(overrides?.isCodexAvailable !== undefined && overrides.isClaudeAvailable === undefined
+      ? { isClaudeAvailable: () => false }
+      : {}),
     ...overrides,
     resolveBinary: (kind) => ({
       command: nodeBin,
