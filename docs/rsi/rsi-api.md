@@ -272,7 +272,7 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Success is `200` with `EvalRunResult`, or `202` with `EvalJobAccepted` and a `Location` header
 - Notable errors are `400 invalid_request`, `404 job_not_found` on later job reads, `501 unsupported_capability`
 
-`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. A replay of the same `run_id` returns `200` without `Location`.
+`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. A replay of the same `run_id` while that job is still `queued` or `running` returns `202` with the existing `job_id` and `Location`. A replay after the job has a stored result returns `200` without `Location`.
 
 ### `eval.jobs.get`
 

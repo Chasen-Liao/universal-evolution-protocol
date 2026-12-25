@@ -272,7 +272,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 成功状态是 `200` 且正文为 `EvalRunResult`，或 `202` 且正文为 `EvalJobAccepted` 并带 `Location` 头
 - 常见错误包括 `400 invalid_request`、后续读任务时的 `404 job_not_found`、`501 unsupported_capability`
 
-`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。相同 `run_id` 的重放返回 `200`，不带 `Location`。
+`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。任务仍为 `queued` 或 `running` 时，相同 `run_id` 的重放返回 `202`，并带上原 `job_id` 和 `Location`。任务已有保存结果后，重放返回 `200`，不带 `Location`。
 
 ### `eval.jobs.get`
 
