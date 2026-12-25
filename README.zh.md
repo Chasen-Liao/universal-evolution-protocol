@@ -104,7 +104,7 @@ node packages/rsi-stack/dist/bin.js status
 | `packages/rsi-protocol` | `@prismshadow/rsi-protocol` | 协议类型、RFC 8785 JCS、域分离哈希、8 步 Proof 验证 |
 | `packages/rsi-eval-cell` | `@prismshadow/rsi-eval-cell` | Docker `codex exec` 评测 cell 共享逻辑 |
 | `packages/rsi-server` | `@prismshadow/rsi-server` | L3 `rsi-server`，`/v1/traces/push`、`/admin/v1/*`、`/console/v1/*` |
-| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 Adapter，Penguin + Codex 驱动，Skill 写回引擎 |
+| `packages/rsi-adapter` | `@prismshadow/rsi-adapter` | L2 Adapter，Codex、Claude Code、OpenCode 与 Penguin 驱动，Skill 写回引擎 |
 | `packages/rsi-stack` | `@prismshadow/rsi-stack` | `uep-rsi` CLI：`up` / `status` / `down` / `benchmark import` |
 | `plugins/rsi-experiment-workbench` | `@penguinharness/rsi-experiment-workbench` | PenguinHarness 插件、`penguin rsi`、工作台 UI |
 

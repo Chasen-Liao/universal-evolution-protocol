@@ -129,9 +129,7 @@ export function saveUiPrefs(prefs: UiPrefs): void {
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage errors in restricted or private browser modes.
-  }
+  } catch {}
 }
 
 function isValidNodeId(v: unknown): v is NodeId {
@@ -177,7 +175,6 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
         draft: {},
         ...(typeof item.expId === 'string' && item.expId ? { expId: item.expId } : {}),
         round: typeof item.round === 'number' && item.round >= 1 ? Math.floor(item.round) : 1,
-        // A restored view must never initiate a scan or open an unprepared draft.
         openNode: item.expId && isValidNodeId(item.openNode) && item.openNode !== 'sessions' ? item.openNode : null,
         camera: sanitizeCamera(item.camera),
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
@@ -196,7 +193,6 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
 export function saveWorkspace(ws: WorkspaceState): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    // Only persist view/binding metadata (never draft or session evidence).
     const serialized = {
       currentId: ws.currentId,
       items: ws.items.map((item) => ({
@@ -213,9 +209,7 @@ export function saveWorkspace(ws: WorkspaceState): void {
       })),
     };
     localStorage.setItem(storageKeyForNamespace(ws.namespace), JSON.stringify(serialized));
-  } catch {
-    // Ignore persistence failures.
-  }
+  } catch {}
 }
 
 function experimentName(exp: Experiment, target = exp.target_id) {
@@ -331,7 +325,6 @@ export function addCanvas(ws: WorkspaceState, duplicateFrom?: CanvasItem): Works
   while (ws.items.some((item) => item.name === name)) {
     name = `${baseName} ${seq++}`;
   }
-  // Duplicating a canvas keeps the Skill and settings, never session data or the generated bank.
   const item = createCanvas(
     name,
     duplicateFrom ? cloneDraftWithoutEvidence(duplicateFrom.draft) : {},
@@ -453,8 +446,6 @@ export function setCanvasCamera(
     items: ws.items.map((item) => (item.id === id ? { ...item, camera } : item)),
   };
 }
-
-// ── Experiment status classification ──────────────────────────────
 
 const RUNNING_STATUSES = new Set([
   'running',

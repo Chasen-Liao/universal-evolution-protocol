@@ -72,7 +72,6 @@ export default function Engine(props: PanelProps) {
 
   const contextGenRef = useRef(0);
 
-  // Load source health cleanly without triggering asset syncs.
   useEffect(() => {
     const sourceId = activeSource?.source_id;
     if (!sourceId || !canRead) {
@@ -106,7 +105,6 @@ export default function Engine(props: PanelProps) {
     setEvents([]);
   }, [experiment?.exp_id, round]);
 
-  // Load experiment detail, round report, and timeline history on expId/round changes.
   useEffect(() => {
     const expId = experiment?.exp_id;
     contextGenRef.current += 1;
@@ -125,7 +123,6 @@ export default function Engine(props: PanelProps) {
     setLoadError(null);
 
     if (!canRead && observeOnly) {
-      // Pure observer token cannot call GET /experiments/:id or /report; synthesize minimal descriptor.
       setExperimentDetail({
         exp_id: experiment.exp_id,
         source_id: experiment.source_id,
@@ -196,8 +193,6 @@ export default function Engine(props: PanelProps) {
     return () => ac.abort();
   }, [api, experiment?.exp_id, round, canRead, observeOnly, props.refreshKey]);
 
-  // A short run can finish while the overview still describes the draft.
-  // Do not wait for the running-state poll, which may never have started.
   useEffect(() => {
     if (!experiment || !report?.run_id || report.exp_id !== experiment.exp_id || report.round !== experiment.current_round) return;
     const staleDraft = isUnstartedStatus(experiment.status);
@@ -243,7 +238,6 @@ export default function Engine(props: PanelProps) {
     [experiment?.exp_id, activeRound],
   );
 
-  // Manage live SSE reconnection lifecycle cleanly per (exp_id, round, run_id).
   useEffect(() => {
     if (!experiment?.exp_id || !liveRunId) return;
     const expId = experiment.exp_id;

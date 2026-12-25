@@ -599,6 +599,14 @@ export default function Delivery(props: PanelProps) {
   };
 
   if (!expId) {
+    const missingNode = !props.draft.source ? 'agent' : !props.draft.target ? 'skill' : !props.draft.benchmark ? 'sessions' : null;
+    const missingLabel = !props.draft.source
+      ? '前往连接 Agent'
+      : !props.draft.target
+        ? '前往选择优化目标'
+        : !props.draft.benchmark
+          ? '前往准备测试题库'
+          : null;
     return (
       <section className="rsi-delivery">
         <div className="rsi-delivery__banner">
@@ -607,6 +615,11 @@ export default function Delivery(props: PanelProps) {
             <div className="rsi-delivery__hint">请先在工作台选择或运行一轮优化实验，再查看报告与交付。</div>
           </div>
           <div className="rsi-delivery__action-group">
+            {missingNode && missingLabel && (
+              <button type="button" className="rsi-delivery__btn" onClick={() => open(missingNode)}>
+                {missingLabel}
+              </button>
+            )}
             <button type="button" className="rsi-delivery__btn" onClick={() => open('engine')}>
               前往运行面板
             </button>

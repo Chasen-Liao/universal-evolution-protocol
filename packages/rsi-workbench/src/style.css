@@ -2013,6 +2013,188 @@ body,
   margin-top: 6px;
 }
 
+.modal-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--sub);
+  line-height: 1.65;
+}
+
+.modal-guide p {
+  margin: 0;
+}
+
+.guide-lead {
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.guide-note {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--apricot);
+  color: var(--hot);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.guide-steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-steps li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.guide-step-no {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-inv);
+  display: grid;
+  place-items: center;
+  font: 600 11.5px var(--mono);
+}
+
+.guide-cli {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.guide-cli-cmds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.guide-cli-cmds code {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font: 500 11.5px var(--mono);
+  color: var(--ink);
+}
+
+.guide-step {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.guide-step.is-current {
+  border-color: var(--line);
+  background: var(--well);
+}
+
+.guide-step.is-done .guide-step-no {
+  background: var(--ok);
+  color: #fff;
+}
+
+.guide-step.is-upcoming .guide-step-no {
+  background: var(--well);
+  color: var(--sub);
+  border: 1px solid var(--line);
+}
+
+.guide-step-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.guide-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-steps strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.guide-node-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.guide-node-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--sub);
+}
+
+.guide-step-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sub);
+}
+
+.guide-step-badge.is-done {
+  color: var(--ok);
+}
+
+.guide-step-badge.is-current {
+  color: var(--hot);
+}
+
+.guide-step-body {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.guide-step-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.guide-step-summary {
+  font-size: 11.5px;
+  color: var(--sub);
+}
+
+.guide-step-jump {
+  font-size: 11.5px;
+}
+
+.guide-reopen {
+  font-size: 11.5px;
+}
+
 .seg-group {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
