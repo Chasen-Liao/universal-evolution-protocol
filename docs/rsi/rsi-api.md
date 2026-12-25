@@ -15,7 +15,7 @@ L3 also mounts `/console/v1` and `/admin/v1`. Those prefixes are separate from `
 
 Send `Authorization: Bearer <token>`. L2 checks a control token. L3 `traces.push` checks a source-bound ingest token with role `ingest` and scope `traces:push`. Cookies are not read. A missing or invalid token returns `401 unauthorized`. A valid token that lacks every listed scope returns `403 permission_denied`. Any one listed scope is enough for the scope check. The source must still advertise the matching capability.
 
-JSON bodies use `Content-Type: application/json`. A POST body with another media type returns `415` with code `invalid_request`. Every `/v1` failure body is an `RsiErrorEnvelope`. L2 reads send `Cache-Control: no-store`.
+JSON bodies use `Content-Type: application/json`. A POST body with another media type returns `415` with code `invalid_request`. Every `/v1` failure body is an `RsiErrorEnvelope`. Every L2 `/v1` response sends `Cache-Control: no-store`.
 
 ## Operation catalog
 
@@ -70,7 +70,7 @@ Public `TracesPullRequest` fields are `agent_id`, `session_id`, and `include_raw
 - Success is `200` with `HarnessInfo`
 - Notable errors are `401 unauthorized`, `403 permission_denied`
 
-Read this operation before calling optional families. Ignore unknown `extensions` keys. Public `extensions` keys are `adapter`, `codex_cell`, `binding`, `project`, and `targets`.
+Read this operation before calling optional families. Ignore unknown `extensions` keys. Public `extensions` keys are `adapter`, `codex_cell`, `binding`, `project`, and `targets`. A managed Workbench adapter may also return `workbench_preview: true`. That key is adapter-local.
 
 ## Project reads
 
@@ -120,9 +120,9 @@ Omitted `page` defaults to `1`. Omitted `page_size` defaults to `50`. Advance wh
 - Required path field is `session_id`
 - Optional query fields are `agent_id`, `include_raw_path`
 - Success is `200` with `TracesPullResponse`
-- Notable errors are `400 invalid_request`, `404 session_not_found`, `403 session_unreadable`, `422 normalization_failed`, `501 unsupported_capability`, `503 source_unavailable`
+- Notable errors are `400 invalid_request`, `404 session_not_found`, `403 session_unreadable`, `409 not_synced_yet`, `413 payload_too_large`, `422 normalization_failed`, `501 unsupported_capability`, `503 source_unavailable`
 
-`include_raw_path` is optional. `raw_path` appears on the snapshot only when the caller sets `include_raw_path` to `true` and `raw_log` is visible.
+`include_raw_path` is optional. `raw_path` appears on the snapshot only when the caller sets `include_raw_path` to `true` and `raw_log` is `available` or `partial`. OpenCode and Penguin follow that rule. Codex and Claude Code pulls currently omit `raw_path`.
 
 ### `traces.push`
 
@@ -140,7 +140,7 @@ Omitted `page` defaults to `1`. Omitted `page_size` defaults to `50`. Advance wh
 
 ## Skills
 
-Supply `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`.
+`skills.pull` and `skills.push` need `agent_id` unless the adapter is bound to an agent. A missing `agent_id` on an unbound adapter returns `400 invalid_request`. `skills.rollback` may omit `agent_id` and then uses the agent stored on the backup. A supplied `agent_id` that does not match that backup returns `404 backup_not_found`.
 
 ### `skills.pull`
 
@@ -270,9 +270,9 @@ Pass `next_cursor` unchanged as `cursor` on the next page.
 - Required body fields are `case_id`, `prompt`
 - Optional body fields are `workspace_files`, `candidate_skills`, `timeout_s`, `async`, `run_id`, `subject`
 - Success is `200` with `EvalRunResult`, or `202` with `EvalJobAccepted` and a `Location` header
-- Notable errors are `400 invalid_request`, `404 job_not_found` on later job reads, `501 unsupported_capability`
+- Notable errors are `400 invalid_request`, `409 request_id_conflict`, `501 unsupported_capability`, `503 source_unavailable`
 
-`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. A replay of the same `run_id` while that job is still `queued` or `running` returns `202` with the existing `job_id` and `Location`. A replay after the job has a stored result returns `200` without `Location`.
+`timeout_s` defaults to `600` and caps at `1800`. Setting `async` to `true` returns `{ job_id, state }` with `state` of `queued` or `running`. Resolve `Location` against the POST URL and poll `eval.jobs.get`. The same `run_id` with a different payload returns `409 request_id_conflict`. An asynchronous replay while that job is still `queued` or `running` returns `202` with the existing `job_id` and `Location`. A synchronous replay of an in-flight job waits and returns `200` with the result. A replay after the job has a stored result returns `200` without `Location`. A replay of a failed job returns the stored error.
 
 ### `eval.jobs.get`
 

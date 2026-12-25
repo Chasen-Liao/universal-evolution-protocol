@@ -15,7 +15,7 @@ L3 还挂载 `/console/v1` 和 `/admin/v1`。这两个前缀与 `/v1` 分开。�
 
 请求发送 `Authorization: Bearer <token>`。L2 校验 control 令牌。L3 的 `traces.push` 校验绑定来源的 ingest 令牌，角色为 `ingest`，权限为 `traces:push`。服务端不读取 Cookie。令牌缺失或无效时返回 `401 unauthorized`。令牌有效但不含所列任一权限时返回 `403 permission_denied`。权限检查满足所列任一 scope 即可。来源仍须声明对应能力。
 
-JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒体类型时返回 `415`，错误码为 `invalid_request`。所有 `/v1` 失败正文都是 `RsiErrorEnvelope`。L2 读取响应带 `Cache-Control: no-store`。
+JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒体类型时返回 `415`，错误码为 `invalid_request`。所有 `/v1` 失败正文都是 `RsiErrorEnvelope`。L2 的每个 `/v1` 响应都带 `Cache-Control: no-store`。
 
 ## 操作目录
 
@@ -70,7 +70,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 成功状态是 `200`，正文为 `HarnessInfo`
 - 常见错误包括 `401 unauthorized`、`403 permission_denied`
 
-调用可选操作族之前先读此接口。忽略未知的 `extensions` 键。公开的 `extensions` 键是 `adapter`、`codex_cell`、`binding`、`project` 和 `targets`。
+调用可选操作族之前先读此接口。忽略未知的 `extensions` 键。公开的 `extensions` 键是 `adapter`、`codex_cell`、`binding`、`project` 和 `targets`。受管 Workbench Adapter 还可能返回 `workbench_preview: true`。该键是 Adapter 本地扩展。
 
 ## 项目读取
 
@@ -120,9 +120,9 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填路径字段是 `session_id`
 - 可选查询字段是 `agent_id`、`include_raw_path`
 - 成功状态是 `200`，正文为 `TracesPullResponse`
-- 常见错误包括 `400 invalid_request`、`404 session_not_found`、`403 session_unreadable`、`422 normalization_failed`、`501 unsupported_capability`、`503 source_unavailable`
+- 常见错误包括 `400 invalid_request`、`404 session_not_found`、`403 session_unreadable`、`409 not_synced_yet`、`413 payload_too_large`、`422 normalization_failed`、`501 unsupported_capability`、`503 source_unavailable`
 
-`include_raw_path` 可选。仅当调用方把 `include_raw_path` 设为 `true` 且 `raw_log` 可见时，快照才带 `raw_path`。
+`include_raw_path` 可选。仅当调用方把 `include_raw_path` 设为 `true`，且 `raw_log` 为 `available` 或 `partial` 时，快照才带 `raw_path`。OpenCode 和 Penguin 按此规则返回。Codex 和 Claude Code 的拉取目前不带 `raw_path`。
 
 ### `traces.push`
 
@@ -140,7 +140,7 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 
 ## Skill
 
-除非 Adapter 已绑定 Agent，否则需要提供 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。
+`skills.pull` 和 `skills.push` 在 Adapter 未绑定 Agent 时需要 `agent_id`。未绑定且缺少 `agent_id` 时返回 `400 invalid_request`。`skills.rollback` 可以省略 `agent_id`，此时使用备份上记录的 Agent。提供的 `agent_id` 与该备份不一致时返回 `404 backup_not_found`。
 
 ### `skills.pull`
 
@@ -270,9 +270,9 @@ JSON 正文使用 `Content-Type: application/json`。POST 正文使用其他媒�
 - 必填正文字段是 `case_id`、`prompt`
 - 可选正文字段是 `workspace_files`、`candidate_skills`、`timeout_s`、`async`、`run_id`、`subject`
 - 成功状态是 `200` 且正文为 `EvalRunResult`，或 `202` 且正文为 `EvalJobAccepted` 并带 `Location` 头
-- 常见错误包括 `400 invalid_request`、后续读任务时的 `404 job_not_found`、`501 unsupported_capability`
+- 常见错误包括 `400 invalid_request`、`409 request_id_conflict`、`501 unsupported_capability`、`503 source_unavailable`
 
-`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。任务仍为 `queued` 或 `running` 时，相同 `run_id` 的重放返回 `202`，并带上原 `job_id` 和 `Location`。任务已有保存结果后，重放返回 `200`，不带 `Location`。
+`timeout_s` 默认为 `600`，上限为 `1800`。把 `async` 设为 `true` 时返回 `{ job_id, state }`，其中 `state` 为 `queued` 或 `running`。相对 POST URL 解析 `Location`，再轮询 `eval.jobs.get`。相同 `run_id` 配不同正文时返回 `409 request_id_conflict`。任务仍为 `queued` 或 `running` 时，异步重放返回 `202`，并带上原 `job_id` 和 `Location`。同步重放会等待该任务结束，并返回 `200` 和结果。任务已有保存结果后，重放返回 `200`，不带 `Location`。失败任务的重放返回当时保存的错误。
 
 ### `eval.jobs.get`
 
