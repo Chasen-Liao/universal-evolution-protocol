@@ -25,16 +25,48 @@ export interface HostSessionInfo {
 
 export type HostFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+export interface DomElementLike {
+  getAttribute(name: string): string | null;
+  closest?(selector: string): DomElementLike | null;
+}
+
+export interface ParentDocumentLike {
+  querySelector?(selector: string): DomElementLike | null;
+}
+
 export interface WindowLocationLike {
   origin: string;
   href: string;
+  pathname?: string;
 }
 
 export interface WindowLike {
   location: WindowLocationLike;
+  frameElement?: DomElementLike | null;
   parent?: {
     location: WindowLocationLike;
+    document?: ParentDocumentLike | null;
+    postMessage?: (message: unknown, targetOrigin: string) => void;
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
   } | null;
+  document?: {
+    documentElement?: {
+      getAttribute(name: string): string | null;
+    } | null;
+  } | null;
+}
+
+export interface WorkbenchMountInfo {
+  apiBase?: string;
+  projectId?: string;
+  agentId?: string;
+}
+
+export interface HostContext {
+  projectId?: string;
+  agentId?: string;
+  apiBase: string;
 }
 
 export interface TargetResolution {
@@ -255,6 +287,38 @@ export function extractSessionIdFromUrl(href: string): string | undefined {
   }
 }
 
+export function extractSessionIdFromWorkspacePageId(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('chat:')) {
+    const id = trimmed.slice('chat:'.length).trim();
+    return isValidTargetSessionId(id) ? id : undefined;
+  }
+  if (trimmed.startsWith('scoped-chat:')) {
+    try {
+      const parsed = JSON.parse(trimmed.slice('scoped-chat:'.length));
+      if (Array.isArray(parsed) && isValidTargetSessionId(parsed[2])) {
+        return parsed[2].trim();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function extractSessionIdFromParentPane(win: WindowLike): string | undefined {
+  try {
+    const ownPane = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane');
+    if (ownPane !== 'right') return undefined;
+    const leftPane = win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]');
+    return extractSessionIdFromWorkspacePageId(leftPane?.getAttribute('data-workspace-page'));
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveTargetSession(opts: {
   host: 'penguin' | 'browser';
   boundSessionId?: string;
@@ -275,24 +339,31 @@ export function resolveTargetSession(opts: {
       if (parentOrigin !== ownOrigin) {
         crossOrigin = true;
       } else {
-        parentSessionId = extractSessionIdFromUrl(win.parent.location.href);
+        parentSessionId =
+          extractSessionIdFromParentPane(win) ?? extractSessionIdFromUrl(win.parent.location.href);
       }
     } catch {
       crossOrigin = true;
     }
   }
 
-  if (isValidTargetSessionId(boundSessionId)) {
-    const bound = boundSessionId.trim();
-    const conflict =
-      parentSessionId && parentSessionId !== bound
-        ? `当前停靠会话 (${parentSessionId}) 与已绑定会话 (${bound}) 不一致，请核对发送目标或新建会话。`
-        : undefined;
+  const bound = isValidTargetSessionId(boundSessionId) ? boundSessionId.trim() : undefined;
+
+  if (parentSessionId) {
+    return {
+      mode: bound === parentSessionId ? 'bound' : 'inferred',
+      sessionId: parentSessionId,
+      parentSessionId,
+      ...(bound && bound !== parentSessionId
+        ? { conflict: `当前停靠会话已切换为 ${parentSessionId}（此前会话为 ${bound}），将发送至当前会话。` }
+        : {}),
+    };
+  }
+
+  if (bound) {
     return {
       mode: 'bound',
       sessionId: bound,
-      ...(parentSessionId ? { parentSessionId } : {}),
-      ...(conflict ? { conflict } : {}),
       ...(crossOrigin ? { crossOrigin: true } : {}),
     };
   }
@@ -301,34 +372,101 @@ export function resolveTargetSession(opts: {
     return { mode: 'unavailable', crossOrigin: true };
   }
 
-  if (parentSessionId) {
-    return {
-      mode: 'inferred',
-      sessionId: parentSessionId,
-      parentSessionId,
-    };
-  }
-
   return { mode: 'new_only' };
+}
+
+const WORKBENCH_MOUNT_RE = /^(.*?)\/projects\/([^/]+)\/agents\/([^/]+)\/workbenches\/[^/]+\/ui(?:\/|$)/;
+
+function safeDecodeSegment(raw: string): string | undefined {
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseWorkbenchMount(pathnameOrHref?: string): WorkbenchMountInfo {
+  if (typeof pathnameOrHref !== 'string' || !pathnameOrHref.trim()) return {};
+  let pathname = pathnameOrHref.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(pathname) || pathname.includes('?') || pathname.includes('#')) {
+    try {
+      pathname = new URL(pathname, 'http://localhost').pathname;
+    } catch {
+      return {};
+    }
+  }
+  const match = pathname.match(WORKBENCH_MOUNT_RE);
+  if (!match) return {};
+  const rawBase = (match[1] ?? '').replace(/\/+$/, '');
+  const projectId = safeDecodeSegment(match[2] ?? '');
+  const agentId = safeDecodeSegment(match[3] ?? '');
+  return {
+    apiBase: rawBase || '/api',
+    ...(projectId ? { projectId } : {}),
+    ...(agentId ? { agentId } : {}),
+  };
+}
+
+export function resolveHostApiBase(win?: WindowLike | null, override?: string): string {
+  if (typeof override === 'string' && override.trim()) {
+    return override.trim().replace(/\/+$/, '');
+  }
+  const targetWin =
+    win !== undefined ? win : typeof window !== 'undefined' ? (window as unknown as WindowLike) : null;
+  const mount = parseWorkbenchMount(targetWin?.location?.pathname || targetWin?.location?.href);
+  return mount.apiBase || '/api';
 }
 
 export function extractHostContext(
   overview?: Pick<Overview, 'session'> | null,
   hostSession?: HostSessionInfo | null,
-): { projectId?: string; agentId?: string } {
+  win?: WindowLike | null,
+): HostContext {
+  const targetWin =
+    win !== undefined ? win : typeof window !== 'undefined' ? (window as unknown as WindowLike) : null;
+  const mount = parseWorkbenchMount(targetWin?.location?.pathname || targetWin?.location?.href);
+  const doc =
+    targetWin?.document ??
+    (win === undefined && typeof document !== 'undefined' ? document : null);
+  const frameProjectId = doc?.documentElement?.getAttribute('data-project-id')?.trim() || undefined;
   const sess = overview?.session;
   const projectId =
     (typeof hostSession?.projectId === 'string' && hostSession.projectId.trim()) ||
+    mount.projectId ||
+    frameProjectId ||
     (typeof sess?.project_id === 'string' && sess.project_id.trim()) ||
     undefined;
   const agentId =
     (typeof hostSession?.agentId === 'string' && hostSession.agentId.trim()) ||
+    mount.agentId ||
     (typeof sess?.agent_id === 'string' && sess.agent_id.trim()) ||
     undefined;
   return {
     ...(projectId ? { projectId } : {}),
     ...(agentId ? { agentId } : {}),
+    apiBase: mount.apiBase || '/api',
   };
+}
+
+export function navigateHostToSession(sessionId: string, win?: WindowLike | null): boolean {
+  if (!isValidTargetSessionId(sessionId)) return false;
+  const targetWin =
+    win !== undefined ? win : typeof window !== 'undefined' ? (window as unknown as WindowLike) : null;
+  if (!targetWin?.parent || targetWin.parent === (targetWin as unknown)) return false;
+  if (typeof targetWin.parent.postMessage !== 'function') return false;
+  try {
+    const origin = targetWin.location.origin;
+    if (!origin || origin === 'null') return false;
+    if (targetWin.parent.location.origin !== origin) return false;
+    targetWin.parent.postMessage(
+      { type: 'penguin:navigate', to: `/chat/${encodeURIComponent(sessionId.trim())}` },
+      origin,
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function parseHostJson(res: Response): Promise<Record<string, unknown> | null> {
@@ -355,15 +493,17 @@ function readHostError(data: Record<string, unknown> | null, status: number): { 
 
 export async function fetchHostSession(
   sessionId: string,
-  opts: { hostFetch?: HostFetch; signal?: AbortSignal } = {},
+  opts: { hostFetch?: HostFetch; signal?: AbortSignal; apiBase?: string } = {},
 ): Promise<{ ok: true; session: HostSessionInfo } | { ok: false; status?: number; code?: string; error: string }> {
   const doFetch = opts.hostFetch ?? globalThis.fetch;
   if (typeof doFetch !== 'function') {
     return { ok: false, error: '当前环境不支持宿主会话请求。' };
   }
+  const apiBase = resolveHostApiBase(undefined, opts.apiBase);
   try {
-    const res = await doFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    const res = await doFetch(`${apiBase}/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'GET',
+      credentials: 'same-origin',
       headers: { Accept: 'application/json' },
       signal: opts.signal,
     });
@@ -395,10 +535,12 @@ export async function verifyTargetSession(opts: {
   overviewProjectId?: string;
   hostFetch?: HostFetch;
   signal?: AbortSignal;
+  apiBase?: string;
 }): Promise<VerifySessionResult> {
   const fetched = await fetchHostSession(opts.sessionId, {
     hostFetch: opts.hostFetch,
     signal: opts.signal,
+    apiBase: opts.apiBase,
   });
   if (!fetched.ok) {
     const reason =
@@ -466,12 +608,14 @@ function classifyTaskError(status: number, code: string | undefined, message: st
 async function postSessionTask(
   sessionId: string,
   prompt: string,
-  opts: { queueIfBusy?: boolean; hostFetch?: HostFetch; signal?: AbortSignal; session?: HostSessionInfo },
+  opts: { queueIfBusy?: boolean; hostFetch?: HostFetch; signal?: AbortSignal; session?: HostSessionInfo; apiBase?: string },
 ): Promise<DispatchOutcome> {
   const doFetch = opts.hostFetch ?? globalThis.fetch;
+  const apiBase = resolveHostApiBase(undefined, opts.apiBase);
   try {
-    const res = await doFetch(`/api/sessions/${encodeURIComponent(sessionId)}/tasks`, {
+    const res = await doFetch(`${apiBase}/sessions/${encodeURIComponent(sessionId)}/tasks`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
         input: [{ type: 'text', text: prompt }],
@@ -502,12 +646,14 @@ export async function dispatchToExistingSession(opts: {
   overviewProjectId?: string;
   hostFetch?: HostFetch;
   signal?: AbortSignal;
+  apiBase?: string;
 }): Promise<DispatchOutcome> {
   const verified = await verifyTargetSession({
     sessionId: opts.sessionId,
     overviewProjectId: opts.overviewProjectId,
     hostFetch: opts.hostFetch,
     signal: opts.signal,
+    apiBase: opts.apiBase,
   });
 
   if (!verified.ok) {
@@ -517,6 +663,7 @@ export async function dispatchToExistingSession(opts: {
         hostFetch: opts.hostFetch,
         signal: opts.signal,
         session: verified.session,
+        apiBase: opts.apiBase,
       });
     }
     return {
@@ -533,6 +680,7 @@ export async function dispatchToExistingSession(opts: {
     hostFetch: opts.hostFetch,
     signal: opts.signal,
     session: verified.session,
+    apiBase: opts.apiBase,
   });
 }
 
@@ -543,6 +691,7 @@ export async function createAndDispatchSession(opts: {
   prompt: string;
   hostFetch?: HostFetch;
   signal?: AbortSignal;
+  apiBase?: string;
 }): Promise<DispatchOutcome> {
   if (!opts.projectId || !opts.agentId) {
     return {
@@ -555,12 +704,14 @@ export async function createAndDispatchSession(opts: {
   if (typeof doFetch !== 'function') {
     return { ok: false, reason: 'unavailable', error: '当前环境不支持宿主会话请求。' };
   }
+  const apiBase = resolveHostApiBase(undefined, opts.apiBase);
 
   try {
     const createRes = await doFetch(
-      `/api/projects/${encodeURIComponent(opts.projectId)}/agents/${encodeURIComponent(opts.agentId)}/sessions`,
+      `${apiBase}/projects/${encodeURIComponent(opts.projectId)}/agents/${encodeURIComponent(opts.agentId)}/sessions`,
       {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({}),
         signal: opts.signal,
@@ -591,8 +742,9 @@ export async function createAndDispatchSession(opts: {
     if (opts.title?.trim()) {
       const cleanTitle = sanitizeSingleLine(opts.title, 80);
       if (cleanTitle) {
-        await doFetch(`/api/sessions/${encodeURIComponent(newSessionId)}`, {
+        await doFetch(`${apiBase}/sessions/${encodeURIComponent(newSessionId)}`, {
           method: 'PATCH',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({ title: cleanTitle }),
           signal: opts.signal,
@@ -614,6 +766,7 @@ export async function createAndDispatchSession(opts: {
       hostFetch: opts.hostFetch,
       signal: opts.signal,
       session: createdSession,
+      apiBase,
     });
   } catch (err) {
     return { ok: false, reason: 'unavailable', error: sanitizeDiagnosticError(err) };
