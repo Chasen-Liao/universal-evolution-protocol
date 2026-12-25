@@ -51,7 +51,7 @@ export const en: Strings = {
     lineage: {
       lead: "Built on ",
       link: "AMSP",
-      tail: " records with built-in Codex CLI and Penguin drivers. Connect other sources through the read-only SDK.",
+      tail: " records with built-in Codex, Claude Code, OpenCode, and Penguin drivers. Custom sources use the read-only SDK.",
     },
     browseContract: "Browse protocol contract",
     copyPrompt: "Copy adapter prompt",
@@ -133,7 +133,7 @@ export const en: Strings = {
       lanes: {
         harness: {
           title: "L1 External Harness",
-          subtitle: "Codex CLI / Penguin / Custom",
+          subtitle: "Codex / Claude Code / OpenCode / Penguin / Custom",
           note: "Observation hooks emit empty stdout and exit 0 with zero blocking",
         },
         adapter: {
@@ -220,7 +220,7 @@ export const en: Strings = {
         l3Badge: "Collect, freeze, optimize, verify",
         harnessRuntime: {
           title: "Harness runtime",
-          line: "Codex CLI / Penguin / HTTP",
+          line: "Codex / Claude Code / OpenCode / Penguin / HTTP",
         },
         observerHook: {
           title: "Observation hook",
@@ -356,6 +356,8 @@ export const en: Strings = {
               "Per-domain capability flags; callable endpoints follow connection_modes x capabilities.",
             default_visibility:
               "Five-domain baseline; individual snapshots may narrow visibility but never widen it.",
+            extensions:
+              "Optional public extensions. Keys are adapter, codex_cell, binding, project, and targets.",
           },
         },
         "hooks.install": {
@@ -413,6 +415,7 @@ export const en: Strings = {
           summary:
             "Discover external session summaries ordered by source_updated_at DESC with page-based pagination, optional workspace filtering, and no public cursor.",
           fields: {
+            "request.agent_id": "Optional target agent identifier.",
             "request.page": "1-based page number.",
             "request.page_size": "Items per page (1..200, default 50).",
             "request.workspace": "Filter sessions by workspace path.",
@@ -440,6 +443,7 @@ export const en: Strings = {
           summary:
             "Read a complete SessionSnapshot by session_id; the platform imports pulled snapshots through the same merge path as traces.push.",
           fields: {
+            "request.agent_id": "Optional target agent identifier.",
             "request.session_id": "Native opaque session ID on the external harness.",
             "request.include_raw_path":
               "Request raw_path when raw_log is available (platform never opens it directly).",
@@ -542,12 +546,16 @@ export const en: Strings = {
           fields: {
             "request.case_id": "Benchmark case identifier.",
             "request.prompt": "Prompt input for the case.",
+            "request.workspace_files":
+              "Optional workspace files mounted for this isolated run.",
             "request.candidate_skills":
               "Candidate SkillBundle objects mounted for this isolated run.",
             "request.timeout_s": "Per-case timeout in seconds.",
             "request.run_id": "Reuse for identical requests on drivers with deduplication.",
             "request.async":
               "When true, return 202 with a job_id immediately and poll eval.jobs.get for the result.",
+            "request.subject":
+              "Optional targets/1 evaluation subject for a baseline check or candidate synthesis.",
             "response.status": "Execution outcome: completed, failed, or timeout.",
             "response.session_id": "Generated session ID fetched later via traces.pull.",
             "response.duration_ms": "Elapsed case duration in milliseconds.",
@@ -584,16 +592,28 @@ export const en: Strings = {
         "targets.list": {
           summary: "Page through targets in scope. Check each descriptor before evaluation or publication.",
           fields: {
+            "request.agent_id": "Optional target agent identifier.",
             "request.kind": "Filter by target kind.",
+            "request.scope": "Optional target scope. Omit to use the adapter default scope.",
+            "request.cursor": "Opaque page cursor from the previous next_cursor.",
+            "request.limit":
+              "Page size. The adapter caps this at extensions.targets.limits.max_list_page_size.",
             "response.targets": "Descriptors on this page.",
+            "response.next_cursor": "Cursor for the next page when has_more is true.",
             "response.has_more": "Whether another page exists.",
           },
         },
         "targets.pull": {
           summary: "Read an asset by target ID. Keep its binding version as the candidate base.",
           fields: {
+            "request.agent_id": "Optional target agent identifier.",
             "request.target_id": "ID from targets.list.",
+            "request.scope": "Optional target scope. Omit to use the adapter default scope.",
+            "response.pulled_at": "UTC ISO 8601 timestamp when the asset was read.",
+            "response.target": "Descriptor for the pulled target.",
             "response.binding_version": "Binding ID, digest and generation.",
+            "response.target_value": "Current target value used as the candidate base.",
+            "response.asset": "Target asset body, format, and digest.",
           },
         },
         "targets.push": {
@@ -877,6 +897,10 @@ export const en: Strings = {
         spec: {
           name: "PRFC-0028",
           text: "Standalone routes, targets, asynchronous evaluation and writeback proofs",
+        },
+        rsiApi: {
+          name: "RSI API v1",
+          text: "Lookup reference for routes, fields, and built-in drivers",
         },
         cli: { name: "CLI", text: "Start the local stack and import benchmarks or Harbor subsets" },
         sdk: { name: "Adapter SDK", text: "Connect a custom source with a read-only trace adapter" },

@@ -55,7 +55,7 @@ export const zh = {
     lineage: {
       lead: "基于 ",
       link: "AMSP",
-      tail: " 记录，内置 Codex CLI 和 Penguin 驱动。其他来源可通过只读 SDK 接入。",
+      tail: " 记录，内置 Codex、Claude Code、OpenCode 和 Penguin 驱动。自定义来源使用只读 SDK。",
     },
     browseContract: "浏览协议契约",
     copyPrompt: "复制 Adapter 提示词",
@@ -137,7 +137,7 @@ export const zh = {
       lanes: {
         harness: {
           title: "L1 外部 Harness",
-          subtitle: "Codex CLI / Penguin / 自定义",
+          subtitle: "Codex / Claude Code / OpenCode / Penguin / 自定义",
           note: "观察型 Hook 空 stdout 且 exit 0，主流程零阻塞",
         },
         adapter: {
@@ -220,7 +220,7 @@ export const zh = {
         l3Badge: "采集、冻结、优化、验证",
         harnessRuntime: {
           title: "Harness 运行",
-          line: "Codex CLI / Penguin / HTTP",
+          line: "Codex / Claude Code / OpenCode / Penguin / HTTP",
         },
         observerHook: {
           title: "观察型 Hook",
@@ -352,6 +352,8 @@ export const zh = {
             access_level: "接入层级摘要：white_box、gray_box 或 black_box。",
             capabilities: "逐项布尔或数组能力声明，实际可调方法由连接方向与能力位共同决定。",
             default_visibility: "五域默认可见性基线；单次快照只可比默认值更弱，不可更强。",
+            extensions:
+              "可选公开扩展。键为 adapter、codex_cell、binding、project 和 targets。",
           },
         },
         "hooks.install": {
@@ -402,6 +404,7 @@ export const zh = {
           summary:
             "按来源活跃时间倒序与页码翻页发现外部会话摘要，可按 workspace 过滤，不设公开 cursor。",
           fields: {
+            "request.agent_id": "可选目标 Agent 标识。",
             "request.page": "页码，从 1 开始。",
             "request.page_size": "每页条目数（1..200，默认 50）。",
             "request.workspace": "按工作区路径过滤会话。",
@@ -425,6 +428,7 @@ export const zh = {
           summary:
             "按 session_id 纯读完整 SessionSnapshot，平台取回后在进程内走与 traces.push 共用的合并入库逻辑。",
           fields: {
+            "request.agent_id": "可选目标 Agent 标识。",
             "request.session_id": "目标外部会话原生 ID。",
             "request.include_raw_path":
               "是否在 raw_log 可见时返回 raw_path（平台不直接打开原文件）。",
@@ -511,10 +515,12 @@ export const zh = {
           fields: {
             "request.case_id": "Benchmark 用例标识。",
             "request.prompt": "本次用例输入提示词。",
+            "request.workspace_files": "本轮注入隔离运行的可选工作区文件。",
             "request.candidate_skills": "本轮注入隔离 Runner 的完整候选 SkillBundle 数组。",
             "request.timeout_s": "单用例超时秒数。",
             "request.run_id": "支持去重时，相同请求复用同一标识。",
             "request.async": "为 true 时立即返回 202 与 job_id，后台执行并可通过 eval.jobs.get 查询。",
+            "request.subject": "可选的 targets/1 评测对象，用于基线检查或候选合成。",
             "response.status": "执行状态：completed、failed 或 timeout。",
             "response.session_id": "生成的隔离会话 ID，平台据此调用 traces.pull。",
             "response.duration_ms": "用例运行耗时（毫秒）。",
@@ -551,16 +557,27 @@ export const zh = {
         "targets.list": {
           summary: "分页列出当前作用域内的目标。使用返回的能力决定能否评测或发布。",
           fields: {
+            "request.agent_id": "可选目标 Agent 标识。",
             "request.kind": "按目标类型筛选。",
+            "request.scope": "可选目标作用域。省略时使用 Adapter 默认作用域。",
+            "request.cursor": "上一页返回的 next_cursor，原样传入。",
+            "request.limit": "每页条目数。上限为 extensions.targets.limits.max_list_page_size。",
             "response.targets": "本页的目标描述。",
+            "response.next_cursor": "has_more 为 true 时用于下一页的游标。",
             "response.has_more": "是否还有下一页。",
           },
         },
         "targets.pull": {
           summary: "按目标 ID 读取资产。生成候选时保留返回的绑定版本。",
           fields: {
+            "request.agent_id": "可选目标 Agent 标识。",
             "request.target_id": "从 targets.list 获取。",
+            "request.scope": "可选目标作用域。省略时使用 Adapter 默认作用域。",
+            "response.pulled_at": "读取资产时的 UTC ISO 8601 时间戳。",
+            "response.target": "本次读取的目标描述。",
             "response.binding_version": "绑定标识、摘要和代次。",
+            "response.target_value": "当前目标值，用作候选基线。",
+            "response.asset": "目标资产正文、格式和摘要。",
           },
         },
         "targets.push": {
@@ -818,6 +835,10 @@ export const zh = {
         spec: {
           name: "PRFC-0028",
           text: "独立服务路由、目标扩展、异步评测与写回凭证",
+        },
+        rsiApi: {
+          name: "RSI API v1",
+          text: "查阅路由、字段与内置驱动",
         },
         cli: { name: "CLI", text: "启动本地服务、导入题库与选择 Harbor 子集" },
         sdk: { name: "Adapter SDK", text: "用只读示例接入自定义会话来源" },

@@ -398,6 +398,12 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       { path: "access_level", type: '"white_box" | "gray_box" | "black_box"', required: true },
       { path: "capabilities", type: "HarnessCapabilities", required: true },
       { path: "default_visibility", type: "Record<DomainName, VisibilityState>", required: true },
+      {
+        path: "extensions",
+        type: 'HarnessInfo["extensions"]',
+        required: false,
+        example: '{ "project": { "version": "1", "worktree_id": "tree_demo" } }',
+      },
     ],
   },
 
@@ -552,6 +558,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       },
     },
     fields: [
+      { path: "request.agent_id", type: "string", required: false, example: '"default_agent"' },
       { path: "request.page", type: "number", required: false },
       { path: "request.page_size", type: "number (1..200)", required: false },
       { path: "request.workspace", type: "string", required: false },
@@ -593,6 +600,7 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       },
     },
     fields: [
+      { path: "request.agent_id", type: "string", required: false, example: '"default_agent"' },
       { path: "request.session_id", type: "string", required: true },
       { path: "request.include_raw_path", type: "boolean", required: false },
       { path: "response.snapshot", type: "SessionSnapshot", required: true },
@@ -813,10 +821,23 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
     fields: [
       { path: "request.case_id", type: "string", required: true },
       { path: "request.prompt", type: "string", required: true },
+      {
+        path: "request.workspace_files",
+        type: "SkillBundleFile[]",
+        required: false,
+        example: '[{ "rel_path": "src/parser.ts", "encoding": "utf8", "content": "export {}\\n" }]',
+      },
       { path: "request.candidate_skills", type: "SkillBundle[]", required: false },
       { path: "request.timeout_s", type: "number", required: false },
       { path: "request.run_id", type: "string", required: false },
       { path: "request.async", type: "boolean", required: false },
+      {
+        path: "request.subject",
+        type: "EvalSubject",
+        required: false,
+        example:
+          '{ "type": "baseline", "target_id": "skill:review-helper", "base": { "binding_id": "skill:review-helper", "digest": "…", "generation": 3 } }',
+      },
       { path: "response.status", type: '"completed" | "failed" | "timeout"', required: true },
       { path: "response.session_id", type: "string", required: true },
       { path: "response.duration_ms", type: "number", required: true },
@@ -887,8 +908,13 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
       },
     },
     fields: [
+      { path: "request.agent_id", type: "string", required: false, example: '"default_agent"' },
       { path: "request.kind", type: "TargetKind", required: false },
+      { path: "request.scope", type: "string", required: false, example: '"default"' },
+      { path: "request.cursor", type: "string", required: false, example: '"cursor_2"' },
+      { path: "request.limit", type: "number", required: false, example: "50" },
       { path: "response.targets", type: "TargetDescriptor[]", required: true },
+      { path: "response.next_cursor", type: "string", required: false, example: '"cursor_2"' },
       { path: "response.has_more", type: "boolean", required: true },
     ],
   },
@@ -903,16 +929,45 @@ export const RSI_CATALOG_DOCS: { [Id in CatalogItemId]: RsiCatalogDoc<Id> } = {
         target_id: "skill:review-helper",
       },
       response: {
+        pulled_at: "2026-11-27T10:15:10Z",
+        target: {
+          target_id: "skill:review-helper",
+          kind: "skill",
+          scope: "default",
+          binding_id: "skill:review-helper",
+          locator: "skills/review-helper",
+          contract_version: "1",
+          operations: [{ type: "bind_artifact", schema: {} }],
+          capabilities: { observe: true, experiment: true, publish: true, rollback: true },
+          current_version: {
+            binding_id: "skill:review-helper",
+            digest: "…",
+            generation: 3,
+          },
+        },
         binding_version: {
           binding_id: "skill:review-helper",
           digest: "…",
           generation: 3,
         },
+        target_value: { name: "review-helper" },
+        asset: {
+          kind: "skill",
+          format: "skill-bundle/1",
+          digest: "47699a76892471a66fc0ffff45e33e7f65ee3e3867c636252468dada8b901b4c",
+          body: { name: "review-helper" },
+        },
       },
     },
     fields: [
+      { path: "request.agent_id", type: "string", required: false, example: '"default_agent"' },
       { path: "request.target_id", type: "string", required: true },
+      { path: "request.scope", type: "string", required: false, example: '"default"' },
+      { path: "response.pulled_at", type: "string (ISO 8601)", required: true },
+      { path: "response.target", type: "TargetDescriptor", required: true },
       { path: "response.binding_version", type: "BindingVersion", required: true },
+      { path: "response.target_value", type: "unknown", required: true },
+      { path: "response.asset", type: "TargetAsset", required: true },
     ],
   },
 

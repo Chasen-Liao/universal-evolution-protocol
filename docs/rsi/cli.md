@@ -107,7 +107,7 @@ Both `show` and `review` return a read-only `statistics` object. This projection
 
 Project writes require trusted execution evidence for both versions on the training and test sets. The isolated Harbor runner can corroborate a successful direct Skill read by matching the Codex session, ATIF command and output, normalized tool record and the bytes of every bundled file. Confirmed observations are rechecked at job completion. Scores, ordinary tool use and deployment of the files alone cannot authorize publication. Missing evidence can yield `target_execution_unconfirmed` even when scores improved.
 
-Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex projects. The legacy stack below retains its own state and synchronization behavior.
+Project state lives under `~/.penguin/rsi-projects/<worktree>/<source>/`. Selected excerpts, run state and file backups remain local after shutdown. Approved execution may send the selected content and evaluation evidence to the configured model. The current adapter supports Codex, Claude Code, and OpenCode projects. The legacy stack below retains its own state and synchronization behavior.
 
 ## Verification through the portable Skill
 
@@ -207,8 +207,8 @@ uep-rsi benchmark import ./harbor-dataset \
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--install-hooks` | on when driver is `codex` | Install Codex Stop hooks after L2 starts |
-| `--no-install-hooks` | — | Skip Codex hook installation |
+| `--install-hooks` | on when the resolved driver supports hooks | Install Stop and SessionEnd hooks after L2 starts for `codex` or `claude_code` |
+| `--no-install-hooks` | — | Skip observation hook installation |
 
 ---
 
@@ -218,11 +218,13 @@ uep-rsi benchmark import ./harbor-dataset \
 | --- | --- |
 | `penguin` | L2 uses the Penguin disk reader (`web.db` + JSONL + Skill dirs under `~/.penguin/data` or `PENGUIN_HOME`). |
 | `codex` | L2 uses the Codex CLI driver (`codex` on `PATH`, `~/.codex` or `--codex-home`). |
+| `claude_code` | L2 uses the Claude Code driver. It reads transcripts under the config directory (`~/.claude`, `CLAUDE_CONFIG_DIR`, or `RSI_ADAPTER_CLAUDE_CONFIG_DIR`) and Skills under `<config>/skills`. |
+| `opencode` | L2 uses the OpenCode driver. It reads `opencode.db` under the data directory (`~/.local/share/opencode`, or the XDG data path, or `RSI_OPENCODE_DATA_DIR`) and Skills under `<config>/skills` (`~/.config/opencode` or `OPENCODE_CONFIG_DIR`). Hooks stay off. |
 | `auto` | Probes `codex --version` (3s timeout). If the probe succeeds, selects `codex`; otherwise selects `penguin`. |
 
-With `auto`, a machine without Codex CLI still gets a full Penguin-backed stack. Force `penguin` on mixed environments when you do not want Codex hooks or the Codex adapter profile.
+With `auto`, a machine without Codex CLI still gets a full Penguin-backed stack. Force `penguin` on mixed environments when you do not want Codex hooks or the Codex adapter profile. `auto` does not select `claude_code` or `opencode`.
 
-When the resolved driver is `codex`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`. Skipping hooks still allows discovery and synchronization of recent sessions from the configured Codex home to local L3.
+When the resolved driver is `codex` or `claude_code`, `up` defaults to installing observation hooks unless you pass `--no-install-hooks`. Skipping hooks still allows discovery and synchronization of recent sessions from the configured home to local L3.
 
 ---
 
@@ -314,7 +316,7 @@ pnpm bench:check
 | 停止 | `penguin rsi down` | `uep-rsi down` |
 | 导入基准 | `penguin rsi benchmark import <目录>` | `uep-rsi benchmark import <目录>` |
 
-- **`--driver auto`**：执行 `codex --version`，成功用 `codex`，否则回退 **`penguin`**。
+- **`--driver`**：取值为 `auto`、`codex`、`penguin`、`claude_code` 或 `opencode`。`auto` 执行 `codex --version`，成功用 `codex`，否则回退 **`penguin`**。
 - **默认端口**：L3 `7373`，L2 `7374`；数据目录 `~/.penguin/rsi-server` 与 `~/.penguin/rsi-adapter/<source_id>`。
 - **密钥文件**：POSIX `0600`；Windows 用 `icacls` 仅当前用户可读写。
 - **公开示例基准**：`benchmarks/public/demo-codex-skill`；仓库内校验 `pnpm bench:check`。

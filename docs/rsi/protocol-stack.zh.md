@@ -6,7 +6,7 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 | 层 | 已有交付物 | 责任 |
 | --- | --- | --- |
-| Protocol | `@prismshadow/rsi-protocol`、[PRFC-0028](../PRFC-0028-rsi-api.zh.md) | 定义版本化快照、可见性、摘要、错误、目标和证明 |
+| Protocol | `@prismshadow/rsi-protocol`、[PRFC-0028](../PRFC-0028-rsi-api.zh.md)、[RSI API v1](rsi-api.zh.md) | 定义版本化快照、可见性、摘要、错误、目标和证明 |
 | Runtime | `rsi-adapter`、`rsi-eval-cell`、`rsi-server`、`rsi-stack` | L2 在来源端执行操作，L3 保存经验、编排实验和签发证明。CLI 负责本地编排 |
 | Adapter SDK | `@prismshadow/rsi-adapter/sdk` | 将第三方会话读取函数接入 L2，复用鉴权、可见性过滤、摘要和持久化 revision |
 
@@ -18,7 +18,7 @@ UEP 让不同的 Agent Harness 共享经验采集、候选评测、验证和受�
 
 ### 项目模式
 
-[当前项目工作流](project-workbench.zh.md)由 UEP Skill 启动，独立的本机 Workbench 与 Skill 共享 L3。L2 的 `extensions.project.version = "1"` 表示可按工作树查询。只有本机 Codex 项目模式实现此能力。未声明能力的适配器继续使用原接口。
+[当前项目工作流](project-workbench.zh.md)由 UEP Skill 启动，独立的本机 Workbench 与 Skill 共享 L3。L2 的 `extensions.project.version = "1"` 表示可按工作树查询。本机 Codex、Claude Code 和 OpenCode 项目模式实现此能力。未声明能力的适配器继续使用原接口。
 
 | 操作 | 权限与用途 |
 | --- | --- |
@@ -64,7 +64,7 @@ Workbench 未固定实验时会跟随唯一正在运行的实验。有多个运�
 
 在仓库根目录执行 `pnpm --filter @prismshadow/rsi-protocol build`，从 `packages/rsi-protocol/dist/` 取出 `l2.openapi.json` 和 `l2.schema.json`。使用包含这两个文件的协议包时，也可直接通过 `@prismshadow/rsi-protocol/l2.openapi.json` 和 `@prismshadow/rsi-protocol/l2.schema.json` 读取。前者为独立的 OpenAPI 3.1 文档，覆盖 17 个 L2 操作。后者为 JSON Schema 2020-12 定义集，校验时按消息名引用，例如 `l2.schema.json#/$defs/TracesPullResponse`。
 
-请求使用 control Bearer，满足操作的 `x-any-scope` 中任一权限。通过 `GET /v1/info` 确认能力，只读来源可从[示例](../../examples/trace-adapter/README.md)的三个 GET 接口开始。路径 ID 只编码一次，尤其要编码目标中的 `#`。GET 和 DELETE 不带请求体。除了 `names`，查询参数不能重复。布尔值使用 `true` 或 `false`。读取 Skill 时省略 `names` 获取全部，`names=` 获取空集。未绑定 Agent 时读取和部署 Skill 需传 `agent_id`。异步评测收到 202 后按 `Location` 轮询。错误响应使用 `RsiErrorEnvelope`。
+请求使用 control Bearer，满足操作的 `x-any-scope` 中任一权限。通过 `GET /v1/info` 确认能力，只读来源可从[示例](../../examples/trace-adapter/README.md)的三个 GET 接口开始。路径、字段和内置驱动见 [RSI API v1](rsi-api.zh.md)。路径 ID 只编码一次，尤其要编码目标中的 `#`。GET 和 DELETE 不带请求体。除了 `names`，查询参数不能重复。布尔值使用 `true` 或 `false`。读取 Skill 时省略 `names` 获取全部，`names=` 获取空集。未绑定 Agent 时读取和部署 Skill 需传 `agent_id`。异步评测收到 202 后按 `Location` 轮询。错误响应使用 `RsiErrorEnvelope`。
 
 旧动作路由已移除。切换时同步升级适配器与调用方，并实际执行一次列表和会话读取。仅验证 `protocol_version: "v1"` 无法区分新旧接口。
 

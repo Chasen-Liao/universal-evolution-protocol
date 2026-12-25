@@ -1,12 +1,13 @@
 /** Specification, client guides, examples and upstream references. */
 import { ExternalLinkIcon, useSiteLocale } from "@prismshadow/penguin-ui/site";
 import { S } from "../../lib/strings";
-import { PENGUIN_REPO_URL, PENGUIN_SITE_URL, REPO_URL, localizedDoc, RSI_API_SPEC_URL } from "../../lib/links";
+import { PENGUIN_REPO_URL, PENGUIN_SITE_URL, REPO_URL, localizedDoc, RSI_API_REF_URL, RSI_API_SPEC_URL } from "../../lib/links";
 import { Section } from "../../components/section";
 import { ExternalLink, ExternalLinkScope } from "../../components/external-link";
 
 const ITEMS = [
   { key: "spec", href: RSI_API_SPEC_URL },
+  { key: "rsiApi", href: RSI_API_REF_URL },
   { key: "cli", href: `${REPO_URL}/blob/main/docs/rsi/cli.md` },
   { key: "sdk", href: `${REPO_URL}/tree/main/examples/trace-adapter` },
   { key: "workbench", href: `${REPO_URL}/blob/main/plugins/rsi-experiment-workbench/README.md` },
