@@ -24,6 +24,7 @@ import { Glyph, UepLogo, SvgIcon } from './boardIcons.js';
 import { Thumbnail } from './board.js';
 import { driverName, globalSources, targetLabel } from './skillCatalog.js';
 import { DiscoveryContext } from './discovery.js';
+import Guide from './Guide.js';
 
 export type ModalId =
   | null
@@ -32,6 +33,7 @@ export type ModalId =
   | 'history'
   | 'connections'
   | 'docs'
+  | 'guide'
   | 'settings'
   | 'delete';
 
@@ -335,6 +337,15 @@ export function CompactRail({
         <button
           type="button"
           className="rail-btn"
+          title="新手引导"
+          aria-label="新手引导"
+          onClick={() => onOpenModal('guide')}
+        >
+          <SvgIcon id="target" size={15} />
+        </button>
+        <button
+          type="button"
+          className="rail-btn"
           title="显示设置"
           aria-label="显示设置"
           onClick={() => onOpenModal('settings')}
@@ -531,6 +542,10 @@ export function Side({
           <SvgIcon id="book" size={14} />
           使用文档
         </button>
+        <button type="button" className="foot-btn" onClick={() => onOpenModal('guide')}>
+          <SvgIcon id="target" size={14} />
+          新手引导
+        </button>
         <button type="button" className="foot-btn" onClick={() => onOpenModal('settings')}>
           <SvgIcon id="settings" size={14} />
           设置
@@ -700,6 +715,7 @@ export interface OverlayProps {
   onChangeQuiet: (quiet: boolean) => void;
   activeSourceId?: string;
   onSelectSource?: (source: Source) => void;
+  onStartGuide?: () => void;
 }
 
 export function Overlay({
@@ -720,6 +736,7 @@ export function Overlay({
   onChangeQuiet,
   activeSourceId,
   onSelectSource,
+  onStartGuide,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -773,6 +790,7 @@ export function Overlay({
             {modal === 'history' && '实验记录'}
             {modal === 'connections' && '环境连接概览'}
             {modal === 'docs' && '工作台操作说明'}
+            {modal === 'guide' && '新手引导'}
             {modal === 'settings' && '显示与主题设置'}
             {modal === 'delete' && '移除画布'}
           </strong>
@@ -1003,15 +1021,17 @@ export function Overlay({
           {modal === 'docs' && (
             <div className="modal-docs">
               <ol>
-                <li>点「启动扫描」同步全局 Skill。点击名称选整份，展开分段可只优化其中一节。</li>
-                <li>点「扫描会话」，勾选至少两条任务不同的会话，再导入。</li>
-                <li>检查提取的题目，点「生成测试题库」。训练和测试使用不同的会话。</li>
-                <li>到自进化引擎核对计划和预算，确认后启动。验证通过后再决定是否应用。</li>
+                <li>连接环境：启动扫描全局 Skills → 选择 Harness → 连接；同时装了 Codex 和 Claude Code 时可以切换。</li>
+                <li>准备实验：选择要优化的 Target（当前工作台从全局 Skill 中选择整份或其中一节）；扫描历史会话后勾选 1–32 条，点「让 Penguin 提题」，或「导入所选会话」手动整理题目，再生成测试题库。</li>
+                <li>自动进化：到「自进化引擎」核对计划和预算，确认后启动；候选在隔离环境中评测，不会自动改动原文件。</li>
+                <li>验证与应用：查看得分与退步题，确认没有退步后再写回，写回后可回滚；遇到报错可用「让 Penguin 协助排查」。</li>
               </ol>
               <p>刷新会清空未保存的草稿。已保存的实验可以在「运行记录」中打开。</p>
               <p>拖动画布移动视角，双击空白处复位。按 <code>⌘ / Ctrl + K</code> 搜索，按 <code>Esc</code> 返回。</p>
             </div>
           )}
+
+          {modal === 'guide' && <Guide onStart={onStartGuide ?? onClose} onSkip={onClose} />}
 
           {modal === 'settings' && (
             <div className="modal-sections">
