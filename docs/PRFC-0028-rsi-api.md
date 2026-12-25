@@ -327,7 +327,7 @@ All error responses use `{error: {code, message, phase, retryable, repair_hint, 
 
 ### Multi-harness adapters, deployment topologies, and first-round validation
 
-Built-in drivers are Codex CLI and Penguin. Claude Code and OpenCode are design examples. Custom sources can use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
+Built-in drivers are Codex, Claude Code, OpenCode, and Penguin. Custom sources use the [read-only SDK](../examples/trace-adapter/) for trace discovery and reads. The Codex version below identifies the initial validation baseline.
 
 | Harness | Hook style | Session read path | Core adaptation constraints |
 |---|---|---|---|

@@ -327,7 +327,7 @@ Codex 的 `global` 对应 `$CODEX_HOME/AGENTS.md`。管理员可以配置 `RSI_A
 
 ### 多系统 Adapter 边界、部署拓扑与首轮验证契约
 
-内置驱动为 Codex CLI 和 Penguin。Claude Code 和 OpenCode 是适配设计示例。自定义来源可用[只读 SDK](../examples/trace-adapter/) 实现会话发现和读取。下表中的 Codex 版本对应首轮验证。
+内置驱动为 Codex、Claude Code、OpenCode 和 Penguin。自定义来源使用[只读 SDK](../examples/trace-adapter/) 做会话发现和读取。下表中的 Codex 版本对应首轮验证。
 
 | 外部 Harness | Hook 流派 | 会话读取路径 | 核心适配约束 |
 |---|---|---|---|

@@ -6,6 +6,7 @@
 
 - [Protocol stack and compatibility (中文)](docs/rsi/protocol-stack.zh.md) · [Read-only Adapter SDK example](examples/trace-adapter/) · [UEP Skill](skills/uep/SKILL.md) · [Local project Workbench](docs/rsi/cli.md#project-mode)
 - **Specification**: [PRFC-0028: RSI API (English)](docs/PRFC-0028-rsi-api.md) · [PRFC-0028: RSI API (中文)](docs/PRFC-0028-rsi-api.zh.md)
+- **API reference**: [RSI API v1 (English)](docs/rsi/rsi-api.md) · [RSI API v1 (中文)](docs/rsi/rsi-api.zh.md)
 - **Interactive Protocol Showcase**: [https://prism-shadow.github.io/universal-evolution-protocol/](https://prism-shadow.github.io/universal-evolution-protocol/) *(source in [`landing/`](landing/))*
 - **Related Ecosystem**: [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) · [AMSP](https://penguin.ooo/amsp)
 - **Implementation example**: [standalone Codex CLI Adapter](examples/codex-cli-adapter/) with a runnable contract check and PRFC alignment notes.

@@ -4,8 +4,12 @@ import test from "node:test";
 
 const { operations } = JSON.parse(readFileSync("packages/rsi-protocol/http-v1.json", "utf8"));
 
-for (const lang of ["", ".zh"]) {
-  const doc = "docs/PRFC-0028-rsi-api" + lang + ".md";
+for (const doc of [
+  "docs/PRFC-0028-rsi-api.md",
+  "docs/PRFC-0028-rsi-api.zh.md",
+  "docs/rsi/rsi-api.md",
+  "docs/rsi/rsi-api.zh.md",
+]) {
   test(doc + " matches every v1 method, route, service and accepted scope", () => {
     const declared = [];
     for (const row of readFileSync(doc, "utf8").split(/\r?\n/)) {
