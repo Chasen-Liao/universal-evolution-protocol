@@ -749,6 +749,7 @@ export interface OverlayProps {
   activeSourceId?: string;
   onSelectSource?: (source: Source) => void;
   onStartGuide?: (action?: GuideAction) => void;
+  localConnection?: ReactElement;
 }
 
 export function Overlay({
@@ -771,6 +772,7 @@ export function Overlay({
   activeSourceId,
   onSelectSource,
   onStartGuide,
+  localConnection,
 }: OverlayProps): ReactElement | null {
   const [query, setQuery] = useState('');
   const [pendingSourceId, setPendingSourceId] = useState<string>();
@@ -964,7 +966,7 @@ export function Overlay({
             </div>
           )}
 
-          {modal === 'connections' && (
+          {modal === 'connections' && (localConnection ?? (
             <div className="modal-sections">
               <div className="modal-section">
                 <div className="between">
@@ -1074,7 +1076,7 @@ export function Overlay({
                 )}
               </details>
             </div>
-          )}
+          ))}
 
           {modal === 'docs' && (
             <div className="modal-docs">
@@ -1091,9 +1093,11 @@ export function Overlay({
 
           {modal === 'guide' && (
             <Guide
+              localConnection={localConnection}
               draft={activeCanvas?.draft}
               overview={overview}
               experiment={activeExperiment}
+              round={activeCanvas?.round}
               onStart={onStartGuide ?? (() => onClose())}
               onSkip={onClose}
             />

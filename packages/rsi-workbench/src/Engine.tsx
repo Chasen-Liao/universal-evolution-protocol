@@ -61,6 +61,7 @@ export default function Engine(props: PanelProps) {
 
   const [health, setHealth] = useState<SourceHealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [healthRetry, setHealthRetry] = useState(0);
   const [experimentDetail, setExperimentDetail] = useState<ExperimentDetail | null>(null);
   const benchmarkId = experiment?.benchmark_id ?? experimentDetail?.benchmark_id ?? activeBenchmark?.benchmark_id;
   const benchmarkDetail = useBenchmarkDetail(api, canRead ? benchmarkId : undefined, props.refreshKey);
@@ -83,6 +84,7 @@ export default function Engine(props: PanelProps) {
       return;
     }
     const ac = new AbortController();
+    setHealth(null);
     setHealthError(null);
     void api<SourceHealthResponse>(`/sources/${encodeURIComponent(sourceId)}/health`, undefined, ac.signal)
       .then((res) => {
@@ -101,7 +103,7 @@ export default function Engine(props: PanelProps) {
         setHealthError(msg);
       });
     return () => ac.abort();
-  }, [api, activeSource?.source_id, canRead, props.refreshKey]);
+  }, [api, activeSource?.source_id, canRead, props.refreshKey, healthRetry]);
 
   useEffect(() => {
     setReport(null);
@@ -402,6 +404,10 @@ export default function Engine(props: PanelProps) {
           benchmarkDetail={benchmarkDetail}
           health={health}
           healthError={healthError}
+          onRetryPrerequisites={() => {
+            setHealthRetry(n => n + 1);
+            refresh();
+          }}
           experiment={experiment}
           experimentDetail={experimentDetail}
           round={activeRound}

@@ -81,6 +81,7 @@ export type DraftUpdate = Draft | ((current: Draft) => Draft);
 export interface PanelProps {
   api: Api;
   host?: 'penguin' | 'browser';
+  localConnection?: import('react').ReactElement;
   overview: Overview;
   canvasId: string;
   node: NodeId;

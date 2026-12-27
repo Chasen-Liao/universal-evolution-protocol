@@ -502,7 +502,7 @@ const FINISHED_STATUSES = new Set([
 
 const FAILED_STATUSES = new Set(['failed', 'error']);
 
-function wasCancelled(status?: string): boolean {
+export function wasCancelled(status?: string): boolean {
   return ['canceled', 'cancelled'].includes(normStatus(status));
 }
 
@@ -544,6 +544,15 @@ export function motorStageFromStatus(status?: string): 0 | 1 | 2 | 3 {
   if (s === 'generating') return 2;
   if (s === 'verifying' || isFinishedStatus(s) || isAppliedStatus(s)) return 3;
   return 0;
+}
+
+export function isRecoverableLocalOffline(
+  host: unknown,
+  session: Record<string, unknown> | null | undefined,
+): boolean {
+  if (host !== 'penguin' || !session || session.connected === true) return false;
+  if (session.source === 'local_handoff' && session.connected === false) return true;
+  return session.configured === false && !['saved', 'env'].includes(String(session.source));
 }
 
 export function isSessionFault(overview: Overview, source?: Source): boolean {
@@ -594,7 +603,7 @@ export function statusLabel(
   return { text: '准备实验', tone: 'idle' };
 }
 
-export function stageIndex(canvas: CanvasItem, overview: Overview, exp?: Experiment): 0 | 1 | 2 | 3 {
+export function stageIndex(canvas: Pick<CanvasItem, 'draft' | 'round'>, overview: Overview, exp?: Experiment): 0 | 1 | 2 | 3 {
   if (exp) {
     if (canvas.round < exp.current_round || wasCancelled(exp.status)) return 3;
     if (isPlanningRound(exp, canvas.round)) return 2;
@@ -703,7 +712,7 @@ export interface NodeContent {
 }
 
 export function computeNodeContent(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'draft' | 'round'>,
   overview: Overview,
   id: NodeId,
   exp?: Experiment,
@@ -729,7 +738,7 @@ export function computeNodeContent(
         detail:
           overview.sources.length > 0
             ? '发现 Agent 与全局 Skills'
-            : '请先接入本机项目',
+            : isRecoverableLocalOffline(overview.session.host, overview.session) ? '请先连接本机服务' : '请先接入本机项目',
         action: overview.sources.length > 0 ? '启动扫描' : '接入 Agent',
       };
     }

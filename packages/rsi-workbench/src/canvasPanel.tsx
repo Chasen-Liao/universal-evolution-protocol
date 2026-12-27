@@ -54,6 +54,7 @@ function NodeDialog({
   Panel,
   canvasName,
   refreshError,
+  localConnection,
   api,
   overview,
   canvasId,
@@ -189,6 +190,7 @@ function NodeDialog({
             <p className="inline-banner" role="alert">来源刷新失败，仍显示上次的列表。{refreshError}</p>
           )}
           <Panel
+            localConnection={localConnection}
             scanSkills={scanSkills}
             scanSessions={scanSessions}
             generateBench={generateBench}

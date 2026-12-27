@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Api, Draft, Experiment, Overview, Source } from '../src/contract';
-import { createCanvas } from '../src/canvasState';
+import { computeNodeContent, createCanvas, isRecoverableLocalOffline } from '../src/canvasState';
+import { PanelHost } from '../src/canvasPanel';
+import { DiscoveryContext } from '../src/discovery';
 import {
   buildGuideView,
   dismissGuide,
@@ -138,6 +140,33 @@ it('offers the guide again from the sidebar, compact rail and current-flow docs'
   expect(docs).not.toContain('勾选至少两条任务不同的会话');
 });
 
+it('keeps the local connection action inside Penguin dialogs after dismissing the desktop notice', () => {
+  const session = { host:'penguin', configured: false, connected: false, source: null };
+  expect(isRecoverableLocalOffline('penguin', session)).toBe(true);
+  expect(isRecoverableLocalOffline('penguin', {})).toBe(false);
+  expect(isRecoverableLocalOffline('penguin', { ...session, connected: true })).toBe(false);
+  expect(isRecoverableLocalOffline('penguin', { ...session, source: 'env' })).toBe(false);
+  expect(isRecoverableLocalOffline('browser', session)).toBe(false);
+  const overview = { ...overviewOf(), session };
+  expect(computeNodeContent(createCanvas(), overview, 'agent').detail).toBe('请先连接本机服务');
+  expect(computeNodeContent(createCanvas(), overviewOf(), 'agent').detail).not.toBe('请先连接本机服务');
+  const localConnection = <button onClick={noop}>连接本机工作台</button>;
+  const guide = overlay({ overview, localConnection });
+  expect(guide).toContain('连接本机工作台');
+  expect(guide).not.toContain('penguin rsi up');
+  expect(overlay({ modal: 'connections', overview, localConnection })).toContain('连接本机工作台');
+  const html = renderToStaticMarkup(
+    <DiscoveryContext.Provider value={{ canvasId: 'c', frame: null, run: vi.fn(), reveal: noop, cancel: noop }}>
+      <PanelHost Panel={Panel} canvasName="未命名实验" canvasId="c" node="agent" host="penguin"
+        api={vi.fn()} overview={overview} localConnection={localConnection} draft={{}} setDraft={noop}
+        bind={noop} round={1} setRound={noop} open={noop} refresh={noop} />
+    </DiscoveryContext.Provider>,
+  );
+  expect(html).toContain('连接本机工作台');
+  expect(html).not.toContain('尚未接入全局来源');
+  expect(html).not.toContain('选择项目目录');
+});
+
 function fakeStorage() {
   const map = new Map<string, string>();
   return {
@@ -200,6 +229,8 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
     .toEqual({ type: 'open', node: 'sessions' });
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal))
     .toEqual({ type: 'open', node: 'engine' });
+  expect(buildGuideView({ source: codex, target, benchmark: bench }, withGlobal).primaryLabel)
+    .toBe('继续 · 核对计划与启动');
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, running))
     .toEqual({ type: 'open', node: 'engine' });
   expect(nextGuideAction(draft({ source: codex, target, imported, benchmark: bench }), withGlobal, finished))
@@ -209,6 +240,37 @@ it('starts at the first missing step and tracks 4-stage progress when reopened m
   expect(midView.completedCount).toBe(1);
   expect(midView.stages.map((s) => s.status)).toEqual(['done', 'current', 'upcoming', 'upcoming']);
   expect(midView.primaryLabel).toBe('继续 · 扫描历史会话');
+});
+
+it.each([
+  ['ready', 'engine', '查看计划', '待启动', 'current'],
+  ['running', 'engine', '查看进度', '运行中', 'current'],
+  ['paused', 'engine', '查看与恢复', '已暂停', 'current'],
+  ['cancelled', 'delivery', '查看验证记录', '已结束', 'ended'],
+  ['canceled', 'delivery', '查看验证记录', '已结束', 'ended'],
+  ['failed', 'delivery', '查看结果', '执行异常', 'ended'],
+  ['completed', 'delivery', '查看结果', '已完成', 'done'],
+  ['awaiting_deploy', 'delivery', '审阅并应用', '已通过', 'done'],
+  ['deployed', 'delivery', '查看报告', '已应用', 'done'],
+  ['rolled_back', 'delivery', '查看报告', '已回滚', 'done'],
+])('uses the bound %s round even after draft imports are forgotten', (status, node, label, summary, stage) => {
+  const overview = overviewOf([{ source_id: 's', name: 'Codex', driver: 'codex', global_skills: true }]);
+  const exp = { exp_id: 'e', source_id: 's', target_id: 'skill:S', benchmark_id: 'b', current_round: 3, name: 'E', status };
+  const view = buildGuideView({}, overview, exp);
+  expect(view.primaryAction).toEqual({ type: 'open', node });
+  expect(view.primaryLabel).toBe(`第 3 轮 · ${label}`);
+  expect(view.stages[2]?.status).toBe(stage);
+  expect(view.stages.map(s => s.summary).join(' ')).toContain(summary);
+  expect(view.stages.map(s => s.actionLabel).join(' ')).not.toMatch(/启动|扫描/);
+  expect(view.stages.map(s => s.action.type)).toEqual(['open', 'open', 'open', 'open']);
+});
+
+it('keeps the selected historical round in the guide while a newer round is running', () => {
+  const exp = { exp_id: 'e', source_id: 's', current_round: 3, name: 'E', status: 'running' };
+  const view = buildGuideView({}, overviewOf(), exp, 1);
+  expect(view.primaryAction).toEqual({ type: 'open', node: 'delivery' });
+  expect(view.primaryLabel).toBe('第 1 轮 · 查看报告');
+  expect(view.stages[2]?.summary).toBe('第 1 轮历史记录');
 });
 
 it('renders direct jump actions on Engine and Delivery empty states when prerequisites are missing', () => {

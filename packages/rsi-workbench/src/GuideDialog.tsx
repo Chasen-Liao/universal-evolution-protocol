@@ -14,10 +14,13 @@ export interface GuideProps {
   draft?: Draft;
   overview?: Overview;
   experiment?: Experiment;
+  round?: number;
+  localConnection?: ReactElement;
 }
 
 const STATUS_LABELS = {
   done: '已完成',
+  ended: '已结束',
   current: '当前步骤',
   upcoming: '待完成',
 } as const;
@@ -28,8 +31,10 @@ export default function Guide({
   draft,
   overview,
   experiment,
+  round,
+  localConnection,
 }: GuideProps): ReactElement {
-  const view = overview ? buildGuideView(draft ?? {}, overview, experiment) : null;
+  const view = overview ? buildGuideView(draft ?? {}, overview, experiment, round) : null;
   const steps = view ? view.stages : GUIDE_STEPS.map((step, idx) => ({
     ...step,
     status: idx === 0 ? ('current' as const) : ('upcoming' as const),
@@ -42,7 +47,7 @@ export default function Guide({
     <div className="modal-guide">
       <p className="guide-lead">{GUIDE_LEAD}</p>
       <p className="guide-note">{GUIDE_TARGET_NOTE}</p>
-      {view && !view.hasSources && (
+      {localConnection ?? (view && !view.hasSources && (
         <div className="guide-cli" role="note">
           <span>当前尚未检测到本机来源，可在终端启动本地栈或打开项目：</span>
           <div className="guide-cli-cmds">
@@ -50,7 +55,7 @@ export default function Guide({
             <code>uep-rsi open --cwd .</code>
           </div>
         </div>
-      )}
+      ))}
       <ol className="guide-steps">
         {steps.map((step, i) => (
           <li key={step.id} className={`guide-step is-${step.status}`}>
@@ -97,7 +102,7 @@ export default function Guide({
         <button type="button" className="top-btn" onClick={onSkip}>
           跳过，不再提示
         </button>
-        <button type="button" className="primary" onClick={() => onStart()}>
+        <button type="button" className="primary" onClick={() => onStart(view?.primaryAction)}>
           {view ? view.primaryLabel : '开始第一步'}
         </button>
       </div>
