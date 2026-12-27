@@ -38,6 +38,7 @@ export interface WorkspaceState {
   namespace: string;
   currentId: string | null;
   items: CanvasItem[];
+  removedExpIds?: string[];
   boundExperiments: Record<string, Experiment>;
 }
 
@@ -163,7 +164,7 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
     if (typeof localStorage === 'undefined') return null;
     const raw = localStorage.getItem(storageKeyForNamespace(namespace));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { items?: unknown; currentId?: unknown };
+    const parsed = JSON.parse(raw) as { items?: unknown; currentId?: unknown; removedExpIds?: unknown };
     if (!Array.isArray(parsed.items)) return null;
     const rawItems: unknown[] = parsed.items;
     const items: CanvasItem[] = rawItems
@@ -185,6 +186,9 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
       namespace,
       currentId: typeof parsed.currentId === 'string' ? parsed.currentId : null,
       items,
+      removedExpIds: Array.isArray(parsed.removedExpIds)
+        ? parsed.removedExpIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+        : [],
       boundExperiments: {},
     };
   } catch {
@@ -197,6 +201,7 @@ export function saveWorkspace(ws: WorkspaceState): void {
     if (typeof localStorage === 'undefined') return;
     const serialized = {
       currentId: ws.currentId,
+      removedExpIds: ws.removedExpIds,
       items: ws.items.map((item) => ({
         id: item.id,
         name: item.name,
@@ -223,6 +228,7 @@ function experimentName(exp: Experiment, target = exp.target_id) {
 
 export function reconcileOverview(prev: WorkspaceState | null, overview: Overview): WorkspaceState {
   const baseItems: CanvasItem[] = prev && prev.namespace === overview.namespace ? prev.items : [];
+  const removedExpIds = prev?.namespace === overview.namespace ? prev.removedExpIds ?? [] : [];
   const boundExperiments: Record<string, Experiment> =
     prev && prev.namespace === overview.namespace ? { ...prev.boundExperiments } : {};
 
@@ -231,6 +237,8 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
   }
 
   const knownExpIds = new Set(baseItems.map((item) => item.expId).filter((id): id is string => Boolean(id)));
+  // Keep removed experiments available in history without recreating their cards on refresh.
+  for (const id of removedExpIds) knownExpIds.add(id);
   const items: CanvasItem[] = baseItems.map((item) => {
     const exp = item.expId ? boundExperiments[item.expId] : undefined;
     const syncedDraft = syncDraftWithOverview(item.draft, overview, exp);
@@ -261,6 +269,7 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
     namespace: overview.namespace,
     currentId: activeValid ? prevCurrent : firstActive,
     items,
+    removedExpIds,
     boundExperiments,
   };
 }
@@ -304,7 +313,7 @@ export function resolveExperiment(
 }
 
 export function resolveSource(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'draft'>,
   overview: Overview,
   exp?: Experiment,
 ): Source | undefined {
@@ -373,10 +382,14 @@ export function unarchiveCanvas(ws: WorkspaceState, id: string): WorkspaceState 
 }
 
 export function removeLocalCanvas(ws: WorkspaceState, id: string): WorkspaceState {
+  const expId = ws.items.find((item) => item.id === id)?.expId;
   const items = ws.items.filter((item) => item.id !== id);
   const currentId =
     ws.currentId === id ? (items.find((item) => !item.archived)?.id ?? null) : ws.currentId;
-  return { ...ws, currentId, items };
+  const removedExpIds = expId && !items.some(item => item.expId === expId)
+    ? [...new Set([...(ws.removedExpIds ?? []), expId])]
+    : ws.removedExpIds;
+  return { ...ws, currentId, items, removedExpIds };
 }
 
 export function setCanvasDraft(ws: WorkspaceState, id: string, next: DraftUpdate): WorkspaceState {
@@ -399,6 +412,7 @@ export function bindCanvasExperiment(ws: WorkspaceState, id: string, exp: Experi
   const nextRound = exp.current_round >= 1 ? Math.floor(exp.current_round) : 1;
   return {
     ...ws,
+    removedExpIds: ws.removedExpIds?.filter(id => id !== exp.exp_id),
     boundExperiments: { ...ws.boundExperiments, [exp.exp_id]: exp },
     items: ws.items.map((item) => {
       if (item.id !== id) return item;
@@ -546,7 +560,7 @@ export function isSessionFault(overview: Overview, source?: Source): boolean {
 }
 
 export function statusLabel(
-  canvas: CanvasItem,
+  canvas: Pick<CanvasItem, 'round' | 'draft'>,
   overview: Overview,
   exp?: Experiment,
 ): { text: string; tone: 'idle' | 'ok' | 'live' | 'bad' } {
