@@ -8,8 +8,8 @@ import {
   extractErrorDetails,
   formatSessionDate,
   generationIssue,
+  importedTask,
   materializeSelections,
-  scoringGuide,
   sessionDisplayTitle,
   sessionKey,
   sessionPage,
@@ -237,8 +237,17 @@ export default function SessionLibrary(props: SessionExtractProps) {
           .includes(query);
       });
 
-  const hidden = selected.length - visible.filter(s => selectedKeys.has(sessionKey(s))).length;
-  const allVisibleSelected = visible.length > 0 && visible.every(row => selectedKeys.has(sessionKey(row)));
+  const additions = visible.filter(row => !selectedKeys.has(sessionKey(row)));
+  const visibleSelected = visible.length - additions.length;
+  const hidden = selected.length - visibleSelected;
+  const remaining = MAX_SELECTED_SESSIONS - selected.length;
+  const clearVisible = visibleSelected > 0 && (!additions.length || atSelectionLimit);
+  function selectionAction() {
+    if (clearVisible) return additions.length ? '取消当前结果的勾选' : '取消全选';
+    if (atSelectionLimit) return '已达选择上限';
+    if (additions.length > remaining) return selected.length ? `再选 ${remaining} 条` : `选择前 ${remaining} 条`;
+    return '全选当前结果';
+  }
 
   function more() {
     if (next == null) return;
@@ -265,18 +274,12 @@ export default function SessionLibrary(props: SessionExtractProps) {
   }
 
   function selectAllVisible() {
-    if (allVisibleSelected) {
+    if (clearVisible) {
       const visibleKeys = new Set(visible.map(sessionKey));
       updateSelected(selected.filter(s => !visibleKeys.has(sessionKey(s))));
       return;
     }
-    const additions = visible.filter(row => !selectedKeys.has(sessionKey(row)));
-    const remaining = MAX_SELECTED_SESSIONS - selected.length;
-    if (remaining <= 0) {
-      fail(`每次最多选择 ${MAX_SELECTED_SESSIONS} 条会话。`);
-      setErrorKind('readonly');
-      return;
-    }
+    if (remaining <= 0) return;
     updateSelected([...selected, ...additions.slice(0, remaining)]);
   }
 
@@ -301,7 +304,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
         if (!statement) {
           throw new Error(`「${titleOf(row).slice(0, 48)}」没有可提取的用户任务，请取消勾选。`);
         }
-        return { ...row, statement, rubric: scoringGuide(statement) };
+        return importedTask(row, statement, existing);
       });
       const changed = tasks.length !== imported.length || tasks.some((row, i) => row !== imported[i]);
       if (changed) {
@@ -666,10 +669,10 @@ export default function SessionLibrary(props: SessionExtractProps) {
                   {!locked && (
                     <button
                       className="quiet-link"
-                      disabled={!!busy || !visible.length}
+                      disabled={!!busy || !visible.length || (atSelectionLimit && !clearVisible)}
                       onClick={selectAllVisible}
                     >
-                      {allVisibleSelected ? '取消全选' : '全选当前结果'}
+                      {selectionAction()}
                     </button>
                   )}
                 </div>
@@ -704,7 +707,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                           )}
                           <span>
                             <strong title={name}>{name}</strong>
-                            <small title={id}>{context}</small>
+                            <small title={id}>{context === name ? shortId : context}</small>
                           </span>
                         </label>
                         <button
@@ -719,6 +722,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       </div>
                       {expanded && (
                         <section className="task-preview">
+                          {!locked && !!list?.length && <small>选题仅影响手动导入，Penguin 按会话提题。</small>}
                           {!list ? (
                             <small>{busy || '暂时无法预览'}</small>
                           ) : list.length === 0 ? (
@@ -731,6 +735,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                                     type="radio"
                                     name={`turn-${key}`}
                                     checked={checked && turn === i}
+                                    disabled={!!busy || (!checked && atSelectionLimit)}
                                     onChange={() => {
                                       pick(new Map(turns).set(key, i));
                                       if (!checked) toggle(row);
@@ -843,7 +848,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 )}
                 <small>
                   {atSelectionLimit
-                    ? `已达上限 ${MAX_SELECTED_SESSIONS} 条`
+                    ? `已达上限 ${MAX_SELECTED_SESSIONS} 条${hidden ? ` · ${hidden} 条不在当前结果中` : ''}`
                     : hidden
                       ? `有 ${hidden} 条不在当前结果中`
                       : draft.benchmark
@@ -856,6 +861,11 @@ export default function SessionLibrary(props: SessionExtractProps) {
                   disabled={!!busy}
                   className="quiet-link"
                   onClick={() => {
+                    pick(new Map());
+                    expand(undefined);
+                    if (selected.length !== imported.length || selected.some((row, i) => sessionKey(row) !== sessionKey(imported[i]!))) {
+                      updateSelected(imported);
+                    }
                     choose(false);
                     fail('');
                   }}
