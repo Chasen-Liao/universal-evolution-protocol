@@ -799,6 +799,8 @@ function publicConnectionView(resolved: ResolvedConfig) {
 
 interface EmbeddedStackHandle {
   openLocalBrowser?: () => Promise<void>;
+  workbenchNotice?: (l3Url?: string) => { textZh: string } | undefined;
+  localWorkbenchNotice?: (l3Url: string) => Promise<{ textZh: string } | undefined>;
   defaultUpOptions?: () => { serverBin?: string };
   chooseProject?: () => Promise<string[] | null>;
   settings?: () => { concurrency?: number };
@@ -998,7 +1000,8 @@ export default {
                     const stack = await resolveEmbeddedStackService();
                     if (!stack?.openLocalBrowser) return errorResponse(503, "stack_unavailable", "未加载新版工作台插件。");
                     await stack.openLocalBrowser();
-                    return { status: 200, body: { ok: true } };
+                    const notice = stack.workbenchNotice?.();
+                    return { status: 200, body: { ok: true, ...(notice && { warning: notice.textZh }) } };
                   } catch (err) {
                     if (isPlainObject(err) && err.code === "legacy_workbench") {
                       return errorResponse(409, "legacy_workbench", "本机服务仍在提供旧版工作台。请在实验结束后，到 Penguin 的 UEP 设置中重启本地 RSI 栈，再打开浏览器。");
@@ -1053,6 +1056,10 @@ export default {
                   }
                   if (clientId) stackSvc.acquireLease?.(clientId);
                   const res = await stackSvc.up();
+                  if (res.ok === false && res.code === "managed_server_required") {
+                    return errorResponse(502, res.code,
+                      "当前本机服务未提供工作台托管身份。若通过 uep-rsi up 启动，请等实验结束后按原配置停止该栈，再从 Penguin 的 UEP 设置启动本地 RSI 栈。");
+                  }
                   return {
                     status: res.ok === false ? 502 : 200,
                     body: sanitizeStackResponse(res),
@@ -1209,8 +1216,12 @@ export default {
                   : await resolveL3Config(stateDir);
 
                 if (request.method === "GET" && route === "/canvas/overview") {
+                  const localUrl = !host.localConsole && resolved.source === "local_handoff" && resolved.config?.l3_url;
+                  const embedded = localUrl ? await resolveEmbeddedStackService() : null;
+                  const notice = localUrl ? await embedded?.localWorkbenchNotice?.(localUrl) : undefined;
                   return buildCanvasOverview({
                     resolved,
+                    workbenchNotice: notice?.textZh,
                     hostKind: host.localConsole ? "browser" : "penguin",
                     activeLocalSourceIds:
                       resolved.source === "local_handoff" ? await readActiveLocalSourceIds() : null,
