@@ -174,6 +174,8 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('极限通过率');
     expect(html).toContain('本版提升');
     expect(html).toContain('+75 pp');
+    expect(html).toContain('<title>V1: +75 pp</title>');
+    expect(html).toContain('<title>V1 累计最佳: +75 pp</title>');
     expect(html).toContain('已完成 · 实际 32 次');
     expect(html).toContain('查看修改');
     expect(html).toContain('存在 1 次非正常试次');
@@ -188,6 +190,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     comp.mean_delta = 38;
     const partialCredit = dashboard();
     expect(partialCredit).toContain('训练集均分变化曲线');
+    expect(partialCredit).toContain('<title>V1: +38.00 分</title>');
     expect(partialCredit).toContain('稳定通过率 0%，与原版持平');
     expect(partialCredit).toContain('+38');
     // Some adapters can report paired means but no precise full-credit counts.
@@ -202,6 +205,90 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(scores).toContain('当前精度无法判定满分率');
     expect(scores).not.toContain('>0 pp<');
     expect(scores).toContain('skillopt · aaaaaaaa · 每题 2 次');
+  });
+
+  it.each([
+    ['failed', '未完成'],
+    ['cancelled', '未完成'],
+    ['paused', '已暂停'],
+    ['running', '进行中'],
+    ['pausing', '进行中'],
+    ['queued', '排队中'],
+    ['completed', '无可比分数'],
+  ])('labels an incomplete candidate from a %s run without contradicting its progress', (status, badge) => {
+    const report: VerificationReport = {
+      exp_id: 'exp_1', round: 1, status, stage: 'propose', runs_per_case: 2, completed: 2,
+      ...(status === 'failed' ? { error: 'experiment_failed' } : {}),
+      candidate: '# Edited', attempts: [],
+      statistics: {
+        diagnostic: {
+          planned_cases: 1,
+          versions: [
+            { attempt: 0, complete_cases: 1, scored_trials: 2, summary: null },
+            { attempt: 1, complete_cases: 0, scored_trials: 0, summary: null },
+          ],
+          comparisons: [],
+          cases: [{ case_id: 'case-1', versions: [
+            { attempt: 0, scores: [55, 55], failures: [], source: 'case', statistics: null },
+            { attempt: 1, scores: [], failures: [], source: 'missing', statistics: null, mean_delta: null },
+          ] }],
+        },
+        holdout: null,
+      },
+    };
+    const html = renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: report.exp_id, source_id: 'src', current_round: 1, status }}
+        report={report} events={[]} connectionState="idle" observeOnly={false}
+        onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    expect(html).toContain(`>${badge}</span>`);
+    expect(html).toContain('已生成 1 版');
+    expect(html).toContain('暂无候选版本的分次评测摘要。');
+    expect(html).not.toContain('尚未产生候选版本记录');
+    if (status === 'failed') {
+      expect(html).toContain('“生成与验证候选”阶段执行失败');
+      expect(html).not.toContain('experiment_failed');
+    }
+    if (['failed', 'cancelled', 'completed'].includes(status)) {
+      expect(html).not.toContain('等待原版与候选成绩');
+      expect(html).not.toContain('候选版本完成评测后');
+    }
+  });
+
+  it.each(['completed', 'cancelled', 'failed'])('keeps %s events distinct from a stale report and clears recovered sync errors', status => {
+    const render = (reportStatus: string, runId = 'live') => renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: 'exp', source_id: 'src_1', current_round: 1, status: reportStatus }}
+        report={{ exp_id: 'exp', round: 1, run_id: 'live', status: reportStatus, runs_per_case: 2, completed: 4 }}
+        events={[{ run_id: runId, seq: 1, ts: '2026-01-01', event: 'run.' + status }]}
+        connectionState="error" connectionNote="最终报告同步失败" observeOnly={false}
+        onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    const pending = render('running');
+    expect(pending).toContain('运行已结束 · 等待同步最终报告');
+    expect(pending).toContain('重新同步');
+    expect(pending).not.toMatch(/正在隔离环境中运行验证|>暂停<|rsi-engine-pulse/);
+    expect(render('running', 'previous')).toContain('>暂停<');
+    expect(render(status)).not.toMatch(/同步失败|重新同步|等待同步最终报告/);
+  });
+
+  it('offers sync instead of paused controls if the same run ended without a live stream', () => {
+    const render = (source: 'timeline' | 'summary', runId = 'live', round = 1) => renderToStaticMarkup(
+      <EngineDashboard api={vi.fn()} session={parseSession(makeOverview().session)}
+        experiment={{ exp_id: 'exp', source_id: 'src_1', current_round: 1, status: 'cancelled',
+          latest_run: source === 'summary' ? { run_id: runId, round, status: 'cancelled' } : null }}
+        report={{ exp_id: 'exp', round: 1, run_id: 'live', status: 'paused', runs_per_case: 2, completed: 4 }}
+        events={source === 'timeline' ? [{ run_id: runId, seq: 2, ts: '2026-01-01', event: 'run.cancelled' }] : []}
+        connectionState="idle" observeOnly={false} onSync={vi.fn()} onRefresh={vi.fn()} />,
+    );
+    for (const source of ['timeline', 'summary'] as const) {
+      const pending = render(source);
+      expect(pending).toContain('重新同步');
+      expect(pending).not.toMatch(/继续验证|结束任务|确认结束/);
+      expect(render(source, 'previous')).toContain('继续验证');
+    }
+    expect(render('summary', 'live', 2)).toContain('继续验证');
   });
 
   it('renders paused controls and observe-only degradation cleanly', () => {

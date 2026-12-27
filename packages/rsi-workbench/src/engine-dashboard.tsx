@@ -25,7 +25,7 @@ import type {
   TrialRecordView,
   VerificationReport,
 } from './engine-types';
-import { describeRunEvent } from './run-stream';
+import { describeRunEvent, TERMINAL_RUN_EVENTS } from './run-stream';
 import { Engine as StageMotor } from './boardMotor';
 
 export const STAGE_STEPS = [
@@ -60,9 +60,12 @@ export function decisionSummary(report: VerificationReport): { label: string; to
   if (report.applied) return { label: '已应用到目标', tone: 'signal' };
   if (report.status === 'cancelled') return { label: '已结束验证 · 已保留完成记录', tone: 'neutral' };
   if (report.status === 'failed') {
+    const stage = STAGE_STEPS.find((step) => step.key === report.stage);
     const reason = report.evaluation_failure
       ? explainReason(report.evaluation_failure.reason)
-      : report.error || '运行异常';
+      : report.error === 'experiment_failed' && stage
+        ? `“${stage.title}”阶段执行失败`
+        : explainReason(report.error || 'experiment_failed');
     return { label: `验证未完成 · ${reason}`, tone: 'danger' };
   }
   if (report.status === 'paused') {
@@ -164,7 +167,19 @@ export async function controlRoundAction(opts: {
   };
 }
 
-function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
+function roundEnded(status: string) {
+  return status === 'failed' || status === 'cancelled' || status === 'completed';
+}
+
+function pendingComparison(status: string) {
+  if (status === 'paused') return '已暂停';
+  if (status === 'queued') return '排队中';
+  if (status === 'running' || status === 'pausing') return '进行中';
+  if (status === 'failed' || status === 'cancelled') return '未完成';
+  return '无可比分数';
+}
+
+function EvolutionChart(props: { trajectory: TrajectoryPoint[]; ended: boolean }) {
   const { trajectory } = props;
   const candidates = trajectory.slice(1);
   const useMeanFallback = candidates.length > 0 && candidates.every(p => !p.actualPp) &&
@@ -173,7 +188,9 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
   if (!candidates.some(p => p.actualPp != null || p.meanDelta != null)) {
     return <div>
       <strong>训练集对照</strong>
-      <p className="rsi-engine-sub">候选版本完成评测后，这里会显示它与原版的分差。</p>
+      <p className="rsi-engine-sub">{props.ended
+        ? '本轮没有可对比的训练集分数。'
+        : '候选版本完成评测后，这里会显示它与原版的分差。'}</p>
     </div>;
   }
   const values = trajectory.flatMap((p) =>
@@ -281,9 +298,7 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
                     stroke={useMeanFallback ? 'var(--eng-signal)' : 'var(--eng-graphite)'}
                     strokeWidth="2"
                   >
-                    <title>
-                      {p.label}: {useMeanFallback ? formatScoreDelta(p.meanDelta) : formatPp(p.actualPp)}
-                    </title>
+                    <title>{`${p.label}: ${useMeanFallback ? formatScoreDelta(p.meanDelta) : formatPp(p.actualPp)}`}</title>
                   </circle>
                 )}
                 {idx > 0 && val != null && (
@@ -299,9 +314,7 @@ function EvolutionChart(props: { trajectory: TrajectoryPoint[] }) {
                     r={idx === 0 ? 3.5 : 4.5}
                     fill="var(--eng-signal)"
                   >
-                    <title>
-                      {p.label} 累计最佳: {formatPp(bestVal)}
-                    </title>
+                    <title>{`${p.label} 累计最佳: ${formatPp(bestVal)}`}</title>
                   </circle>
                 )}
                 <text
@@ -394,7 +407,9 @@ function CaseListPanel(props: {
 
       {!splitStats ? (
         <p className="rsi-engine-sub">
-          {split === 'holdout' ? '测试集尚未开始，完成后可查看冻结版本对比。' : '暂无训练集统计。'}
+          {split === 'holdout'
+            ? roundEnded(report.status) ? '本轮没有测试集统计。' : '测试集尚未开始，完成后可查看冻结版本对比。'
+            : '暂无训练集统计。'}
         </p>
       ) : cases.length === 0 ? (
         <div className="rsi-engine-card tint">
@@ -445,7 +460,7 @@ function CaseListPanel(props: {
                               : ''
                         }`}
                       >
-                        {delta == null ? '进行中' : delta === 0 ? '持平' : formatScoreDelta(delta)}
+                        {delta == null ? pendingComparison(report.status) : delta === 0 ? '持平' : formatScoreDelta(delta)}
                       </span>
                     )}
                     <span className="rsi-engine-sub">{isOpen ? '收起' : '展开'}</span>
@@ -584,6 +599,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const [controlPending, setControlPending] = useState<'pause' | 'resume' | 'cancel' | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [syncPending, setSyncPending] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const canRun = canRunExperiment(session);
   const status = report?.status ?? experiment.active_run?.status ?? experiment.latest_run?.status ?? experiment.status;
@@ -598,9 +614,20 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   const metrics = useMemo(() => (report ? computeDashboardMetrics(report, planned) : null), [report, planned]);
   const decision = useMemo(() => (report ? decisionSummary(report) : null), [report]);
 
-  const isRunning = status === 'running' || status === 'queued';
-  const isPausing = status === 'pausing' || controlPending === 'pause';
-  const isPaused = status === 'paused' && controlPending !== 'resume';
+  // A run can finish before its final report is readable. Older runs share this timeline.
+  const lastEvent = report?.run_id ? events.findLast(item => item.run_id === report.run_id) : undefined;
+  const latest = experiment.latest_run;
+  const runEnded = (!!lastEvent && TERMINAL_RUN_EVENTS.has(lastEvent.event)) ||
+    (!!report?.run_id && latest?.run_id === report.run_id && latest.round === report.round && roundEnded(latest.status));
+  const awaitingFinal = runEnded && (status === 'running' || status === 'queued' || status === 'pausing' || status === 'paused');
+  // Paused runs have no live stream to retry the final read after a cancellation.
+  const pausedSync = awaitingFinal && status === 'paused';
+  const syncFailed = connectionState === 'error' || pausedSync;
+  const syncNote = roundEnded(status) ? undefined : syncError ?? connectionNote ??
+    (pausedSync ? '最终报告尚未同步，请点击重新同步。' : undefined);
+  const isRunning = !awaitingFinal && (status === 'running' || status === 'queued');
+  const isPausing = !awaitingFinal && (status === 'pausing' || controlPending === 'pause');
+  const isPaused = !awaitingFinal && status === 'paused' && controlPending !== 'resume';
   const evaluationUnconfirmed = report?.pause_reason === 'evaluation_unconfirmed';
 
   const latestAttempt: AttemptView | undefined = report?.attempts?.at(-1);
@@ -627,8 +654,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
     error: '连接异常',
   };
 
+  const canControl = canRun && report?.exp_id === experiment.exp_id && report.round === experiment.current_round;
   async function handleControl(action: 'pause' | 'resume' | 'cancel') {
-    if (controlPending || !canRun || !report) return;
+    if (controlPending || !canControl || !report) return;
     setControlPending(action);
     setControlError(null);
     if (action === 'cancel') cancelDialog.current?.close();
@@ -658,6 +686,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
     if (syncPending || !report || observeOnly) return;
     setSyncPending(true);
     setControlError(null);
+    setSyncError(null);
     try {
       const expPath = `/experiments/${encodeURIComponent(experiment.exp_id)}`;
       const [expRes, reportRes] = await Promise.all([
@@ -670,7 +699,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
       });
       onRefresh();
     } catch (err) {
-      setControlError(err instanceof Error ? err.message : '重新同步失败，请稍后重试。');
+      setSyncError(err instanceof Error ? err.message : '重新同步失败，请稍后重试。');
     } finally {
       setSyncPending(false);
     }
@@ -705,7 +734,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <span className={`rsi-engine-badge ${decision.tone === 'danger' ? 'danger' : decision.tone === 'signal' ? 'signal' : ''}`}>
               {(isRunning || isPausing) && <span className={`rsi-engine-pulse ${isRunning ? 'live' : ''}`} />}
-              {decision.label}
+              {awaitingFinal ? '运行已结束 · 等待同步最终报告' : decision.label}
             </span>
             <span className="rsi-engine-chip">{currentCandidateLabel}</span>
             <span className="rsi-engine-chip">
@@ -721,7 +750,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               {connLabel[connectionState]}
             </span>}
 
-            {canRun && (isRunning || isPausing) && (
+            {canControl && (isRunning || isPausing) && (
               <button
                 type="button"
                 className="rsi-engine-btn sm"
@@ -732,7 +761,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               </button>
             )}
 
-            {canRun && isPaused && (
+            {canControl && isPaused && (
               <>
                 {!evaluationUnconfirmed && (
                   <button
@@ -780,7 +809,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           })}
         </div>
 
-        {canRun && isPaused && (
+        {canControl && isPaused && (
           <dialog ref={cancelDialog} className="rsi-engine-end" aria-label="确认结束任务">
             <strong>结束第 {report.round} 轮验证？</strong>
             <p>已完成的得分与退步记录会保留。结束后无法继续本轮。</p>
@@ -806,13 +835,14 @@ export default function EngineDashboard(props: EngineDashboardProps) {
           </div>
         )}
 
-        {(controlError || connectionNote) && (
+        {controlError && <div className="rsi-engine-alert" role="alert">{controlError}</div>}
+        {syncNote && (
           <div
-            className={controlError || connectionState === 'error' ? 'rsi-engine-alert' : 'rsi-engine-sub'}
-            role={controlError || connectionState === 'error' ? 'alert' : 'status'}
+            className={syncFailed ? 'rsi-engine-alert' : 'rsi-engine-sub'}
+            role={syncFailed ? 'alert' : 'status'}
           >
-            <span>{controlError ?? connectionNote}</span>
-            {!controlError && connectionState === 'error' && !observeOnly && (
+            <span>{syncNote}</span>
+            {syncFailed && !observeOnly && (
               <>
                 {' '}
                 <button
@@ -901,7 +931,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
               ? metrics.candidateImprovement.pp === null
                 ? `配对 ${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
                 : `${metrics.candidateImprovement.baselineAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} → ${metrics.candidateImprovement.candidateAllPerfect ?? '—'}/${metrics.candidateImprovement.pairedCases} 题 · 均分 ${metrics.candidateImprovement.meanLabel}`
-              : '等待原版与候选成绩'}
+              : roundEnded(report.status) ? '本轮没有可比较的配对成绩' : '等待原版与候选成绩'}
           </span>
         </div>
 
@@ -934,7 +964,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
 
         <div style={{ display: 'grid', gap: 12 }}>
           <div className="rsi-engine-card">
-            <EvolutionChart trajectory={metrics.trajectory} />
+            <EvolutionChart trajectory={metrics.trajectory} ended={roundEnded(report.status)} />
 
             {/* Holdout summary is strictly separated from the diagnostic improvement curve */}
             <div className="rsi-engine-card tint" style={{ padding: 10 }}>
@@ -1005,7 +1035,9 @@ export default function EngineDashboard(props: EngineDashboardProps) {
             )}
 
             {(report.attempts ?? []).length === 0 ? (
-              <p className="rsi-engine-sub">当前轮次尚未产生候选版本记录。</p>
+              <p className="rsi-engine-sub">{metrics.generatedVersions > 0
+                ? '暂无候选版本的分次评测摘要。'
+                : '本轮未生成候选版本。'}</p>
             ) : (
               <div style={{ display: 'grid', gap: 6 }}>
                 {(report.attempts ?? []).map((att, idx) => (
