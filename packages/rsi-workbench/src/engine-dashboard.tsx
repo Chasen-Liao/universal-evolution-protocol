@@ -571,6 +571,7 @@ export interface EngineDashboardProps {
   session: ParsedSession;
   experiment: ExperimentDetail;
   report: VerificationReport | null;
+  readFailed?: boolean;
   events: RunEventItem[];
   connectionState: StreamConnectionState;
   connectionNote?: string;
@@ -706,6 +707,7 @@ export default function EngineDashboard(props: EngineDashboardProps) {
   }
 
   if (!report || !metrics || !decision) {
+    if (props.readFailed) return null;
     return (
       <div className="rsi-engine-card" role="status">
         <p>正在读取第 {experiment.current_round} 轮实时验证状态…</p>
