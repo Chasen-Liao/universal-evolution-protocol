@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Api, Overview, SessionItem } from '../src/contract';
 import { computeNodeContent, createCanvas, setCanvasDraft } from '../src/canvasState';
+import { createExtractionPolls } from '../src/extractionPolling';
+import { readPenguinTarget } from '../src/usePenguinTarget';
 import EnginePlan from '../src/engine-plan';
 import { parseSession, validateBenchmarkSplit } from '../src/engine-metrics';
 import Library from '../src/Library';
@@ -116,6 +118,15 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('keeps the goal sentence ending when appending the benchmark ID', () => {
+    for (const goal of ['核对金额。', '核对金额！', '金额一致吗？', 'Check totals.', 'Why?', 'Check!']) {
+      const brief = buildExtractionBrief({
+        targetLabel: 'orders', improvementGoal: goal + ' ', benchmarkId: 'bench-1', sessions: [],
+      });
+      expect(brief).toContain(`改进目标：${goal}预设题库 ID：bench-1。`);
+    }
   });
 
   it('builds exact extraction brief template with preset ID and redacted fields', () => {
@@ -307,6 +318,38 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
       method: 'PATCH',
       body: JSON.stringify({ title: '提题：my-skill' }),
     });
+  });
+
+  it.each(['existing', 'queue', 'new'])('reports the exact destination without retrying a lost task response (%s)', async mode => {
+    const sessionId = mode === 'new' ? 'created' : 'current';
+    const hostFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/tasks')) throw new TypeError('Failed to fetch');
+      return Response.json({ sessionId, status: mode === 'queue' ? 'running' : 'idle' });
+    });
+    const outcome = mode === 'new'
+      ? await createAndDispatchSession({ projectId: 'p', agentId: 'a', prompt: 'test', hostFetch })
+      : await dispatchToExistingSession({ sessionId, prompt: 'test', queueIfBusy: mode === 'queue', hostFetch });
+    expect(outcome).toMatchObject({ ok: false, reason: 'delivery_unknown', sessionId });
+    expect(outcome.error).toContain(sessionId);
+    expect(outcome.error).toContain('避免重复发送');
+    expect(hostFetch.mock.calls.filter(([url]) => url.endsWith('/tasks'))).toEqual([
+      [`/api/sessions/${sessionId}/tasks`, expect.objectContaining({ method: 'POST' })],
+    ]);
+  });
+
+  it('distinguishes a failed preflight, failed session creation and an explicit task rejection from a lost receipt', async () => {
+    const offline = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    const send = { sessionId: 'current', prompt: 'test', hostFetch: offline };
+    expect(await dispatchToExistingSession(send)).toMatchObject({ reason: 'unavailable' });
+    expect(await createAndDispatchSession({ ...send, projectId: 'p', agentId: 'a' })).toMatchObject({ reason: 'unavailable' });
+    expect(offline).toHaveBeenCalledTimes(2);
+    const rejected = await dispatchToExistingSession({
+      ...send,
+      hostFetch: async url => url.endsWith('/tasks')
+        ? Response.json({ message: 'busy' }, { status: 409 })
+        : Response.json({ sessionId: 'current' }),
+    });
+    expect(rejected).toMatchObject({ reason: 'busy', status: 409, sessionId: 'current' });
   });
 
   it('extracts Penguin host projectId, agentId, and apiBase from workbench iframe URL even when L3 session agent_id is null', async () => {
@@ -680,19 +723,28 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         },
       },
     };
+    const polls = createExtractionPolls(vi.fn() as Api, vi.fn(), vi.fn());
+    const target = readPenguinTarget({ host: 'penguin', overview: l3NullAgentOv, win: penguinAppWin });
+    polls.start({
+      canvasId: 'c1', namespace: l3NullAgentOv.namespace, targetKey: target.key,
+      benchmarkId: 'bench-demo', contextSignature: buildExtractContextSignature({
+        source: l3NullAgentOv.sources[0], target: l3NullAgentOv.targets[0],
+        selectedSessions: [{ source_id: 'src_1', session_id: 's1' }],
+      }, l3NullAgentOv.namespace),
+    }, true);
     const standalonePenguinHtml = renderToStaticMarkup(
       <SessionLibrary
         api={vi.fn() as unknown as Api}
         overview={l3NullAgentOv}
         host="penguin"
         win={penguinAppWin}
-        pollingBenchmarkId="bench-demo"
-        pollingStatus="正在等待 Penguin 导入题库 bench-demo…"
+        extractionPolls={polls}
         canvasId="c1"
         node="sessions"
         draft={{
           source: l3NullAgentOv.sources[0],
           target: l3NullAgentOv.targets[0],
+          pendingBenchmarkId: 'bench-demo',
           sessionIndex: {
             items: [{ source_id: 'src_1', session_id: 's1', title: '第一条会话' }],
             next: null,
@@ -707,7 +759,9 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         refresh={vi.fn()}
       />,
     );
+    polls.discard('c1');
     expect(standalonePenguinHtml).toContain('将自动新建会话发送提题任务');
+    expect(standalonePenguinHtml).toContain('正在等待 Penguin 导入题库 bench-demo');
     // Feedback region is rendered above the session list so users see status without scrolling past 25 rows.
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeGreaterThan(-1);
     expect(standalonePenguinHtml.indexOf('rsi-extract-feedback')).toBeLessThan(
@@ -715,7 +769,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     );
 
     // Docked on the right side of an active chat session -> targets that current chat session even with stale boundSessionId
-    const dockedRightHtml = renderToStaticMarkup(
+    const dockedHtml = (scope = '') => renderToStaticMarkup(
       <SessionLibrary
         api={vi.fn() as unknown as Api}
         overview={l3NullAgentOv}
@@ -726,7 +780,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
           parent: {
             location: {
               origin: 'http://127.0.0.1:4100',
-              href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment&beside=sess-current-chat',
+              href: 'http://127.0.0.1:4100/apps?app=default_agent%2Frsi-experiment&beside=sess-current-chat' + scope,
             },
           },
         }}
@@ -746,8 +800,14 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
         refresh={vi.fn()}
       />,
     );
+    const dockedRightHtml = dockedHtml();
     expect(dockedRightHtml).toContain('将发送至当前停靠会话 sess-current-chat');
     expect(dockedRightHtml).toContain('将发送至当前会话 · 选 1–32 条可让 Penguin 提题');
+    const otherMachine = dockedHtml('&fromCatalog=1&besideMachine=office');
+    expect(otherMachine).toContain('请在会话所在机器打开工作台');
+    expect(otherMachine).toContain('准备任务单');
+    expect(otherMachine).not.toContain('将发送至当前');
+    expect(otherMachine).not.toContain('改用新建会话');
 
     const missingMountHtml = renderToStaticMarkup(
       <SessionLibrary

@@ -16,6 +16,7 @@ export type HostApprovalMode = 'allow-all' | 'deny-all' | 'read-only' | 'always-
 
 export interface HostSessionInfo {
   sessionId: string;
+  archived?: boolean;
   projectId?: string;
   agentId?: string;
   title?: string;
@@ -28,6 +29,7 @@ export type HostFetch = (input: string, init?: RequestInit) => Promise<Response>
 export interface DomElementLike {
   getAttribute(name: string): string | null;
   closest?(selector: string): DomElementLike | null;
+  querySelector?(selector: string): DomElementLike | null;
 }
 
 export interface ParentDocumentLike {
@@ -100,6 +102,7 @@ export interface DispatchOutcome {
     | 'forbidden'
     | 'not_found'
     | 'unavailable'
+    | 'delivery_unknown'
     | 'error';
   status?: number;
   error?: string;
@@ -189,6 +192,7 @@ export function buildExtractionBrief(params: {
 }): string {
   const safeTarget = sanitizePromptField(params.targetLabel, '目标 Skill');
   const safeGoal = sanitizePromptField(params.improvementGoal, '未指定');
+  const goalEnd = /[。！？.!?…]$/.test(safeGoal) ? '' : '。';
   const safeBenchId = sanitizePromptField(params.benchmarkId, 'bench-skill');
   const sessionList = params.sessions
     .map(s => `${sanitizePromptField(s.source_id, 'source')} / ${sanitizePromptField(s.session_id, 'session')}`)
@@ -198,7 +202,7 @@ export function buildExtractionBrief(params: {
     '[use_skills]',
     'skills: uep-benchmark-extract',
     '[/use_skills]',
-    `请为 ${safeTarget} 提题。改进目标：${safeGoal}。预设题库 ID：${safeBenchId}。`,
+    `请为 ${safeTarget} 提题。改进目标：${safeGoal}${goalEnd}预设题库 ID：${safeBenchId}。`,
     `所选会话：${sessionList}，逐条读取最新内容。`,
     '请按四题规则导入，标明合成测试集并报告实际分组。不要改动当前工作区。',
   ].join('\n');
@@ -226,7 +230,10 @@ export function describeStackStatus(overview?: Pick<Overview, 'session'> | null)
   const session = overview?.session;
   if (!session || typeof session !== 'object') return 'unknown';
   if (session.connected === false) {
-    return typeof session.code === 'string' ? `disconnected (${sanitizeSingleLine(session.code, 48)})` : 'disconnected';
+    const code = session.code;
+    return typeof code === 'string' && ['l3_unreachable', 'l3_not_configured', 'unauthorized', 'permission_denied'].includes(code)
+      ? `disconnected (${code})`
+      : 'disconnected';
   }
   if (session.degraded === true) {
     return session.project_interface_only === true ? 'degraded (project_interface_only)' : 'degraded';
@@ -234,20 +241,33 @@ export function describeStackStatus(overview?: Pick<Overview, 'session'> | null)
   return session.configured === false ? 'unconfigured' : 'connected';
 }
 
+// Match the console's source identifier format. A local path is not a source ID.
+function diagnosticId(value?: string): string {
+  return value && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? sanitizePromptField(value) : '未指定';
+}
+
+function diagnosticSummary(status?: number): string {
+  if (status === 401) return '需要重新认证';
+  if (status === 403) return '权限不足';
+  if (status === 404) return '未找到请求的资源';
+  if (status === 409) return '请求与当前状态冲突';
+  if (status === 429) return '请求过于频繁';
+  if (status && status >= 500) return '服务端请求失败';
+  return '操作失败，详细错误仅在工作台显示';
+}
+
+// Local errors can contain session titles, file contents or questions. The same
+// structured brief is used for the preview, clipboard and Penguin task.
 export function buildTroubleshootingBrief(params: {
   operation: string;
   driver?: string;
   sourceId?: string;
   status?: number;
-  error?: string;
-  stackStatus?: string;
+  overview?: Pick<Overview, 'session'> | null;
 }): string {
   const safeOp = sanitizePromptField(params.operation, '未知操作');
-  const safeDriver = sanitizePromptField(params.driver, '未指定');
-  const safeSource = sanitizePromptField(params.sourceId, '未指定');
-  const statusText = typeof params.status === 'number' && Number.isFinite(params.status) ? String(params.status) : '无';
-  const safeError = sanitizeDiagnosticError(params.error);
-  const safeStack = sanitizePromptField(params.stackStatus, 'unknown');
+  const status = params.status && Number.isInteger(params.status) && params.status >= 400 && params.status <= 599
+    ? params.status : undefined;
 
   return [
     '[use_skills]',
@@ -255,11 +275,11 @@ export function buildTroubleshootingBrief(params: {
     '[/use_skills]',
     '操作失败，需要协助排查：',
     `- 操作：${safeOp}`,
-    `- Driver：${safeDriver}`,
-    `- 来源：${safeSource}`,
-    `- HTTP 状态：${statusText}`,
-    `- 错误摘要：${safeError}`,
-    `- 栈健康状态：${safeStack}`,
+    `- Driver：${diagnosticId(params.driver)}`,
+    `- 来源：${diagnosticId(params.sourceId)}`,
+    `- HTTP 状态：${status ?? '无'}`,
+    `- 错误摘要：${diagnosticSummary(status)}`,
+    `- 栈健康状态：${describeStackStatus(params.overview)}`,
     '请先运行 penguin rsi status --json 及只读检查定位原因；修改配置或重启服务前请先征得确认。',
   ].join('\n');
 }
@@ -288,18 +308,26 @@ export function extractSessionIdFromUrl(href: string): string | undefined {
 }
 
 export function extractSessionIdFromWorkspacePageId(raw?: string | null): string | undefined {
+  return workspaceChat(raw)?.sessionId;
+}
+
+function workspaceChat(raw?: string | null) {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   if (trimmed.startsWith('chat:')) {
     const id = trimmed.slice('chat:'.length).trim();
-    return isValidTargetSessionId(id) ? id : undefined;
+    return isValidTargetSessionId(id) ? { sessionId: id } : undefined;
   }
   if (trimmed.startsWith('scoped-chat:')) {
     try {
       const parsed = JSON.parse(trimmed.slice('scoped-chat:'.length));
       if (Array.isArray(parsed) && isValidTargetSessionId(parsed[2])) {
-        return parsed[2].trim();
+        return {
+          sessionId: parsed[2].trim(),
+          project: typeof parsed[0] === 'string' ? parsed[0] : undefined,
+          machine: parsed[1] === null ? '' : typeof parsed[1] === 'string' ? parsed[1] : undefined,
+        };
       }
     } catch {
       return undefined;
@@ -308,15 +336,36 @@ export function extractSessionIdFromWorkspacePageId(raw?: string | null): string
   return undefined;
 }
 
-function extractSessionIdFromParentPane(win: WindowLike): string | undefined {
-  try {
-    const ownPane = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane');
-    if (ownPane !== 'right') return undefined;
-    const leftPane = win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]');
-    return extractSessionIdFromWorkspacePageId(leftPane?.getAttribute('data-workspace-page'));
-  } catch {
-    return undefined;
+/** The chat's machine may differ from the workbench's. A missing machine is not a local one. */
+function parentChat(win: WindowLike, href: string) {
+  const docked = win.frameElement?.closest?.('[data-pane]')?.getAttribute('data-pane') === 'right';
+  const pane = docked ? win.parent?.document?.querySelector?.('[data-pane="left"][data-workspace-page]') : null;
+  const page = workspaceChat(pane?.getAttribute('data-workspace-page'));
+  const fromUrl = extractSessionIdFromUrl(href);
+  const sessionId = page?.sessionId ?? fromUrl;
+  if (!sessionId) return;
+
+  const mount = parseWorkbenchMount(win.location.pathname || win.location.href);
+  const proxy = mount.apiBase?.match(/\/server\/([^/]+)\/api$/);
+  const machine = proxy?.[1] ? safeDecodeSegment(proxy[1]) : '';
+  const live = pane?.querySelector?.('[data-beside-machine]');
+  const query = new URL(href, win.location.origin).searchParams;
+  const beside = query.get('beside') === sessionId;
+  const urlMachine = fromUrl === sessionId ? query.get(beside ? 'besideMachine' : 'machine') : null;
+  const urlProject = fromUrl === sessionId ? query.get(beside ? 'besideProject' : 'project') : null;
+  const machines = [page?.machine, live?.getAttribute('data-beside-machine'), urlMachine]
+    .filter(value => value != null);
+  const projects = [page?.project, live?.getAttribute('data-beside-project'), urlProject];
+  if (machines.some(value => value !== machine)) {
+    return { sessionId, conflict: '工作台与当前会话不在同一台机器。请在会话所在机器打开工作台，或复制任务单手动处理。' };
   }
+  if (machines.length === 0 && (proxy || query.get('fromCatalog') === '1' || (docked && fromUrl))) {
+    return { sessionId, conflict: '无法确认当前会话所在的机器。请从该会话的快捷方式重新打开工作台，或复制任务单手动处理。' };
+  }
+  if (mount.projectId && projects.some(value => value && value !== mount.projectId)) {
+    return { sessionId, conflict: '工作台与当前会话属于不同项目。请在会话所属项目打开工作台，或复制任务单手动处理。' };
+  }
+  return { sessionId };
 }
 
 export function resolveTargetSession(opts: {
@@ -339,8 +388,11 @@ export function resolveTargetSession(opts: {
       if (parentOrigin !== ownOrigin) {
         crossOrigin = true;
       } else {
-        parentSessionId =
-          extractSessionIdFromParentPane(win) ?? extractSessionIdFromUrl(win.parent.location.href);
+        const chat = parentChat(win, win.parent.location.href);
+        if (chat?.conflict) {
+          return { mode: 'unavailable', parentSessionId: chat.sessionId, conflict: chat.conflict };
+        }
+        parentSessionId = chat?.sessionId;
       }
     } catch {
       crossOrigin = true;
@@ -532,6 +584,7 @@ export async function fetchHostSession(
       ok: true,
       session: {
         sessionId: resolvedId,
+        ...(rawSession?.archived === true ? { archived: true } : {}),
         ...(typeof rawSession?.projectId === 'string' ? { projectId: rawSession.projectId } : {}),
         ...(typeof rawSession?.agentId === 'string' ? { agentId: rawSession.agentId } : {}),
         ...(typeof rawSession?.title === 'string' ? { title: rawSession.title } : {}),
@@ -587,6 +640,10 @@ export async function verifyTargetSession(opts: {
     };
   }
 
+  if (session.archived) {
+    return { ok: false, reason: 'unavailable', session, error: '目标会话已归档，请先在 Penguin 取消归档，或复制任务单手动处理。' };
+  }
+
   if (session.approvalMode === 'deny-all' || session.approvalMode === 'read-only') {
     return {
       ok: false,
@@ -619,6 +676,15 @@ function classifyTaskError(status: number, code: string | undefined, message: st
   return { ok: false, reason: 'error', status, error: message };
 }
 
+export function unconfirmedTask(sessionId: string): DispatchOutcome {
+  return {
+    ok: false,
+    reason: 'delivery_unknown',
+    sessionId,
+    error: `未确认任务是否送达，请避免重复发送。会话 ${sanitizeSingleLine(sessionId)}`,
+  };
+}
+
 async function postSessionTask(
   sessionId: string,
   prompt: string,
@@ -640,7 +706,7 @@ async function postSessionTask(
     const data = await parseHostJson(res);
     if (!res.ok) {
       const err = readHostError(data, res.status);
-      return classifyTaskError(res.status, err.code, err.message);
+      return { ...classifyTaskError(res.status, err.code, err.message), sessionId };
     }
     return {
       ok: true,
@@ -648,8 +714,9 @@ async function postSessionTask(
       queued: Boolean(data?.queued),
       ...(opts.session ? { session: opts.session } : {}),
     };
-  } catch (err) {
-    return { ok: false, reason: 'unavailable', error: sanitizeDiagnosticError(err) };
+  } catch {
+    // The host may already have accepted the task even if its response was lost.
+    return unconfirmedTask(sessionId);
   }
 }
 
@@ -683,6 +750,7 @@ export async function dispatchToExistingSession(opts: {
     return {
       ok: false,
       reason: verified.reason ?? 'error',
+      sessionId: opts.sessionId,
       ...(verified.status !== undefined ? { status: verified.status } : {}),
       ...(verified.session ? { session: verified.session } : {}),
       error: verified.error ?? '目标会话校验未通过。',
@@ -794,9 +862,14 @@ export function buildExtractContextSignature(draft: Draft, namespace?: string): 
     draft.target?.source_id ?? '',
     draft.target?.target_id ?? '',
     draft.target?.scope ?? '',
+    draft.target?.binding_id ?? '',
     draft.target?.version ?? '',
     draft.benchmark?.benchmark_id ?? '',
-    draft.imported?.map(item => [item.session_id, item.statement, item.rubric]) ?? [],
+    (draft.selectedSessions ?? draft.imported ?? []).map(item => [
+      item.source_id, item.session_id, item.stored_revision, item.content_sha256,
+    ]),
+    draft.improvementGoal ?? '',
+    draft.imported?.map(item => [item.source_id, item.session_id, item.statement, item.rubric]) ?? [],
     draft.runs ?? '',
     draft.algorithm ?? '',
     draft.evidence ?? [],

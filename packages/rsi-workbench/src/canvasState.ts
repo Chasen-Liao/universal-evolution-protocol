@@ -1,11 +1,13 @@
 import type {
   Draft,
+  DraftUpdate,
   Experiment,
   NodeId,
   Overview,
   Source,
 } from './contract.js';
 import type { NodeVisualMode, WireLiveState } from './canvasGeometry.js';
+import { buildExtractContextSignature } from './penguinDispatch.js';
 import { inspectBenchmarkComposition } from './selection.js';
 import { driverName, sectionLabel, targetLabel } from './skillCatalog.js';
 import { generationIssue } from './sessionTasks.js';
@@ -377,10 +379,19 @@ export function removeLocalCanvas(ws: WorkspaceState, id: string): WorkspaceStat
   return { ...ws, currentId, items };
 }
 
-export function setCanvasDraft(ws: WorkspaceState, id: string, next: Draft): WorkspaceState {
+export function setCanvasDraft(ws: WorkspaceState, id: string, next: DraftUpdate): WorkspaceState {
   return {
     ...ws,
-    items: ws.items.map((item) => (item.id === id ? { ...item, draft: cloneDraft(next) } : item)),
+    items: ws.items.map(item => {
+      if (item.id !== id) return item;
+      const draft = cloneDraft(typeof next === 'function' ? next(item.draft) : next);
+      // Reverting an edit must not give an older extraction permission to replace the user's selection again.
+      if (draft.pendingBenchmarkId && draft.pendingBenchmarkId === item.draft.pendingBenchmarkId &&
+          buildExtractContextSignature(draft) !== buildExtractContextSignature(item.draft)) {
+        delete draft.pendingBenchmarkId;
+      }
+      return { ...item, draft };
+    }),
   };
 }
 

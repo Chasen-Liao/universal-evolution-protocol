@@ -1,3 +1,5 @@
+import type { ExtractionPolls } from './extractionPolling';
+
 export type Api = <T = unknown>(path: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 export type NodeId = 'agent' | 'adapter' | 'skill' | 'sessions' | 'bench' | 'engine' | 'delivery';
 export interface Source { source_id: string; name: string; driver: string; global_skills?: boolean; }
@@ -75,6 +77,7 @@ export interface Draft {
   algorithm?: string;
   evidence?: string[];
 }
+export type DraftUpdate = Draft | ((current: Draft) => Draft);
 export interface PanelProps {
   api: Api;
   host?: 'penguin' | 'browser';
@@ -82,7 +85,7 @@ export interface PanelProps {
   canvasId: string;
   node: NodeId;
   draft: Draft;
-  setDraft: (next: Draft) => void;
+  setDraft: (next: DraftUpdate) => void;
   experiment?: Experiment;
   bind: (experiment: Experiment) => void;
   round: number;
@@ -96,8 +99,5 @@ export interface PanelProps {
   scanError?: string;
   boundSessionId?: string;
   onBoundSessionChange?: (sessionId: string) => void;
-  onStartPolling?: (benchmarkId: string, contextSignature: string) => void;
-  onStopPolling?: () => void;
-  pollingBenchmarkId?: string;
-  pollingStatus?: string;
+  extractionPolls?: ExtractionPolls;
 }
