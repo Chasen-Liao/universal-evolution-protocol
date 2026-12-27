@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { host as defaultHost } from './client';
 import type { Draft, ImportedSession, PanelProps, SessionItem } from './contract';
 import { SvgIcon } from './boardIcons';
+import { sameSessionRead, type SessionReadScope } from './sourceRetry';
 import { driverName, mapLimited, targetLabel } from './skillCatalog';
 import {
   MAX_SELECTED_SESSIONS,
@@ -84,6 +85,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const [preview, expand] = useState<string>();
   const [questions, cache] = useState(new Map<string, string[]>());
   const [turns, pick] = useState(new Map<string, number>());
+  const [failedRead, setFailedRead] = useState<{scope: SessionReadScope; retry: () => void}>();
   const [error, fail] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
   const [errorKind, setErrorKind] = useState<'readonly' | 'confirm'>('readonly');
@@ -171,9 +173,18 @@ export default function SessionLibrary(props: SessionExtractProps) {
     editExtraction({ selectedSessions: next.slice(0, MAX_SELECTED_SESSIONS) });
   };
 
+  const readScope = { draft, experimentId: experiment?.exp_id, search, onlySelected, turns, preview };
+  const staleRead = failedRead && !sameSessionRead(failedRead.scope, readScope);
+  useEffect(() => {
+    if (!staleRead) return;
+    setFailedRead(undefined);
+    setErrorStatus(undefined);
+    fail('');
+  }, [staleRead]);
+
   const request = async (
     label: string,
-    kind: 'readonly' | 'confirm',
+    kind: 'confirm' | {retry: () => void; previewKey?: string},
     work: (signal: AbortSignal) => Promise<void>,
     action: 'extract' | 'import' | 'other' = 'other',
   ) => {
@@ -184,7 +195,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
     setBusyAction(action);
     fail('');
     setErrorStatus(undefined);
-    setErrorKind(kind);
+    setFailedRead(undefined);
+    setErrorKind(kind === 'confirm' ? 'confirm' : 'readonly');
     try {
       await work(active.signal);
     } catch (err) {
@@ -192,6 +204,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
         const parsed = extractErrorDetails(err);
         fail(parsed.message);
         setErrorStatus(parsed.status);
+        if (kind !== 'confirm') {
+          setFailedRead({scope: {...readScope, preview: kind.previewKey ?? preview}, retry: kind.retry});
+        }
       }
     } finally {
       if (!active.signal.aborted) {
@@ -251,7 +266,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
   function more() {
     if (next == null) return;
-    void request('加载中…', 'readonly', async signal => {
+    void request('加载中…', {retry: more}, async signal => {
       const page = await sessionPage(api, sourceId, next, signal);
       const unique = new Map([...items, ...page.items].map(row => [sessionKey(row), row]));
       setDraft({ ...draftRef.current, sessionIndex: { items: [...unique.values()], next: page.next } });
@@ -287,14 +302,19 @@ export default function SessionLibrary(props: SessionExtractProps) {
     const key = sessionKey(row);
     expand(preview === key ? undefined : key);
     if (preview === key || questions.has(key)) return;
-    void request('读取中…', 'readonly', async signal => {
+    readPreview(row);
+  }
+
+  function readPreview(row: SessionItem) {
+    const key = sessionKey(row);
+    void request('读取中…', {retry: () => readPreview(row), previewKey: key}, async signal => {
       const tasks = await sessionTasks(api, row, signal);
       cache(prev => new Map(prev).set(key, tasks));
     });
   }
 
   function importSelected() {
-    void request('导入中…', 'readonly', async signal => {
+    void request('导入中…', {retry: importSelected}, async signal => {
       const tasks = await mapLimited(selected, signal, async row => {
         const key = sessionKey(row);
         const existing = importedByKey.get(key);
@@ -432,7 +452,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
     restrict(false);
     if (!draft.sessionIndex) scanSessions?.();
   };
-  const message = error || scanError;
+  const message = staleRead ? undefined : error || scanError;
   const effectiveErrorKind: 'readonly' | 'confirm' = scanError && !error ? 'readonly' : errorKind;
 
   return (
@@ -627,7 +647,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
                     onRetry={() => {
                       fail('');
                       setErrorStatus(undefined);
-                      if (effectiveErrorKind === 'readonly') scanSessions?.();
+                      if (effectiveErrorKind !== 'readonly') return;
+                      if (!error) scanSessions?.();
+                      else failedRead?.retry();
                     }}
                     boundSessionId={boundSessionId}
                     onBoundSessionChange={onBoundSessionChange}
