@@ -7,10 +7,11 @@ import type {
   NextRoundGate,
   PendingDeployState,
   PendingRollbackState,
+  PendingWriteState,
   RollbackEligibility,
   TargetRollbackRequestBody,
 } from './deliveryTypes';
-import type { ReportStatusView } from './reportModel';
+import { isRoundRolledBack, type ReportStatusView } from './reportModel';
 import type {
   ExperimentDetail,
   ExperimentRoundSummary,
@@ -502,7 +503,7 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
   if (typeof obj?.status === 'number') status = obj.status;
   else if (typeof obj?.httpStatus === 'number') status = obj.httpStatus;
   else {
-    const m = /\b(400|401|403|404|409|422|429|500|502|503|504)\b/.exec(rawMessage);
+    const m = /\bHTTP\s+(\d{3})\b/i.exec(rawMessage);
     if (m?.[1]) status = Number(m[1]);
   }
 
@@ -519,7 +520,7 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
   ) {
     return {
       kind: 'conflict',
-      status: status ?? 409,
+      status,
       code,
       message: rawMessage,
     };
@@ -533,7 +534,7 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
   ) {
     return {
       kind: 'permission_denied',
-      status: status ?? 403,
+      status,
       code,
       message: rawMessage,
     };
@@ -544,6 +545,7 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
     name === 'TimeoutError' ||
     name === 'TypeError' ||
     status === 408 ||
+    status === 500 ||
     status === 502 ||
     status === 503 ||
     status === 504 ||
@@ -583,8 +585,61 @@ export function classifyWriteError(error: unknown): ClassifiedWriteError {
 
 export interface ReconcileResult {
   settled: boolean;
-  outcome: 'confirmed' | 'conflict_external' | 'not_found_yet';
+  outcome: 'confirmed' | 'rolled_back' | 'conflict_external' | 'not_found_yet';
   message: string;
+}
+
+const revertedMessage = '本轮曾写回，但已回滚。当前未应用本轮候选。';
+
+// A successful idempotent replay can return a historical receipt after a rollback.
+export function writeNotice(action: 'deploy' | 'rollback' | 'replay', status: ReportStatusView, message?: string) {
+  if (action !== 'rollback' && status.isRolledBack) return { tone: 'warn', message: revertedMessage };
+  if (action === 'replay') return { tone: 'info', message: '收到历史写回回执，未再次写入。请刷新核对当前版本。' };
+  if (action === 'deploy' ? !status.isApplied : !status.isRolledBack) {
+    return { tone: 'warn', message: '报告尚未确认本次操作的结果，请刷新后核对，避免重复操作。' };
+  }
+  return { tone: 'good', message: message ?? (action === 'deploy' ? '已确认写回目标并记录回滚点。' : '已回滚到写回前版本。') };
+}
+
+export function writeFailure(operation: '写回' | '回滚', error: unknown) {
+  const { kind, status, message } = classifyWriteError(error);
+  const phase = kind === 'conflict' || kind === 'uncertain' ? kind : 'error';
+  const http = status == null ? '' : `（HTTP ${status}）`;
+  return {
+    phase,
+    status: status ?? undefined,
+    lastCheckedAt: null,
+    checkError: undefined,
+    message: phase === 'conflict'
+      ? `${operation}冲突${http}，已停止操作。请核对目标版本和执行条件。${message}`
+      : phase === 'uncertain'
+        ? `${operation}结果未明${http}，请先查单确认。${message}`
+        : message,
+  } as const;
+}
+
+// A successful read with no receipt cannot turn a rejected write into a retryable one.
+export function checkedWrite<T extends PendingWriteState>(pending: T, result: ReconcileResult): T | null {
+  if (result.outcome === 'confirmed' || result.outcome === 'rolled_back') return null;
+  const conflict = result.outcome === 'conflict_external';
+  return {
+    ...pending,
+    phase: conflict ? 'conflict' : pending.phase,
+    message: conflict || pending.phase === 'uncertain' ? result.message : pending.message,
+    lastCheckedAt: new Date().toLocaleTimeString(),
+    checkError: undefined,
+  };
+}
+
+export function canRetryWrite(pending: PendingWriteState): boolean {
+  return pending.phase === 'uncertain' && Boolean(pending.lastCheckedAt) && !pending.checkError;
+}
+
+// A refresh can confirm a receipt, but an incomplete read is not an explicit lookup.
+export function refreshedWrite<T extends PendingWriteState>(pending: T, result: ReconcileResult): T | null {
+  if (pending.phase !== 'uncertain') return pending;
+  if (result.settled) return checkedWrite(pending, result);
+  return { ...pending, lastCheckedAt: null, message: '刷新尚未确认操作结果，请重新查单。' };
 }
 
 export function reconcileDeployFromState(
@@ -597,6 +652,10 @@ export function reconcileDeployFromState(
   const roundSummary = detail?.rounds?.find((r) => r.round === round);
   const deployed = roundSummary?.deployed;
   const receipt = roundSummary?.write_receipt;
+
+  if (isRoundRolledBack(detail, report, roundSummary)) {
+    return { settled: true, outcome: 'rolled_back', message: revertedMessage };
+  }
 
   if (deployed?.request_id && deployed.request_id === expectedRequestId) {
     return {
@@ -645,7 +704,7 @@ export function reconcileDeployFromState(
   return {
     settled: false,
     outcome: 'not_found_yet',
-    message: '查单结果：服务端暂未记录本次写回成功，可使用原请求号安全重试。',
+    message: '服务端暂未记录本次写回成功，请核对目标和候选版本后再决定是否重试。',
   };
 }
 
@@ -707,9 +766,18 @@ export function reconcileRollbackFromState(
     };
   }
 
+  if (replica && appliedVersion && replica.generation > appliedVersion.generation &&
+      replica.digest !== appliedVersion.digest && replica.digest !== baseDigest) {
+    return {
+      settled: true,
+      outcome: 'conflict_external',
+      message: '查单发现目标已更新为其他版本，已停止重试。请先核对外部修改。',
+    };
+  }
+
   return {
     settled: false,
     outcome: 'not_found_yet',
-    message: '查单结果：服务端尚未记录回滚完成，可使用原请求号重试或刷新状态。',
+    message: '服务端尚未记录回滚完成，请核对目标与恢复点后再决定是否重试。',
   };
 }

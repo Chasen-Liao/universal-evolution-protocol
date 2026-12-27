@@ -5,6 +5,8 @@ import type { Api, Overview, PanelProps } from '../src/contract';
 import Delivery from '../src/Delivery';
 import {
   exportProofBundle,
+  fetchExperimentDetail,
+  fetchRoundReport,
   reconcileDeployStatus,
   reconcileRollbackStatus,
   rollbackTargetOrSkill,
@@ -12,16 +14,21 @@ import {
 } from '../src/deliveryClient';
 import {
   buildRollbackPayload,
+  canRetryWrite,
+  checkedWrite,
   classifyWriteError,
   evaluateApplyEligibility,
   evaluateNextRoundGate,
   evaluateRollbackEligibility,
   reconcileRollbackFromState,
+  refreshedWrite,
   resolveConfirmationTargetInfo,
   resolveCandidateHash,
   rollbackRetryLabel,
   stableDeployRequestId,
   stableRollbackRequestId,
+  writeFailure,
+  writeNotice,
 } from '../src/deliveryModel';
 import { deriveReportStatus, extractPermissions, findRoundSummary } from '../src/reportModel';
 import type { ExperimentDetail, RoundReport } from '../src/reportTypes';
@@ -96,6 +103,16 @@ function makeReport(overrides: Partial<RoundReport> = {}): RoundReport {
 }
 
 describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
+  it.each(['comparison', 'observe'])('treats a %s experiment as read-only even without the report mode', mode => {
+    const detail = makeDetail({ verification_mode: mode });
+    const report = makeReport();
+    const summary = findRoundSummary(detail, 1);
+    const status = deriveReportStatus(detail, report, summary);
+    const permissions = extractPermissions({ scopes: ['experiment:run', 'skills:deploy_approved'] });
+    expect(status.verdictKind).toBe(mode);
+    expect(evaluateApplyEligibility(report, summary, permissions, status).allowed).toBe(false);
+  });
+
   it('allows apply only when approved, holdout tested, proof valid, and skills:deploy_approved granted', () => {
     const detail = makeDetail();
     const report = makeReport();
@@ -193,6 +210,49 @@ describe('evaluateApplyEligibility & pre-apply confirmation metadata', () => {
 });
 
 describe('classifyWriteError & timeout receipt reconciliation', () => {
+  const pending = { requestId: 'request-1', expId: 'exp_001', round: 1 };
+  const unconfirmed = { outcome: 'not_found_yet', settled: false, message: '没有回执' } as const;
+
+  it.each(['写回', '回滚'] as const)('lets a newer refresh settle %s without enabling a retry', operation => {
+    const timeout = { ...pending, ...writeFailure(operation, { status: 504, message: 'timeout' }) };
+    const receipt = { settled: true, outcome: 'confirmed', message: '已确认' } as const;
+    const checked = checkedWrite(timeout, unconfirmed)!;
+    expect(refreshedWrite(checked, receipt)).toBeNull();
+    expect(refreshedWrite(checked, { ...receipt, outcome: 'rolled_back' })).toBeNull();
+    expect(canRetryWrite(refreshedWrite(checked, unconfirmed)!)).toBe(false);
+    expect(refreshedWrite(checked, { ...receipt, outcome: 'conflict_external' })?.phase).toBe('conflict');
+    for (const phase of ['confirming', 'submitting', 'error', 'conflict'] as const) {
+      const unchanged = { ...pending, phase, lastCheckedAt: null, message: null };
+      expect(refreshedWrite(unchanged, receipt)).toBe(unchanged);
+    }
+  });
+
+  it.each(['写回', '回滚'] as const)('keeps rejected %s attempts blocked after an inconclusive lookup', operation => {
+    for (const status of [403, 409, 422]) {
+      const failed = { ...pending, ...writeFailure(operation, { status, message: '服务端拦截' }) };
+      expect(failed.status).toBe(status);
+      const checked = checkedWrite(failed, unconfirmed)!;
+      expect(checked).toMatchObject({ status, phase: status === 409 ? 'conflict' : 'error' });
+      expect(checked.message).toContain('服务端拦截');
+      expect(canRetryWrite(checked)).toBe(false);
+    }
+  });
+
+  it.each(['写回', '回滚'] as const)('requires a completed read before reconsidering an uncertain %s', operation => {
+    const timeout = { ...pending, ...writeFailure(operation, { status: 504, message: 'timed out' }) };
+    expect(canRetryWrite(timeout)).toBe(false);
+    const checked = checkedWrite(timeout, unconfirmed)!;
+    expect(checked).toMatchObject({ status: 504, requestId: 'request-1', phase: 'uncertain' });
+    expect(canRetryWrite(checked)).toBe(true);
+    expect(canRetryWrite({ ...checked, checkError: { status: 503, message: '查单失败' } })).toBe(false);
+    const conflict = checkedWrite(timeout, { outcome: 'conflict_external', settled: true, message: '外部修改' })!;
+    expect(canRetryWrite(conflict)).toBe(false);
+    expect(canRetryWrite(checkedWrite(conflict, unconfirmed)!)).toBe(false);
+    expect(checkedWrite(timeout, { outcome: 'confirmed', settled: true, message: '已确认' })).toBeNull();
+    expect(writeFailure(operation, new Error('version_conflict')).status).toBeUndefined();
+    expect(writeFailure(operation, new Error('timeout after 500 ms')).status).toBeUndefined();
+  });
+
   it('distinguishes 409 conflicts from uncertain timeouts', () => {
     const conflictErr = Object.assign(new Error('HTTP 409 binding_conflict'), { status: 409 });
     expect(classifyWriteError(conflictErr).kind).toBe('conflict');
@@ -251,6 +311,32 @@ describe('classifyWriteError & timeout receipt reconciliation', () => {
     const snap = await reconcileDeployStatus(api, 'exp_001', 1, reqId, 'cand_digest_222');
     expect(snap.reconcile.settled).toBe(true);
     expect(snap.reconcile.outcome).toBe('conflict_external');
+  });
+
+  it.each(['report', 'round'])('honors a later rollback in the %s over a matching deployment receipt', async source => {
+    const detail = makeDetail({
+      current_round: 2,
+      rounds: [{ round: 1, status: source === 'round' ? 'rolled_back' : 'deployed',
+        deployed: { request_id: pending.requestId, restore_ref: 'restore-1' } }],
+    });
+    const report = makeReport({ rolled_back: source === 'report' });
+    const api: Api = async path => (path.endsWith('/report') ? report : { experiment: detail }) as never;
+    const { reconcile } = await reconcileDeployStatus(api, 'exp_001', 1, pending.requestId, 'cand_digest_222');
+    expect(reconcile).toMatchObject({ settled: true, outcome: 'rolled_back' });
+    expect(checkedWrite({ ...pending, ...writeFailure('写回', { status: 504 }) }, reconcile)).toBeNull();
+    const status = deriveReportStatus(detail, report, findRoundSummary(detail, 1));
+    expect(writeNotice('deploy', status, 'old success')).toEqual({ tone: 'warn', message: expect.stringContaining('已回滚') });
+    expect(writeNotice('rollback', status).tone).toBe('good');
+  });
+
+  it('only reports success when the latest report confirms the action', () => {
+    const detail = makeDetail();
+    const status = deriveReportStatus(detail, makeReport({ applied: true }), findRoundSummary(detail, 1));
+    expect(writeNotice('deploy', status, 'receipt')).toEqual({ tone: 'good', message: 'receipt' });
+    expect(writeNotice('replay', status)).toEqual({ tone: 'info', message: expect.stringContaining('未再次写入') });
+    expect(writeNotice('replay', { ...status, isRolledBack: true }).message).toContain('已回滚');
+    expect(writeNotice('rollback', status).tone).toBe('warn');
+    expect(writeNotice('deploy', { ...status, isApplied: false }).tone).toBe('warn');
   });
 });
 
@@ -426,6 +512,19 @@ describe('rollback & scope isolation', () => {
     );
   });
 
+  it('keeps an unavailable version ledger from enabling a retry without a positive receipt', async () => {
+    let rolledBack = false;
+    const api: Api = vi.fn(async (path: string) => {
+      if (path.endsWith('/report')) return makeReport({ rolled_back: rolledBack }) as never;
+      if (path.includes('/versions')) throw Object.assign(new Error('ledger unavailable'), { status: 503 });
+      return makeDetail() as never;
+    });
+    const check = () => reconcileRollbackStatus(api, 'exp_001', 1, 'src_1', 'skill-a', 'workspace:app');
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    rolledBack = true;
+    await expect(check()).resolves.toMatchObject({ reconcile: { outcome: 'confirmed' } });
+  });
+
   it('rejects cross-experiment targetVersions and stale replica digest during rollback reconciliation', () => {
     const detail = makeDetail({
       exp_id: 'exp_002',
@@ -473,6 +572,11 @@ describe('rollback & scope isolation', () => {
     const advanced = reconcileRollbackFromState(advancedDetail, report, 1, []);
     expect(advanced.settled).toBe(true);
     expect(advanced.outcome).toBe('confirmed');
+    const changed = { ...advancedDetail, target_replica: {
+      ...advancedDetail.target_replica!,
+      current_version: { binding_id: 'bind_a', digest: 'external', generation: 3 },
+    } };
+    expect(reconcileRollbackFromState(changed, report, 1, []).outcome).toBe('conflict_external');
   });
 });
 
@@ -576,21 +680,45 @@ describe('next-round gate & bridge POST calls', () => {
     }
   });
 
-  it('sends POST with {} body for startNextRound and exportProofBundle', async () => {
+  it('rejects mismatched experiments and rounds before showing results or exporting a proof', async () => {
+    const wrongExp = vi.fn(async () => ({ experiment: makeDetail({ exp_id: 'exp_other' }) })) as Api;
+    await expect(fetchExperimentDetail(wrongExp, 'exp_001')).rejects.toThrow('不匹配');
+    await expect(startNextRound(wrongExp, 'exp_001', 1, 'src_1')).rejects.toThrow('不匹配');
+    for (const ids of [{ exp_id: 'exp_other', round: 1 }, { exp_id: 'exp_001', round: 2 }]) {
+      const api = vi.fn(async () => ids) as Api;
+      await expect(fetchRoundReport(api, 'exp_001', 1)).rejects.toThrow('不匹配');
+      await expect(exportProofBundle(api, 'exp_001', 1)).rejects.toThrow('不匹配');
+    }
+  });
+
+  it('binds the next round to the current source and round, leaving proof export unchanged', async () => {
     const api = vi.fn(async (path: string) => {
       if (path.endsWith('/rounds/next')) {
         return { experiment: makeDetail({ current_round: 2 }) };
       }
-      return { schema: 'uep.proof_bundle.v1' };
+      return { schema: 'uep.proof_bundle.v1', exp_id: 'exp_001', round: 1 };
     });
 
-    const nextExp = await startNextRound(api as Api, 'exp_001');
+    const nextExp = await startNextRound(api as Api, 'exp_001', 1, 'src_1');
     expect(nextExp.current_round).toBe(2);
-    expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/next', {}, undefined);
+    expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/next', {
+      expected_current_round: 1, expected_source_id: 'src_1',
+    }, undefined);
 
     const bundle = await exportProofBundle(api as Api, 'exp_001', 1);
     expect(bundle.schema).toBe('uep.proof_bundle.v1');
     expect(api).toHaveBeenCalledWith('/experiments/exp_001/rounds/1/proof-bundle', {}, undefined);
+  });
+
+  it('never falls back to another write on an older server or a stale response', async () => {
+    for (const detail of [makeDetail({ current_round: 3 }), makeDetail({ current_round: 2, source_id: 'other' })]) {
+      const api = vi.fn(async () => ({ experiment: detail }));
+      await expect(startNextRound(api as Api, 'exp_001', 1, 'src_1')).rejects.toThrow('不匹配');
+      expect(api).toHaveBeenCalledTimes(1);
+    }
+    const rejected = vi.fn(async () => { throw Object.assign(new Error('conflict'), { status: 409 }); });
+    await expect(startNextRound(rejected, 'exp_001', 1, 'src_1')).rejects.toMatchObject({ status: 409 });
+    expect(rejected).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -205,6 +205,17 @@ export function detectRolledBackFromVersions(
   return false;
 }
 
+export function isRoundRolledBack(
+  detail: ExperimentDetail | null | undefined,
+  report: RoundReport | null | undefined,
+  summary: ExperimentRoundSummary | undefined,
+  versions?: TargetVersionRow[],
+): boolean {
+  return Boolean(report?.rolled_back) || report?.result === 'rolled_back' || summary?.status === 'rolled_back' ||
+    (summary != null && summary.round === detail?.current_round && detail?.status === 'rolled_back') ||
+    detectRolledBackFromVersions(summary, versions, detail?.target_replica, detail?.exp_id);
+}
+
 export function checkProofValidity(
   report: RoundReport | null | undefined,
   roundSummary: ExperimentRoundSummary | undefined,
@@ -229,6 +240,15 @@ export function checkProofValidity(
     proofValid: serverValid && notExpired,
     proofExpiresAt,
   };
+}
+
+export function selectedCandidate<T extends { attempt: number }>(
+  versions: T[] | undefined,
+  selectedAttempt: number | null | undefined,
+): T | undefined {
+  return selectedAttempt == null
+    ? versions?.filter((v) => v.attempt > 0).at(-1)
+    : versions?.find((v) => v.attempt === selectedAttempt);
 }
 
 function collectUnifiedRegressions(
@@ -258,7 +278,7 @@ function collectUnifiedRegressions(
     add(item);
   }
   for (const item of roundSummary?.regressions ?? []) {
-    add(item);
+    add({ ...item, split: item.split ?? 'holdout' });
   }
 
   if (report?.statistics) {
@@ -266,9 +286,7 @@ function collectUnifiedRegressions(
       const splitData = report.statistics[split];
       for (const row of splitData?.cases ?? []) {
         const base = row.versions.find((v) => v.attempt === 0)?.statistics?.mean ?? null;
-        const cand =
-          row.versions.find((v) => v.attempt > 0 && v.mean_delta != null) ??
-          row.versions[row.versions.length - 1];
+        const cand = selectedCandidate(row.versions, report.selected_attempt);
         if (cand && cand.attempt > 0 && cand.mean_delta != null && cand.mean_delta < -1e-9) {
           const key = `${split}:${row.case_id}`;
           if (!map.has(key)) {
@@ -319,28 +337,13 @@ export function deriveReportStatus(
     rawStatus === 'stopping';
 
   const isComparison =
-    report?.mode === 'comparison' || detail?.operation === 'comparison';
+    report?.mode === 'comparison' || detail?.verification_mode === 'comparison' || detail?.operation === 'comparison';
   const isObserve =
     report?.mode === 'observe' ||
     report?.diagnostic_policy === 'observe' ||
     detail?.verification_mode === 'observe';
 
-  const expectedRestoreRef =
-    roundSummary?.write_receipt?.restore_ref ??
-    roundSummary?.deployed?.restore_ref ??
-    roundSummary?.deployed?.backup_id ??
-    null;
-
-  const isRolledBack =
-    Boolean(report?.rolled_back) ||
-    (roundSummary != null && roundSummary.round === detail?.current_round && detail?.status === 'rolled_back') ||
-    detectRolledBackFromVersions(
-      roundSummary,
-      targetVersions,
-      detail?.target_replica,
-      detail?.exp_id,
-      expectedRestoreRef,
-    );
+  const isRolledBack = isRoundRolledBack(detail, report, roundSummary, targetVersions);
 
   const isApplied =
     !isRolledBack &&
@@ -561,9 +564,9 @@ export function buildCaseRows(
   if (statsSplit?.cases && statsSplit.cases.length > 0) {
     return statsSplit.cases.map((row: SplitCaseRow) => {
       const baseline = row.versions.find((v) => v.attempt === 0) ?? null;
-      const nonBaseline = row.versions.filter((v) => v.attempt > 0);
-      const candidate = nonBaseline.length > 0 ? (nonBaseline[nonBaseline.length - 1] ?? null) : null;
-      const otherAttempts = nonBaseline.length > 1 ? nonBaseline.slice(0, -1) : [];
+      const candidate = selectedCandidate(row.versions, report?.selected_attempt) ?? null;
+      const otherAttempts = row.versions.filter((v) => v.attempt > 0 && v !== candidate);
+      const compared = row.versions.filter((v) => v === baseline || v === candidate);
       const meanDelta =
         candidate?.mean_delta ??
         (baseline?.statistics?.mean != null && candidate?.statistics?.mean != null
@@ -572,11 +575,11 @@ export function buildCaseRows(
       const isRegressed =
         regressionSet.has(row.case_id) ||
         (meanDelta != null && meanDelta < -1e-9);
-      const hasIncomplete = row.versions.some((v) => v.source === 'missing' || v.source === 'ledger');
-      const hasConflict = row.versions.some((v) => v.source === 'conflict');
-      const hasImprecise = row.versions.some((v) => v.statistics != null && !hasKnownFullRate(v.statistics));
+      const hasIncomplete = !baseline || !candidate || compared.some((v) => v.source === 'missing' || v.source === 'ledger');
+      const hasConflict = compared.some((v) => v.source === 'conflict');
+      const hasImprecise = compared.some((v) => v.statistics != null && !hasKnownFullRate(v.statistics));
       const findings: CaseFindingTag[] = [];
-      for (const v of row.versions) {
+      for (const v of compared) {
         for (const f of v.findings ?? []) {
           findings.push(f);
         }

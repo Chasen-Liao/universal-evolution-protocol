@@ -15,6 +15,7 @@ export interface DeployRequestBody {
 
 export interface DeployResponse {
   applied?: boolean;
+  push?: { already_applied?: boolean };
   deployed?: RoundDeployedInfo;
   write_receipt?: WriteReceipt;
   experiment?: ExperimentDetail;
@@ -103,25 +104,24 @@ export type WriteOperationPhase =
   | 'error'
   | 'succeeded';
 
-export interface PendingDeployState {
+export interface PendingWriteState {
   phase: WriteOperationPhase;
   requestId: string;
   expId: string;
   round: number;
-  candidateHash: string;
   message: string | null;
+  status?: number;
   lastCheckedAt: string | null;
+  checkError?: { message: string; status?: number };
 }
 
-export interface PendingRollbackState {
-  phase: WriteOperationPhase;
-  requestId: string;
-  expId: string;
-  round: number;
+export interface PendingDeployState extends PendingWriteState {
+  candidateHash: string;
+}
+
+export interface PendingRollbackState extends PendingWriteState {
   restoreRef: string;
   mode: 'targets' | 'skills';
-  message: string | null;
-  lastCheckedAt: string | null;
 }
 
 export type ClassifiedErrorKind =
