@@ -103,7 +103,8 @@ export default function Guide({
           <p>{GUIDE_TARGET_NOTE}</p>
           <h2>画布操作</h2>
           <p>拖动画布移动视角，双击空白处复位。按 <kbd>⌘ / Ctrl + K</kbd> 搜索，按 <kbd>Esc</kbd> 返回。侧栏「新手引导」可以随时重看演示，按左右方向键切换步骤。</p>
-          <p>重新加载页面会清空未保存的草稿。归档的画布可从「归档」恢复。移除画布不会删除实验，可从「运行记录」重新打开。</p>
+          <p>一张画布对应一个实验。刷新后会恢复草稿，手动编辑的内容只保留在当前标签页。其他客户端创建的实验可从右下角同步。</p>
+          <p>归档的画布可从「归档」恢复。移除画布不会删除实验，可从「运行记录」重新打开。共享会话快照和题库也会保留。</p>
         </section>
         <button type="button" className="primary" onClick={() => onStart(view.primaryAction)}>
           {view.primaryLabel}

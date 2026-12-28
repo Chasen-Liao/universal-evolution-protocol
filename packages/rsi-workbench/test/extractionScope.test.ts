@@ -44,6 +44,9 @@ describe('extraction drafts and late results', () => {
     { selectedSessions: [{ source_id: 'codex', session_id: '01', stored_revision: 2 }] },
     { selectedSessions: [] },
     { improvementGoal: '新目标' },
+    { bankEditor: { title: '手工出题', diagnostic: [], holdout: [] } },
+    { mode: 'observe' as const },
+    { selectedSessions: [{ source_id: 'codex', session_id: '01', metadata_sha256: 'changed' }] },
     { target: { ...original.target!, binding_id: 'two' } },
     { benchmark: { benchmark_id: 'manual-2', name: '另选题库' } },
     { pendingBenchmarkId: undefined },
@@ -57,8 +60,11 @@ describe('extraction drafts and late results', () => {
   it('selects the result only for the matching pending task and ignores index refreshes', () => {
     const draft = { ...pending, sessionIndex: { items: [], next: null } };
     expect(receiveExtraction(draft, task(), summary, true)).toEqual({
-      ...draft, benchmark: summary, pendingBenchmarkId: undefined, pendingNoticeBenchmark: undefined,
+      ...draft, benchmark: summary, useExistingBank: true, pendingBenchmarkId: undefined, pendingNoticeBenchmark: undefined,
     });
+    const reviewed = { ...draft, evidence: ['01'] };
+    const matching = { ...task(), contextSignature: buildExtractContextSignature(reviewed, namespace) };
+    expect(receiveExtraction(reviewed, matching, summary, true).evidence).toBeUndefined();
     const newer = { ...draft, pendingBenchmarkId: 'bench-02' };
     expect(receiveExtraction(newer, task(), summary, true)).toBe(newer);
     expect(receiveExtraction(draft, task(), { ...summary, benchmark_id: 'other' }, true)).toBe(draft);
@@ -108,7 +114,7 @@ describe('extraction drafts and late results', () => {
     const catalog = { sources: [original.source!], skills: [original.target!], issues: [] };
     const selected = receiveCanvasExtraction(ws, task(), summary, 'dock-B')!;
     const refreshed = setCanvasDraft(selected, canvas.id, current => withCatalog(current, catalog));
-    expect(refreshed.items[0]!.draft).toEqual({ ...original, benchmark: summary, catalog });
+    expect(refreshed.items[0]!.draft).toEqual({ ...original, benchmark: summary, useExistingBank: true, catalog });
   });
 
   it('keeps an inactive, bound, or redocked canvas unchanged and never writes into a different workspace', () => {

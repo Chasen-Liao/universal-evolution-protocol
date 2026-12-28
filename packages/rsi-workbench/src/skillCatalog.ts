@@ -121,27 +121,38 @@ export function withCatalog(draft: Draft, catalog: SkillCatalog): Draft {
   const retained = catalog.sources.find(s => s.source_id === draft.source?.source_id);
   const source = retained ?? catalog.sources.find(s => s.source_id === catalog.skills[0]?.source_id) ?? catalog.sources[0];
   // Rescanning refreshes the catalog, never silently rebases a selected version.
-  if (draft.target || draft.imported?.length || draft.benchmark) return { ...draft, catalog };
+  if (draft.source && (draft.target || draft.imported?.length || draft.restoreSessions?.length ||
+    draft.selectedSessions?.length || draft.benchmark)) return { ...draft, catalog };
   return { ...draft, source, catalog, sessionIndex: retained ? draft.sessionIndex : undefined };
 }
 
 export function needsSourceChangeConfirmation(draft: Draft, source: Source): boolean {
   return Boolean(draft.source && draft.source.source_id !== source.source_id &&
-    (draft.target || draft.imported?.length || draft.benchmark || draft.evidence?.length));
+    (draft.target || draft.imported?.length || draft.restoreSessions?.length || draft.selectedSessions?.length ||
+      draft.benchmark || draft.evidence?.length));
+}
+
+function changeSource(draft: Draft, source: Source): Draft {
+  return { catalog: draft.catalog, source, bankEditor: draft.bankEditor,
+    ...(draft.useExistingBank ? { benchmark: draft.benchmark, useExistingBank: true } : {}) };
 }
 
 export function selectSource(draft: Draft, source: Source): Draft {
   if (draft.source?.source_id === source.source_id) return draft;
   const target = draft.target?.source_id === source.source_id ? draft.target : undefined;
   if (target) return { ...draft, source };
-  return { catalog: draft.catalog, source };
+  return changeSource(draft, source);
 }
 
 export function selectSkill(draft: Draft, source: Source, target: Target): Draft {
   if (draft.source?.source_id !== source.source_id || (draft.target && !sameSkillVersion(draft.target, target))) {
-    return { catalog: draft.catalog, source, target };
+    return { ...changeSource(draft, source), target };
   }
   const next = { ...draft, source, target };
+  if (draft.target && (draft.target.target_id !== target.target_id || draft.target.binding_id !== target.binding_id)) {
+    delete next.candidate;
+    delete next.improvementGoal;
+  }
   if (draft.target && draft.target.target_id.includes('#') !== target.target_id.includes('#')) delete next.algorithm;
   return next;
 }

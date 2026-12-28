@@ -121,7 +121,7 @@ describe('canvasState reconciliation & 0-source onboarding', () => {
     expect(computeNodeStates(bound, ov, exp)).toMatchObject({skill:'complete',bench:'complete'});
     const fresh = addCanvas(ws).items[0]!;
     expect(fresh.draft).toEqual({});
-    expect(computeNodeStates(fresh, ov).bench).toBe('locked');
+    expect(computeNodeStates(fresh, ov)).toMatchObject({ bench: 'available', engine: 'locked' });
   });
 
   it.each([
@@ -167,7 +167,7 @@ describe('canvasState reconciliation & 0-source onboarding', () => {
       const ws = reconcileOverview(null, { ...ov, experiments: [exp] });
       const item = ws.items[0]!;
       const old = { ...ws, items: [{ ...item, archived: true, round: 1 }] };
-      const opened = openRunRecord(old, exp);
+      const opened = openRunRecord(old, exp, ov);
       expect(opened.currentId).toBe(item.id);
       expect(opened.items).toHaveLength(1);
       expect(opened.items[0]).toMatchObject({ round: 2, archived: false, name: 'orders / query rules', openNode: page });
@@ -261,12 +261,13 @@ describe('namespace & per-canvas isolation', () => {
     expect(copy.draft.target?.target_id).toBe('tgt-1');
     expect(copy.draft.algorithm).toBe('SkillOpt');
     expect(copy.draft.evidence).toBeUndefined();
-    expect(copy.draft.imported).toBeUndefined();
-    expect(copy.draft.benchmark).toBeUndefined();
-    expect(computeNodeStates(copy,ov).bench).toBe('locked');
+    expect(copy.draft.imported).toEqual(sourceItem.draft.imported);
+    expect(copy.draft.imported?.[0]).not.toBe(sourceItem.draft.imported?.[0]);
+    expect(copy.draft.benchmark).toEqual(ov.benchmarks[0]);
+    expect(computeNodeStates(copy,ov).bench).toBe('complete');
   });
 
-  it('isolates persisted workspace state by namespace without persisting draft or evidence', () => {
+  it('isolates persisted workspace references by namespace without persisting evidence', () => {
     const storage = makeMemoryStorage();
     const prevGlobal = (globalThis as { localStorage?: Storage }).localStorage;
     (globalThis as { localStorage?: Storage }).localStorage = storage;
@@ -295,7 +296,8 @@ describe('namespace & per-canvas isolation', () => {
       expect(loadedA?.items[0]?.name).toBe('A画布');
       expect(loadedA?.items[0]?.expId).toBe('exp-101');
       expect(loadedA?.items[0]?.camera).toEqual({ x: 0.25, y: -0.1, zoom: 1.5 });
-      expect(loadedA?.items[0]?.draft).toEqual({});
+      expect(loadedA?.items[0]?.draft).toMatchObject({ source: { source_id: 'src-1' }, target: ovA.targets[0] });
+      expect(loadedA?.items[0]?.draft.evidence).toBeUndefined();
       expect(loadedB?.items[0]?.name).toBe('未命名实验');
       expect(loadedA?.namespace).toBe('ns-A');
       expect(loadedB?.namespace).toBe('ns-B');
@@ -335,7 +337,7 @@ describe('namespace & per-canvas isolation', () => {
       const withNew = reconcileOverview(reloaded, { ...overview, experiments: [exp, next] });
       expect(withNew.items.map(item => item.expId).filter(Boolean)).toEqual(['other']);
       expect(reconcileOverview(reloaded, populatedOverview('another')).items[0]?.expId).toBe(exp.exp_id);
-      const restored = openRunRecord(reloaded, exp);
+      const restored = openRunRecord(reloaded, exp, overview);
       expect(restored.removedExpIds).not.toContain(exp.exp_id);
       saveWorkspace(restored);
       const reopened = reconcileOverview(loadWorkspace(overview.namespace), overview);

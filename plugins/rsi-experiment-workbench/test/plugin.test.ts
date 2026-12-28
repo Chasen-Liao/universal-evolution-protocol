@@ -249,6 +249,30 @@ describe("CLI handlers", () => {
     ).rejects.toThrow();
   });
 
+  it("accepts the versioned command emitted by the benchmark extraction brief", async () => {
+    const stack = mockStack();
+    const read = new Command("read").exitOverride();
+    const ctx = cliCtx();
+    createRsiSessionReadCommand(() => stack).register(read, ctx);
+    await read.parseAsync([
+      "src", "session1", "--revision", "3", "--max-tool-chars", "1200",
+      "--max-total-chars", "80000", "--format", "markdown",
+    ], { from: "user" });
+    expect(stack.readSession).toHaveBeenCalledWith("src", "session1", {
+      revision: 3, maxToolChars: 1200, maxTotalChars: 80000, format: "markdown",
+    });
+  });
+
+  it.each(["0", "-1", "1.5", "1e3", "9007199254740992"])("rejects invalid session revision %s", async revision => {
+    const stack = mockStack();
+    const read = new Command("read").exitOverride();
+    const ctx = cliCtx();
+    createRsiSessionReadCommand(() => stack).register(read, ctx);
+    await read.parseAsync(["src", "session1", "--revision", revision], { from: "user" });
+    expect(ctx.code).toBe(2);
+    expect(stack.readSession).not.toHaveBeenCalled();
+  });
+
   it("registers rsi.session.read, uep-benchmark-extract skill, and Troubleshooting docs", () => {
     const pluginRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
     const indexSrc = readFileSync(path.join(pluginRoot, "src/index.ts"), "utf8");

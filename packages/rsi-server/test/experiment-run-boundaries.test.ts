@@ -284,6 +284,76 @@ describe("experiment run boundaries", () => {
     }
   });
 
+  const evidenceCases = ["reviewed reference", "legacy pin", "missing pin", "ambiguous pins"];
+  it.each(evidenceCases)("never substitutes newer push evidence during creation or diagnosis (%s)", async evidence => {
+    const sourceId = "src-push";
+    const benchmarkId = "bench-seeds";
+    const defaults = fakeExperimentDrivers();
+    let received: unknown;
+    const stack = await openStack(() => NOW, {
+      adapterClient: { pullSkills: async () => ({ skills: [] }) } as unknown as AdapterClient,
+      experimentDrivers: {
+        async diagnoseDefects(ctx) {
+          received = ctx.seedSessions;
+          return defaults.diagnoseDefects(ctx);
+        },
+      },
+    });
+    try {
+      const { token } = await bootstrap(stack.app, { sourceId, benchmarkId });
+      const push = async (text: string) => {
+        const res = await stack.app.request("/console/v1/sessions/import", {
+          method: "POST", headers: bearer(token, true),
+          body: JSON.stringify({ source_id: sourceId, session_id: "one", messages: [{ role: "user", text }] }),
+        });
+        expect(res.ok).toBe(true);
+      };
+      await push("reviewed revision");
+      const original = stack.repo.getRevision(sourceId, "one", 1)!;
+      const ref = { session_id: "one", stored_revision: 1, digest: original.contentSha256 + ":" + original.metadataSha256 };
+      const input = { source_id: sourceId, benchmark_id: benchmarkId, skill_name: "helper", seed_session_ids: ["one"] };
+      const create = (revision: number) => createExperiment(stack.app, token, {
+        ...input, seed_previews: [{ ...ref, stored_revision: revision }],
+      });
+      await push("newer revision");
+      expect((await create(0)).status).toBe(400);
+      expect((await create(2)).status).toBe(409);
+      expect((await create(99)).status).toBe(409);
+      expect(stack.repo.listExperiments({ projectId: "p1" })).toHaveLength(0);
+      const res = await create(1);
+      expect(res.status).toBe(201);
+      const { experiment } = await res.json() as { experiment: { exp_id: string } };
+      expect(stack.repo.listPinsByBenchmark(benchmarkId)).toMatchObject([{ sessionId: "one", revision: 1 }]);
+      const row = stack.repo.getExperiment(experiment.exp_id)!;
+      expect(row.state.seed_previews).toEqual([ref]);
+      if (evidence !== "reviewed reference") {
+        // Pre-upgrade push experiments stored IDs and GC pins only.
+        const state = { ...row.state };
+        delete state.seed_previews;
+        stack.repo.upsertExperiment({ ...row, state });
+        const pin = stack.repo.listPinsByBenchmark(benchmarkId)[0]!;
+        if (evidence === "missing pin") expect(stack.repo.unpinRevision(pin.pinId)).toBe(true);
+        if (evidence === "ambiguous pins") {
+          const other = stack.repo.getRevision(sourceId, "one", 2)!;
+          expect(stack.repo.pinRevision({
+            ...pin, pinId: "other", revision: 2, contentSha256: other.contentSha256,
+          })).toBe(true);
+        }
+      }
+      await push("latest revision");
+      const runId = await startAutoRun(stack.app, token, experiment.exp_id);
+      const events = await readSse(await stack.app.request(`/console/v1/runs/${runId}/events`, { headers: bearer(token) }));
+      if (evidence === "missing pin" || evidence === "ambiguous pins") {
+        expect(events.at(-1)?.event).toBe("run.failed");
+        expect(received).toBeUndefined();
+      } else {
+        expect(received).toMatchObject([{ session_id: "one", messages_tail: [{ text: "reviewed revision" }] }]);
+      }
+    } finally {
+      await stack.close();
+    }
+  });
+
   it("rejects an explicit runs_per_case above 50", async () => {
     const stack = await openStack(() => NOW);
     try {
@@ -601,6 +671,14 @@ describe("experiment run boundaries", () => {
         seed_session_ids: ["ses_stalled_cu_01"],
       });
 
+      // ID-only clients still get the revision current at creation, not at diagnosis.
+      const replaced = await stack.app.request("/console/v1/sessions/import", {
+        method: "POST", headers: bearer(token, true),
+        body: JSON.stringify({ source_id: sourceId, session_id: "ses_stalled_cu_01",
+          messages: [{ role: "user", text: "a different task" }] }),
+      });
+      expect(replaced.ok).toBe(true);
+      expect(stack.repo.getSession(sourceId, "ses_stalled_cu_01")?.storedRevision).toBe(2);
       const started = await skill("start", created.exp_id, "1");
       expect(started.run_id).toMatch(/^run_/);
 

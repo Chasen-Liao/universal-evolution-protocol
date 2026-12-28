@@ -269,6 +269,7 @@ export function createRsiSessionReadCommand(
       asCommand(command)
         .argument("<source_id>", "Source ID")
         .argument("<session_id>", "Session ID")
+        .option("--revision <number>", "Read this stored revision without querying the live session")
         .option(
           "--max-tool-chars <chars>",
           "Max characters per tool call argument or output",
@@ -312,7 +313,13 @@ export function createRsiSessionReadCommand(
           }
           const format: SessionReadFormat = opts.json === true ? "json" : rawFormat;
 
+          const revision = opts.revision === undefined ? undefined : parsePositiveInt(opts.revision, "--revision", 1, ctx);
+          if (revision === null) {
+            ctx.exit(2);
+            return;
+          }
           const readOpts: SessionReadOptions = {
+            ...(revision !== undefined ? { revision } : {}),
             maxToolChars,
             maxTotalChars,
             format,

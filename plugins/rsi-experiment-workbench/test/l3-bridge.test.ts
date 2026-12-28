@@ -267,6 +267,15 @@ describe("UEP Workbench L3 bridge", () => {
       method: "POST",
     });
 
+    const snapshot = await main.handle(req({
+      method: "GET",
+      path: "/workbench/sessions/src-1/sess-1",
+      query: { revision: "2", unrelated: "ignore" },
+    }));
+    expect(snapshot.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/sessions/src-1/sess-1?revision=2",
+      method: "GET",
+    });
     const materializeRes = await main.handle(req({
       method: "POST",
       path: "/workbench/sessions/materialize",
@@ -1665,6 +1674,10 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
   const calls: unknown[]=[];
   const digest = 'a'.repeat(64) + ':' + 'b'.repeat(64);
   vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
+    if (url.pathname.endsWith('/sessions/source/stored')) {
+      return Response.json({session:{ source_id:'source', session_id:'stored', stored_revision:3,
+        content_sha256:'a'.repeat(64), metadata_sha256:'b'.repeat(64) }, records:['private']});
+    }
     if (url.pathname.endsWith('/sessions/source/one')) {
       return Response.json({session:{ source_id:'source', session_id:'one', preview_digest:digest }, records:['private']});
     }
@@ -1678,8 +1691,22 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
   await request('client-A','sessions/source/one');
   const input = {source_id:'source',seed_session_ids:['one'],runs_per_case:3};
   await request('client-A','verifications',input);
+  const pinned = { ...input, seed_previews: [{ session_id:'one', digest }] };
+  const changed = { ...input, seed_previews: [{ session_id:'one', digest: 'c'.repeat(64) + ':' + 'b'.repeat(64) }] };
+  expect((await request('client-A','verifications',changed)).status).toBe(409);
+  expect((await request('client-B','verifications',pinned)).status).toBe(409);
   await request('client-B','verifications',{...input,concurrency:1});
   expect(calls).toEqual([{...input,concurrency:4,seed_previews:[{session_id:'one',digest}]},{...input,concurrency:1}]);
+  const stored = { ...input, seed_session_ids: ['stored'],
+    seed_previews:[{ session_id:'stored', digest, stored_revision:3 }] };
+  await request('client-A','sessions/source/stored');
+  expect((await request('client-A','verifications',stored)).status).toBe(200);
+  expect(calls.at(-1)).toEqual({ ...stored, concurrency:4 });
+  expect((await request('client-B','verifications',stored)).status).toBe(409);
+  expect((await request('client-A','verifications',{...stored,
+    seed_previews:[{session_id:'stored',digest,stored_revision:4}]})).status).toBe(409);
+  expect((await request('client-A','verifications',{...pinned,
+    seed_previews:[{session_id:'one',digest,stored_revision:1}]})).status).toBe(409);
 });
 
 describe("本机项目目录选择器", () => {

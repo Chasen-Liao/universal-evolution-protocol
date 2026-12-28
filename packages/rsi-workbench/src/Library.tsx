@@ -7,7 +7,7 @@ import {
   bankSummary,
   filterBanks,
   inspectBenchmarkComposition,
-  manualBenchmarkDraft,
+  selectSavedBank,
   validateBankSelection,
   type Bank,
   type Item,
@@ -23,15 +23,17 @@ export default function Library(props:PanelProps) {
   return <BenchmarkLibrary {...props}/>;
 }
 
-function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:PanelProps) {
+function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment,scanSessions}:PanelProps) {
   const [error,fail] = useState('');
   const [pending,setPending] = useState<'read'|'save'>();
   const busy = !!pending;
   const [detail,show] = useState<Bank>();
   const [filter,setFilter] = useState('');
-  const [title,rename] = useState('');
-  const [editor,edit] = useState<Record<Group,Item[]>>({diagnostic:[],holdout:[]});
-  const [editing,compose] = useState(false);
+  const editor = draft.bankEditor ?? { title:'', diagnostic:[], holdout:[] };
+  const editing = !!draft.bankEditor && !experiment;
+  function edit(next: typeof draft.bankEditor) {
+    setDraft(current => ({...current,bankEditor:next,pendingBenchmarkId:undefined}));
+  }
   const controller = useRef<AbortController | null>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(()=>{
@@ -60,9 +62,6 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     controller.current=null;
     inspect(initialInspectId);
   }, [initialInspectId]);
-  useLayoutEffect(()=>{
-    if (editing && draft.pendingBenchmarkId) setDraft(manualBenchmarkDraft);
-  }, [editing, draft.pendingBenchmarkId, setDraft]);
   function inspect(id:string) {
     show(undefined);
     void task('read',async signal=>{
@@ -73,7 +72,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
     });
   }
   function choose(bank:Bank) {
-    setDraft({...draft,benchmark:bankSummary(bank),pendingNoticeBenchmark:undefined});
+    setDraft(current=>selectSavedBank(current,bankSummary(bank)));
     open(null);
   }
   function changeItems(group:Group,items:Item[]) {
@@ -82,14 +81,15 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   }
   function add(group:Group,item=blank()) {
     changeItems(group,[...editor[group],item]);
-    compose(true);
   }
   function save() {
     void task('save',async signal=>{
-      const payload=bankPayload(title,editor.diagnostic,editor.holdout);
+      const payload=bankPayload(editor.title,editor.diagnostic,editor.holdout);
       const benchmark=await saveBank(api,payload,signal);
       if (signal.aborted) return;
-      setDraft(current=>manualBenchmarkDraft(current,benchmark));
+      setDraft(current=>({
+        ...selectSavedBank(current,benchmark), pendingNoticeBenchmark:current.pendingNoticeBenchmark,
+      }));
       refresh();open(null);
     });
   }
@@ -104,7 +104,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
   const showList = pending !== 'read' && !detail;
   return <section className="desktop-tools" aria-busy={busy}>
     {pending === 'read' && <small role="status">正在读取题库…</small>}
-    {showList && <h3>管理已有题库</h3>}
+    {showList && <h3>{locked ? '已有题库' : '选择已有题库'}</h3>}
       {showList && overview.benchmarks.length > 0 && <>
         <input type="search" aria-label="搜索题库" placeholder="搜索题库名称或 ID" value={filter} onChange={ev=>setFilter(ev.target.value)}/>
         {!banks.length && <small>没有匹配的题库。</small>}
@@ -113,13 +113,15 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
         const comp = inspectBenchmarkComposition(b);
         return <button key={b.benchmark_id} disabled={busy} onClick={()=>inspect(b.benchmark_id)}>
           <span>{comp.displayTitle}{comp.isSingleRealDraft ? ' · 草稿' : ''}</span>
-          <small>
-            {b.name!==b.benchmark_id && `${b.benchmark_id} · `}
+          <small title={b.benchmark_id}>
+            {b.name!==b.benchmark_id && `${b.benchmark_id.length > 24 ? '…' + b.benchmark_id.slice(-8) : b.benchmark_id} · `}
             {comp.isSingleRealDraft
               ? '测试集为空：仅导入 1 道真实题草稿，补充测试集后才能开始优化。'
               : comp.isSyntheticFourCase
                 ? '1 道真实题 · 3 道合成题 · 合成测试集不等于独立真实会话验证。'
-                : comp.breakdownLabel ?? '查看题目和分组'}
+                : b.diagnostic !== undefined && b.holdout !== undefined
+                  ? `训练集 ${b.diagnostic} 题 · 测试集 ${b.holdout} 题`
+                  : '查看题目和分组'}
           </small>
         </button>;
       })}
@@ -154,10 +156,10 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
         {issue && <p role="alert">{issue}</p>}
         {!issue && notice && <small role="status">{notice}</small>}
         {!locked && !editing && draft.benchmark?.benchmark_id!==detail.benchmark_id && <button className="primary" disabled={!!issue||busy} onClick={()=>choose(detail)}>使用此题库</button>}</>}
-      {showList && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>{fail('');compose(true);}}>新建题库</button>
-        <button onClick={()=>open('sessions')}>从会话重新生成</button></div>}
+      {showList && !editing && !locked && <div className="tool-line bank-actions"><button onClick={()=>{fail('');edit(editor);}}>新建题库</button>
+        {draft.source && <button onClick={()=>draft.imported?.length || draft.restoreSessions?.length || draft.sessionIndex ? open('sessions') : scanSessions?.()}>从会话生成</button>}</div>}
     {editing && <fieldset disabled={busy}>
-      <legend>新题库</legend><input autoFocus aria-label="题库名称" placeholder="题库名称" value={title} onChange={e=>{fail('');rename(e.target.value);}}/>
+      <legend>新题库</legend><input autoFocus aria-label="题库名称" placeholder="题库名称" value={editor.title} onChange={e=>{fail('');edit({...editor,title:e.target.value});}}/>
       <small>测试集应来自独立题源。可以展开上方题库，选择不依赖工作区文件的测试题。</small>
       {groups.map(g=><section key={g}><h3>{labels[g]} · {editor[g].length} 题</h3>
         {editor[g].map((item,i)=><article key={i}>
@@ -168,7 +170,7 @@ function BenchmarkLibrary({draft,setDraft,overview,api,open,refresh,experiment}:
         </article>)}<button onClick={()=>add(g)}>添加{labels[g]}题目</button></section>)}
       {alert}
       <button className="primary" onClick={save}>{pending === 'save' ? '正在保存题库…' : '确认分组，保存并选用'}</button>
-      <button onClick={()=>{fail('');compose(false);}}>返回选择</button>
+      <button onClick={()=>{fail('');edit(undefined);}}>放弃新题库草稿</button>
     </fieldset>}
     {!editing && alert}
   </section>;

@@ -31,8 +31,14 @@ export function filterBanks(banks: Benchmark[], filter: string): Benchmark[] {
 }
 
 // Manual authoring takes precedence, but an arriving extraction still deserves a notice.
-export function manualBenchmarkDraft(draft: Draft, benchmark = draft.benchmark): Draft {
-  return { ...draft, benchmark, pendingBenchmarkId: undefined };
+export function manualBenchmarkDraft(draft: Draft, benchmark?: Benchmark): Draft {
+  if (!benchmark) return { ...draft, pendingBenchmarkId: undefined };
+  return { ...draft, benchmark, pendingBenchmarkId: undefined, useExistingBank: undefined };
+}
+
+export function selectSavedBank(draft: Draft, benchmark: Benchmark): Draft {
+  return { ...draft, benchmark, useExistingBank: true, evidence: undefined, bankEditor: undefined,
+    pendingBenchmarkId: undefined, pendingNoticeBenchmark: undefined };
 }
 
 export function inspectBenchmarkComposition(

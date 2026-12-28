@@ -3,7 +3,8 @@ import type { RsiSourceRow } from '../store/types.js';
 import { ConsoleError } from '../http/console-auth.js';
 import { getBoundAdapterInfo, type AdapterClient } from './adapter-client.js';
 
-export interface PreviewRef { session_id: string; digest: string }
+// A push-only source has a durable revision. A live source must revalidate its preview digest.
+export interface PreviewRef { session_id: string; digest: string; stored_revision?: number }
 
 export async function supportsPreview(client: AdapterClient, source: RsiSourceRow) {
   if (source.connectionModes.length !== 1 || !source.connectionModes.includes('pull') || !source.endpointUrl ||
