@@ -1029,7 +1029,7 @@ export function Overlay({
                         return (
                           <div key={s.source_id} className="modal-docs" role="group" aria-label="确认切换来源">
                             <strong>切换到 {driverName(s)}？</strong>
-                            <p>切换后需重新选择优化目标、导入会话和生成题库。已保存的题库仍会保留。</p>
+                            <p>切换来源会清除优化目标、会话选择和关联证据。已保存的快照和题库仍会保留。</p>
                             <div className="modal-actions">
                               <button type="button" autoFocus className="top-btn" onClick={() => setPendingSourceId(undefined)}>取消</button>
                               <button type="button" className="top-btn primary-soft" onClick={connect}>确认切换</button>
@@ -1153,8 +1153,8 @@ export function Overlay({
               <p>
                 确定要从本地工作台移除画布 <strong>{deleteTarget.name}</strong> 吗？
                 {deleteTarget.expId
-                  ? '仅移除本地画布及视角设置，实验数据会保留。可从「运行记录」重新打开。'
-                  : '移除后该画布当前的配置与视角状态将无法恢复。'}
+                  ? '将移除本地草稿和视角设置。实验记录、会话快照和题库会保留，可从「运行记录」重新打开实验。'
+                  : '移除后无法恢复本实验的草稿。共享会话快照和题库仍会保留。'}
               </p>
               <div className="modal-actions">
                 <button type="button" className="top-btn" onClick={onClose}>

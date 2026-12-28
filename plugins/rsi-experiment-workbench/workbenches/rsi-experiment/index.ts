@@ -875,7 +875,7 @@ export default {
         // Only address sessions created by this workbench instance. A client must never
         // be able to pass an arbitrary project session ID to run() or sessionResult().
         const projects = projectConnections();
-        const reviewed = new Map<string, string>();
+        const reviewed = new Map<string, { digest: string; stored_revision?: number }>();
         const pageSelections = new Map<string, UiSelection>();
         const chats = new Map<string, { sessionId: string; touched: number; starting: boolean }>();
 
@@ -2001,14 +2001,31 @@ export default {
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
+                  if (query.revision !== undefined) {
+                    if (!/^[1-9]\d*$/.test(query.revision)) {
+                      return errorResponse(400, "invalid_request", "Invalid session revision.");
+                    }
+                    // Reading an archived snapshot must not authorize attribution with a live trace.
+                    return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`, {
+                      query: { revision: query.revision },
+                    });
+                  }
                   const response = await forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
                   const session = isPlainObject(response.body) ? response.body.session : undefined;
-                  if (response.status === 200 && isPlainObject(session) && typeof session.preview_digest === "string" &&
+                  if (response.status === 200 && isPlainObject(session) &&
                       session.source_id === decodeURIComponent(sourceId) && session.session_id === decodeURIComponent(sessionId)) {
                     const key = reviewKey(session.source_id, session.session_id);
                     reviewed.delete(key);
-                    if (reviewed.size >= 512) reviewed.delete(reviewed.keys().next().value!);
-                    reviewed.set(key, session.preview_digest);
+                    const ref = typeof session.preview_digest === "string"
+                      ? { digest: session.preview_digest }
+                      : typeof session.stored_revision === "number" && Number.isSafeInteger(session.stored_revision) &&
+                        session.stored_revision > 0 && typeof session.content_sha256 === "string" && typeof session.metadata_sha256 === "string"
+                        ? { stored_revision: session.stored_revision, digest: session.content_sha256 + ":" + session.metadata_sha256 }
+                        : undefined;
+                    if (ref) {
+                      if (reviewed.size >= 512) reviewed.delete(reviewed.keys().next().value!);
+                      reviewed.set(key, ref);
+                    }
                   }
                   return response;
                 }
@@ -2071,7 +2088,15 @@ export default {
                   if (isPlainObject(body) && typeof body.source_id === "string" && Array.isArray(body.seed_session_ids)) {
                     const source = body.source_id;
                     const refs = body.seed_session_ids.map(session_id => ({ session_id,
-                      digest: typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined }));
+                      ...(typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined) }));
+                    // Never replace a canvas's explicit evidence digest with a different
+                    // preview from another canvas in the same page.
+                    const expected = body.seed_previews;
+                    if (expected !== undefined && (!Array.isArray(expected) || expected.length !== refs.length ||
+                        refs.some((ref, i) => !ref.digest || expected[i]?.session_id !== ref.session_id ||
+                          expected[i]?.digest !== ref.digest || expected[i]?.stored_revision !== ref.stored_revision))) {
+                      return errorResponse(409, "preview_required", "会话预览已变化，请重新核对当前实验的归因证据。");
+                    }
                     if (refs.some(ref => ref.digest) && !refs.every(ref => ref.digest)) {
                       return errorResponse(409, "preview_required", "请重新查看所有选中的会话，再核对计划。");
                     }

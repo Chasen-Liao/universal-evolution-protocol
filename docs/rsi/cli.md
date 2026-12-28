@@ -157,6 +157,15 @@ uep-rsi down
 
 Exit codes: `0` stopped cleanly, `1` stop incomplete, `2` invalid flags.
 
+### `session read <source_id> <session_id>`
+
+Read a redacted session through the authorized console. Add `--revision <positive integer>` to read a specific imported snapshot without contacting the live source. This requires both `experiment:read` and `experiment:run`. If the revision is missing or does not match, the command fails. Omitting the flag keeps the usual live preview behavior on supported sources.
+
+```bash
+penguin rsi session read codex-local example-session --revision 2 --format markdown
+uep-rsi session read codex-local example-session --revision 2 --format markdown
+```
+
 ### `benchmark import <dir>`
 
 Both clients import official and Harbor benchmarks into the L3 console store. A directory containing `benchmark_config.toml` uses the official format. Otherwise the importer looks for Harbor tasks. Requires a running L3 and a **console** token (from the handoff file or flags).

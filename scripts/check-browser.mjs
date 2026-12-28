@@ -368,6 +368,189 @@ async function pressTourKey(cdp, key, windowsVirtualKeyCode) {
   }
 }
 
+async function checkCanvasLibrary(cdp, origin, token, sessions) {
+  const click = (selector, label) => cdp.clickButton(selector, label, label);
+  const board = (id) => cdp.clickButton(`#board [data-node="${id}"]`, id);
+  const resize = async (width, height) => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await cdp.waitFor(`innerWidth === ${width}`, "resized canvas");
+  };
+  const ready = () => cdp.waitFor("!document.querySelector('dialog[open], .tour-layer')", "unobstructed canvas");
+  const connect = async () => {
+    await ready();
+    await board("agent");
+    await cdp.waitFor(`[...document.querySelectorAll(".source-row")].some(b => b.innerText.includes("Codex"))`, "Codex source");
+    await cdp.evaluate(`[...document.querySelectorAll(".source-row")].find(b => b.innerText.includes("Codex")).click()`);
+    await click(".skill-picker .primary", "连接 Codex");
+    await cdp.clickButton('button[aria-label="选择整个 orders"]', "orders target");
+    await ready();
+  };
+  const workspaceKey = 'Object.keys(localStorage).find(key => key.startsWith("uep-workbench-ws-v1:"))';
+  const state = `JSON.parse(localStorage[${workspaceKey}])`;
+  await ready();
+  await board("sessions");
+  await click(".picker-filter button", "全选当前结果");
+  await click(".picker-footer .primary", "导入所选会话");
+  await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "imported tasks");
+  await cdp.clickButton(".task-review summary", "first imported task");
+  const rubric = 'textarea[aria-label="第 1 题评分规则"]';
+  await cdp.clickButton(rubric, "edit scoring rule");
+  await cdp.send("Input.insertText", { text: "Custom scoring rule" });
+  await cdp.waitFor(`document.querySelector('${rubric}').value.includes("Custom scoring rule")`, "edited rubric");
+  assert.equal(await cdp.evaluate('JSON.stringify([localStorage, sessionStorage]).includes("Check a private")'), false);
+  const beforeRestore = await cdp.evaluate("performance.timeOrigin");
+  await cdp.send("Page.reload");
+  await cdp.waitFor(`performance.timeOrigin !== ${beforeRestore} &&
+    document.querySelector('${rubric}')?.value.includes("Custom scoring rule") &&
+    performance.getEntriesByType("resource").some(r => r.name.includes("?revision=1"))`, "restored snapshot and edited rubric");
+  await click(".picker-footer .primary", "生成测试题库");
+  await ready();
+  await cdp.waitFor(state + ".items[0].refs.bank", "bank reference saved");
+  const first = await cdp.evaluate(state + ".items[0].refs");
+  assert.equal(first.sessions.length, 2);
+  assert.ok(first.bank);
+  // A second tab refreshes an older view and changes its zoom after a new draft is saved.
+  await cdp.send("Runtime.evaluate", { expression: "window.otherTab = window.open(location.href); true", userGesture: true });
+  await cdp.waitFor('!!otherTab?.document.querySelector(".card.active")', "second tab ready");
+  await cdp.send("Page.bringToFront");
+  const zoomBefore = await cdp.evaluate(state + ".items[0].camera.zoom");
+  await cdp.clickButton('button[aria-label="新建实验画布"]', "second canvas");
+  await cdp.waitFor(state + ".items.length === 2", "new canvas saved");
+  const overviewCount = 'otherTab.performance.getEntriesByType("resource").filter(r => r.name.endsWith("/canvas/overview")).length';
+  const priorLoads = await cdp.evaluate(overviewCount);
+  await cdp.evaluate('otherTab.document.querySelector(\'button[title="刷新实验状态"]\').click()');
+  await cdp.waitFor(overviewCount + ' > ' + priorLoads, "other tab refresh");
+  // Keep the other tab's save queued through a reload, as can happen with a busy writer.
+  await cdp.evaluate(`void navigator.locks.request(${workspaceKey}, () =>
+    new Promise(resolve => { window.releaseWorkspace = resolve; }))`);
+  await cdp.waitFor("!!window.releaseWorkspace", "workspace lock acquired");
+  const priorTab = await cdp.evaluate("otherTab.performance.timeOrigin");
+  await cdp.evaluate('otherTab.document.querySelector(\'#controls [aria-label="放大"]\').click()');
+  await cdp.waitFor(`navigator.locks.query().then(({ pending }) =>
+    pending.some(lock => lock.name === ${workspaceKey}))`, "other tab zoom queued");
+  assert.equal(await cdp.evaluate(state + ".items.at(-1).camera.zoom"), zoomBefore);
+  await cdp.evaluate("otherTab.location.reload()");
+  await cdp.waitFor(`otherTab.performance.timeOrigin !== ${priorTab} &&
+    otherTab.document.querySelectorAll(".card").length === 2`, "queued changes restored on reload");
+  await cdp.evaluate("window.releaseWorkspace()");
+  await cdp.waitFor(state + ".items.at(-1).camera.zoom !== " + zoomBefore, "other tab zoom saved");
+  await cdp.evaluate("otherTab.close()");
+  assert.equal(await cdp.evaluate(state + ".items.length"), 2, "Other tab must not drop a new canvas");
+  await board("bench");
+  await cdp.waitFor('document.querySelector(".desktop-tools button > span")?.textContent.includes("orders")', "generated bank");
+  await cdp.clickButton(".desktop-tools > button", "inspect shared bank");
+  await click(".desktop-tools .primary", "使用此题库");
+  await connect();
+  await board("sessions");
+  await cdp.waitFor('document.querySelector(\'.session-picker button[aria-pressed="true"]\')?.innerText === "已导入"', "saved sessions tab");
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    await resize(width, height);
+    assert.ok(await cdp.evaluate(`[...document.querySelectorAll(".session-picker .seg-btn")]
+      .every(button => button.scrollHeight <= button.clientHeight && button.scrollWidth <= button.clientWidth)`),
+    "Session filters must fit on a single line");
+  }
+  await click(".picker-filter button", "全选当前结果");
+  await click(".picker-footer .primary", "使用所选会话");
+  await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "reused tasks");
+  assert.equal(await cdp.evaluate(`document.querySelector('${rubric}').value.includes("Custom scoring rule")`), false);
+  assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.endsWith("/sessions/materialize"))'), false);
+  await cdp.clickButton(".panel-head button", "close sessions");
+  await ready();
+  await cdp.waitFor(state + ".items[0].refs.sessions?.length === 2", "reused references saved");
+  const second = await cdp.evaluate(state + ".items[0]");
+  assert.equal(second.refs.bank, first.bank);
+  // The source and the stored library can return different sort orders.
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  assert.deepEqual(second.refs.sessions.toSorted(byId), first.sessions.toSorted(byId));
+
+  // Model an independent client allocating an experiment, without starting a run.
+  const created = await fetch(origin + "/console/v1/verifications", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ source_id: first.source, benchmark_id: first.bank, target_id: first.target.id,
+      verification_mode: "evolve", runs_per_case: 2 }),
+  });
+  assert.equal(created.status, 201);
+  const { experiment } = await created.json();
+  await cdp.evaluate("window.dispatchEvent(new Event('focus'))");
+  await cdp.waitFor('document.querySelector(".experiment-sync")?.innerText.includes("有 1 个实验可同步")', "agent experiment notice", 25_000);
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    await resize(width, height);
+    await cdp.waitFor(`(() => {
+      const box = document.querySelector(".experiment-sync").getBoundingClientRect();
+      const zoom = document.querySelector("#controls").getBoundingClientRect();
+      return box.right <= innerWidth && box.left >= 0 && box.bottom <= innerHeight &&
+        (box.left >= zoom.right || box.bottom <= zoom.top);
+    })()`, "sync notice keeps zoom controls accessible");
+  }
+  await click(".experiment-sync button", "同步到画布");
+  await cdp.waitFor('document.querySelectorAll(".card").length === 3 && !document.querySelector(".experiment-sync")', "single synchronization");
+  await cdp.waitFor(state + ".items.length === 3", "synced canvas saved");
+  const synced = await cdp.evaluate(state);
+  assert.equal(synced.currentId, second.id);
+  assert.equal(synced.items.filter(item => item.expId === experiment.exp_id).length, 1);
+  const beforeReload = await cdp.evaluate("performance.timeOrigin");
+  await cdp.send("Page.reload");
+  await cdp.waitFor(`performance.timeOrigin !== ${beforeReload} &&
+    document.querySelectorAll(".card").length === 3 && !!document.querySelector(".card.active")`, "restored experiment list");
+  assert.equal(await cdp.evaluate(state + ".currentId"), second.id);
+  assert.equal(await cdp.evaluate('document.querySelector(".experiment-sync") === null'), true);
+  console.log("check-browser: verified import, reload, cross-canvas reuse, isolation and experiment sync");
+
+  // A live session can change while a different canvas still references its earlier revision.
+  for (const id of ["invoice", "receipt"]) {
+    const file = join(sessions, id + ".jsonl");
+    writeFileSync(file, readFileSync(file, "utf8").replace("Check a private", "A new live task about"));
+  }
+  await board("sessions");
+  await click(".session-picker .quiet-link", "调整会话");
+  await cdp.clickButton(".session-item .quiet-link", "preview saved version");
+  await cdp.waitFor('document.querySelector(".task-preview label")?.innerText.includes("Check a private")', "saved preview");
+  await click(".session-picker .seg-btn", "来源会话");
+  await cdp.waitFor('document.querySelector(\'.session-picker button[aria-pressed="true"]\')?.innerText === "来源会话"', "live tab");
+  await cdp.clickButton(".session-item .quiet-link", "preview live version");
+  await cdp.waitFor('!!document.querySelector(".task-preview label")', "live preview loaded");
+  assert.match(await cdp.evaluate('document.querySelector(".task-preview label").innerText'), /A new live task about/);
+  await cdp.clickButton('.session-item input[type="checkbox"]', "replace one snapshot with a live selection");
+  await click(".picker-footer .primary", "导入所选会话");
+  await cdp.waitFor('document.querySelectorAll(".task-review").length === 2', "two distinct session IDs");
+  await cdp.waitFor(state + ".items[0].refs.sessions.some(row => row.revision === 2)", "new revision saved");
+  assert.deepEqual(await cdp.evaluate(state + ".items[0].refs.sessions.map(row => row.revision).sort()"), [1, 2]);
+  assert.deepEqual(await cdp.evaluate(state + ".items[1].refs.sessions.map(row => row.revision)"), [1, 1]);
+  await cdp.clickButton(".panel-head button", "close sessions again");
+  await ready();
+
+  // Hold the real allocation response until the user changes the settings. No evaluation is started.
+  await cdp.evaluate(`(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (url, init) => {
+      if (String(url).endsWith("/health")) return Response.json({ ok: true, info: { capabilities: { eval: { run: true } } } });
+      if (String(url).endsWith("/verify")) throw Error("Unexpected evaluation request");
+      const result = await fetch(url, init);
+      if (String(url).endsWith("/verifications")) {
+        window.allocationStatus = result.status;
+        await new Promise(resolve => { window.releaseAllocation = resolve; });
+      }
+      return result;
+    };
+  })()`);
+  await board("engine");
+  await cdp.waitFor('document.querySelector(".rsi-engine-actions button")?.disabled === false', "plan available");
+  await click(".rsi-engine-actions button", "核对计划");
+  await cdp.waitFor("!!window.releaseAllocation", "allocation response pending");
+  assert.equal(await cdp.evaluate("window.allocationStatus"), 201);
+  await cdp.clickButton('button[aria-label="增加每题重复次数"]', "edit pending plan");
+  await cdp.waitFor(state + '.items[0].refs.runs === "3"', "changed runs saved");
+  await cdp.evaluate("window.releaseAllocation()");
+  await cdp.waitFor('document.querySelector(".rsi-engine-actions button")?.disabled === false', "plan editable again");
+  assert.equal(await cdp.evaluate('document.querySelector("#rsi-engine-runs")?.value'), "3");
+  const afterEdit = await cdp.evaluate(state + ".items[0]");
+  assert.equal(afterEdit.expId, undefined);
+  assert.equal(afterEdit.refs.allocation, undefined);
+  assert.equal(await cdp.evaluate('performance.getEntriesByType("resource").some(r => r.name.endsWith("/plan"))'), false);
+  console.log("check-browser: verified concurrent tabs, versioned previews and stale plan rejection");
+}
+
 async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
   ensureWorkbenchBuild(noBuild);
 
@@ -424,6 +607,17 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     '#!/bin/sh\n[ "$1" = "--version" ] && echo claude-fixture\n',
     { mode: 0o700 },
   );
+  const sessions = join(env.CODEX_HOME, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  for (const id of ["invoice", "receipt"]) {
+    const timestamp = "2026-12-01T00:00:00Z";
+    const records = [
+      { timestamp, type: "session_meta", payload: { id, cwd, timestamp } },
+      { timestamp, type: "response_item", payload: { type: "message", role: "user",
+        content: [{ type: "input_text", text: "Check a private " + id }] } },
+    ];
+    writeFileSync(join(sessions, id + ".jsonl"), records.map(row => JSON.stringify(row)).join("\n") + "\n");
+  }
   const globalSkillDir = join(env.CODEX_HOME, "skills", "orders");
   mkdirSync(globalSkillDir, { recursive: true });
   writeFileSync(
@@ -652,6 +846,7 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     await checkSpotlight(cdp, "sessions");
     await cdp.clickButton(".tour-close", "close resumed guide");
     await cdp.waitFor(`!document.querySelector(".tour-layer")`, "resume dismissal");
+    await checkCanvasLibrary(cdp, origin, handoff.console_token, sessions);
 
     assert.deepEqual(cdp.pageErrors, [], `Unexpected page errors: ${cdp.pageErrors.join("; ")}`);
     assert.deepEqual(cdp.consoleErrors, [], `Unexpected console errors: ${cdp.consoleErrors.join("; ")}`);

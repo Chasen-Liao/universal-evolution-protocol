@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { setCanvasDraft, type WorkspaceState } from './canvasState';
 import type { Api, Benchmark, Draft } from './contract';
+import { selectSavedBank } from './selection';
 import {
   buildExtractContextSignature,
   pollBenchmarkOnce,
@@ -20,10 +21,10 @@ export interface ExtractionTask {
 export function receiveExtraction(draft: Draft, task: ExtractionTask, summary: Benchmark, active: boolean): Draft {
   if (summary.benchmark_id !== task.benchmarkId ||
       (draft.pendingBenchmarkId && draft.pendingBenchmarkId !== task.benchmarkId)) return draft;
-  const select = active && draft.pendingBenchmarkId === task.benchmarkId &&
+  const select = active && !draft.bankEditor && draft.pendingBenchmarkId === task.benchmarkId &&
     buildExtractContextSignature(draft, task.namespace) === task.contextSignature;
   return select
-    ? { ...draft, benchmark: summary, pendingBenchmarkId: undefined, pendingNoticeBenchmark: undefined }
+    ? selectSavedBank(draft, summary)
     : { ...draft, pendingBenchmarkId: undefined, pendingNoticeBenchmark: summary };
 }
 

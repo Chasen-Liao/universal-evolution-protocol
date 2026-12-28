@@ -16,7 +16,7 @@ export default function Panel(p: PanelProps) {
   const key = JSON.stringify([p.canvasId,p.node,p.draft.source?.source_id]);
   if (p.node === 'delivery') return <Delivery key={key} {...p}/>;
   if (p.node === 'engine' && !p.experiment && (!p.draft.target || !p.draft.benchmark)) {
-    const missingNode = !p.draft.source ? 'agent' : !p.draft.target ? 'skill' : 'sessions';
+    const missingNode = !p.draft.source ? 'agent' : !p.draft.target ? 'skill' : 'bench';
     const missingLabel = !p.draft.source
       ? '前往连接 Agent'
       : !p.draft.target
@@ -24,13 +24,12 @@ export default function Panel(p: PanelProps) {
         : '前往准备测试题库';
     return <section className="desktop-tools">
       <h2>自进化引擎暂不可用</h2>
-      <p>{!p.draft.target ? '请先连接 Agent 并选择优化目标。' : '请先从历史会话生成题库。'}</p>
+      <p>{!p.draft.target ? '请先连接 Agent 并选择优化目标。' : '请选择已有题库或创建新题库。'}</p>
       <button type="button" className="primary" onClick={() => p.open(missingNode)}>{missingLabel}</button>
     </section>;
   }
   // Late start/control responses must update only the round that issued them.
   if (p.node === 'engine') return <Engine key={`${key}:${p.round}`} {...p}/>;
-  if (p.node === 'bench' && !p.experiment && !p.draft.benchmark && !p.draft.pendingNoticeBenchmark) return null;
   if (p.node === 'sessions' || p.node === 'bench') return <Library key={key} {...p}/>;
   if (p.experiment) {
     const target = p.draft.target?.target_id ?? p.experiment.target_id;
@@ -119,7 +118,7 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
 
   function choose(source: Source, target: Target) {
     const reset = draft.source?.source_id !== source.source_id || (draft.target && !sameSkillVersion(draft.target, target));
-    if (reset && (draft.imported?.length || draft.benchmark || draft.evidence?.length)) confirm({source, target});
+    if (reset && (draft.imported?.length || draft.restoreSessions?.length || draft.selectedSessions?.length || draft.evidence?.length || (draft.benchmark && !draft.useExistingBank))) confirm({source, target});
     else useTarget(source, target);
   }
 
@@ -162,14 +161,14 @@ function Selection({draft, overview, open, setDraft, node, api, refresh, scanSki
     )}
     {pending ? <>
       <h2>切换到 {targetLabel(pending.target.target_id)}？</h2>
-      <p>切换后需重新导入会话和生成题库。已保存的题库仍会保留。</p>
+      <p>切换后会清除当前实验的会话选择和关联证据。已保存的快照和题库可以重新选用。</p>
       <div className="tool-line">
         <button disabled={busy} onClick={() => confirm(undefined)}>取消</button>
         <button className="primary" disabled={busy} onClick={() => useTarget(pending.source, pending.target)}>确认切换</button>
       </div>
     </> : pendingSource ? <>
       <h2>切换到 {driverName(pendingSource)}？</h2>
-      <p>切换 Harness 后需重新选择优化目标、导入会话和生成题库。已保存的题库仍会保留。</p>
+      <p>切换来源会清除优化目标、会话选择和关联证据。已保存的快照和题库仍会保留。</p>
       <div className="tool-line">
         <button disabled={busy} onClick={() => confirmSource(undefined)}>取消</button>
         <button className="primary" disabled={busy} onClick={() => {

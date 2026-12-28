@@ -161,6 +161,11 @@ describe('Step 4: Penguin extraction brief, host session dispatch, fallback, and
     const cli = buildExtractionCliExamples(id, [{ source_id: 'codex:local', session_id: 'sess-1' }]);
     expect(cli).toContain('penguin rsi session read codex:local sess-1');
     expect(cli).toContain('penguin rsi benchmark import <临时目录> --json');
+    const sessions = [{ source_id: 'codex:local', session_id: 'sess-1', stored_revision: 3 }];
+    const saved = buildExtractionBrief({ targetLabel: 'orders', benchmarkId: id, sessions });
+    expect(saved).toContain('codex:local / sess-1 --revision 3');
+    expect(saved).not.toContain('最新内容');
+    expect(buildExtractionCliExamples(id, sessions)).toContain('sess-1 --revision 3');
   });
 
   it('resolves same-origin parent URL, flags conflicts, and falls back on cross-origin or browser host', () => {

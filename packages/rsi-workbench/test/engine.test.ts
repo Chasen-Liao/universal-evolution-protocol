@@ -361,6 +361,84 @@ describe('A2 plan verification and timeout recovery', () => {
     expect(outcome.confirmed).toBeUndefined();
     expect(outcome.error).toMatch(/优化范围/);
   });
+
+  it.each([true, false])('submits an exact evidence reference (live preview: %s)', async live => {
+    const row = { source_id: 's', session_id: 'one', stored_revision: 3, content_sha256: 'a', metadata_sha256: 'b',
+      statement: 'question', rubric: 'criteria' };
+    const api = vi.fn(async (path: string, _body?: unknown) => {
+      if (path === '/sessions/s/one') return { session: live ? { ...row, preview_digest: 'a:b' } : row };
+      if (path === '/verifications') return { experiment: { exp_id: 'e', current_round: 1 } };
+      return { target: { target_id: 'skill:a', scope: 'default' }, benchmark_id: 'bank', mode: 'evolve', runs_per_case: 2 };
+    });
+    const result = await runPlanVerification({
+      api: api as never,
+      draft: {
+        source: { source_id: 's', name: 's', driver: 'codex' },
+        target: { source_id: 's', target_id: 'skill:a', scope: 'default' },
+        benchmark: { benchmark_id: 'bank', name: 'bank' }, imported: [row], evidence: ['one'],
+      },
+      round: 1, mode: 'evolve', runsPerCase: 2, signature: 's', candidateText: '',
+    });
+    expect(result.confirmed?.expId).toBe('e');
+    expect(api.mock.calls[1]?.[1]).toMatchObject({
+      seed_session_ids: ['one'],
+      seed_previews: [{ session_id: 'one', digest: 'a:b', ...(!live ? { stored_revision: 3 } : {}) }],
+    });
+    if (live) expect(api.mock.calls[1]?.[1]).not.toHaveProperty('seed_previews.0.stored_revision');
+  });
+
+  it('rechecks evidence from this canvas before creating an experiment, even if another canvas previewed it', async () => {
+    const row = { source_id: 's1', session_id: 'one', stored_revision: 1, content_sha256: 'a', metadata_sha256: 'b',
+      statement: 'question', rubric: 'criteria' };
+    const api = vi.fn(async (path: string) => {
+      if (path === '/sessions/s1/one') return { session: { ...row, preview_digest: 'new:b' } };
+      throw new Error('unexpected request');
+    });
+    const outcome = await runPlanVerification({
+      api: api as never,
+      draft: {
+        source: { source_id: 's1', name: 's1', driver: 'codex' },
+        target: { source_id: 's1', target_id: 'skill:a', scope: 'default' },
+        benchmark: { benchmark_id: 'b1', name: 'b1' },
+        imported: [row], evidence: ['one'],
+      },
+      round: 1, mode: 'evolve', runsPerCase: 2, candidateText: '', signature: 'sig',
+    });
+    expect(outcome.error).toContain('快照不一致');
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['/sessions/s1/one']);
+  });
+
+  it.each(['allocation', 'plan'])('ignores a superseded %s when the transport ignores abort', async stage => {
+    const controller = new AbortController();
+    const onAllocated = vi.fn();
+    const onCreatedExperiment = vi.fn();
+    const api = vi.fn(async (path: string) => {
+      if (path === '/verifications') {
+        if (stage === 'allocation') controller.abort();
+        return { experiment: { exp_id: 'superseded', current_round: 1 } };
+      }
+      controller.abort();
+      return {
+        plan_id: 'old-plan', target: { target_id: 'skill:a', scope: 'default' },
+        mode: 'evolve', runs_per_case: 2, benchmark_id: 'bank',
+      };
+    });
+    const result = await runPlanVerification({
+      api: api as never, onAllocated, onCreatedExperiment, signal: controller.signal,
+      draft: {
+        source: { source_id: 's', name: 's', driver: 'codex' },
+        target: { source_id: 's', target_id: 'skill:a', scope: 'default' },
+        benchmark: { benchmark_id: 'bank', name: 'bank' },
+      },
+      round: 1, mode: 'evolve', runsPerCase: 2, signature: 'old', candidateText: '',
+    });
+    expect(api).toHaveBeenCalledTimes(stage === 'allocation' ? 1 : 2);
+    expect(onAllocated).toHaveBeenCalledTimes(stage === 'allocation' ? 0 : 1);
+    expect(onCreatedExperiment).not.toHaveBeenCalled();
+    expect(result.experiment).toBeUndefined();
+    expect(result.confirmed).toBeUndefined();
+  });
+
   it('omits seed_session_ids when evidence is empty and starts exact plan_id', async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
     const api = vi.fn(async (path: string, body?: unknown) => {

@@ -1214,7 +1214,7 @@ export class ExperimentEngine {
     if (input.algorithm !== undefined && input.algorithm !== state.algorithm && input.algorithm !== state.requested_algorithm) conflict();
     const expected = exp.currentRound === 1 ? state.initial_scoped_binding : undefined;
     const base = await this.verificationBase(exp, source, expected);
-    const seeds = state.seed_session_ids ? await this.loadSeedSessions(source, state.seed_session_ids, state.seed_previews) : [];
+    const seeds = await this.loadSeedSessions(source, exp);
     if (seeds.length !== (state.seed_session_ids?.length ?? 0)) conflict();
     return prepareVerification(exp, state.verification_mode, verificationPolicy(state.verification_mode, this.diagnosticPolicy()),
       this.deps.benchmarks, base, seeds, input, this.trainingSelection(exp));
@@ -1367,26 +1367,32 @@ export class ExperimentEngine {
       }
       seededSkillBundle = body.skill_bundle;
     }
-    let seedSessionIds: string[] | undefined;
-    if (body.seed_session_ids !== undefined && body.seed_session_ids.length > 0) {
-      const uniqueIds = [...new Set(body.seed_session_ids.map((id) => id.trim()).filter(Boolean))];
+    const seedIds = [...new Set((body.seed_session_ids ?? []).map(id => id.trim()).filter(Boolean))];
+    const seedPreviews: PreviewRef[] = [];
+    if (seedIds.length) {
       const live = await supportsPreview(this.deps.adapterClient, source);
-      if (live && (!body.seed_previews || uniqueIds.length !== body.seed_previews.length)) {
+      if (live && (!body.seed_previews || seedIds.length !== body.seed_previews.length)) {
         throw new ConsoleError(409, "preview_required", "Preview each selected session first.");
       }
-      if (!live && body.seed_previews) conflict();
-      for (const sessionId of uniqueIds) {
+      if (body.seed_previews && body.seed_previews.length !== seedIds.length) conflict();
+      for (const session_id of seedIds) {
+        const ref = body.seed_previews?.find(item => item.session_id === session_id);
+        if (body.seed_previews && !ref) conflict();
         if (live) {
-          const ref = body.seed_previews?.find(item => item.session_id === sessionId);
-          if (!ref) conflict();
-          await previewSession(this.deps.adapterClient, source, sessionId, ref.digest);
-          continue;
-        }
-        if (this.deps.repo.getSession(source.sourceId, sessionId) === null) {
-          throw new ConsoleError(404, "session_not_found", `Seed session "${sessionId}" was not found for source "${source.sourceId}".`);
+          if (!ref || ref.stored_revision !== undefined) conflict();
+          await previewSession(this.deps.adapterClient, source, session_id, ref.digest);
+          seedPreviews.push(ref);
+        } else if (ref) {
+          if (ref.stored_revision === undefined) conflict();
+          seedPreviews.push(ref);
+        } else {
+          // Older CLI clients only send IDs. Resolve once at creation, never again at diagnosis.
+          const stored = this.deps.repo.getSession(source.sourceId, session_id);
+          if (!stored) throw new ConsoleError(404, "session_not_found", "Seed session not found.");
+          seedPreviews.push({ session_id, stored_revision: stored.storedRevision,
+            digest: stored.contentSha256 + ":" + stored.metadataSha256 });
         }
       }
-      if (uniqueIds.length > 0) seedSessionIds = uniqueIds;
     }
 
     const expId = project ? "exp_p_" + project.id : `exp_${randomBytes(10).toString("base64url")}`;
@@ -1413,8 +1419,7 @@ export class ExperimentEngine {
         ? { isolated_harbor: { codex_version: this.deps.isolatedHarbor.codexVersion ?? null } }
         : {}),
       ...(seededSkillBundle !== undefined ? { seeded_skill_bundle: seededSkillBundle } : {}),
-      ...(body.seed_previews?.length ? { seed_previews: body.seed_previews } : {}),
-      ...(seedSessionIds !== undefined ? { seed_session_ids: seedSessionIds } : {}),
+      ...(seedIds.length ? { seed_session_ids: seedIds, seed_previews: seedPreviews } : {}),
       rounds: { "1": round1 },
       split: benchmark.split,
       target_trigger_cases: benchmark.manifest.targetTriggerCases ?? benchmark.case_ids,
@@ -1448,23 +1453,27 @@ export class ExperimentEngine {
     const overview = { ...this.buildOverview(row, source, benchmark.split), latest_run: null };
     row.etag = computeEtag(overview);
     if (project && this.deps.repo.getExperiment(expId)) conflict();
-    const saved = this.deps.repo.upsertExperiment(row);
-    if (seedSessionIds !== undefined) {
-      for (const sessionId of seedSessionIds) {
-        const stored = this.deps.repo.getSession(source.sourceId, sessionId);
-        if (stored !== null) {
-          this.deps.repo.pinRevision({
-            pinId: `pin_${randomBytes(10).toString("base64url")}`,
-            sourceId: source.sourceId,
-            sessionId: stored.sessionId,
-            revision: stored.storedRevision,
-            contentSha256: stored.contentSha256,
-            benchmarkId: benchmark.benchmark_id,
-            createdAt: nowIso,
-          });
-        }
+    const pins = seedPreviews.flatMap(ref => {
+      const stored = ref.stored_revision === undefined
+        ? this.deps.repo.getSession(source.sourceId, ref.session_id)
+        : this.deps.repo.getRevision(source.sourceId, ref.session_id, ref.stored_revision);
+      if (!stored || stored.contentSha256 + ":" + stored.metadataSha256 !== ref.digest) {
+        // A live preview need not have a matching saved copy.
+        if (ref.stored_revision === undefined) return [];
+        conflict();
       }
-    }
+      return [{
+        pinId: `pin_${randomBytes(10).toString("base64url")}`,
+        sourceId: source.sourceId, sessionId: ref.session_id,
+        revision: "revision" in stored ? stored.revision : stored.storedRevision,
+        contentSha256: stored.contentSha256, metadataSha256: stored.metadataSha256,
+        benchmarkId: benchmark.benchmark_id, createdAt: nowIso,
+      }];
+    });
+    const saved = pins.length
+      ? this.deps.repo.createExperimentWithPins(row, pins)
+      : this.deps.repo.upsertExperiment(row);
+    if (!saved) conflict();
     await this.deps.benchmarks.writeExperimentSidecar(
       saved.projectId,
       saved.benchmarkId,
@@ -2092,7 +2101,7 @@ export class ExperimentEngine {
             const info = await getBoundAdapterInfo(this.deps.adapterClient, source);
             if ((info.extensions?.targets?.strict_writes === true) !== exp.state.strict_skill) conflict();
           }
-          const seeds = await this.loadSeedSessions(source, this.stateOf(exp).seed_session_ids ?? [], this.stateOf(exp).seed_previews);
+          const seeds = await this.loadSeedSessions(source, exp);
           if (evidenceDigest(seeds) !== plan.evidenceDigest) conflict();
           await this.verificationBase(exp, source, plan.target.version);
         }
@@ -3143,20 +3152,37 @@ export class ExperimentEngine {
     }
   }
 
-  private async loadSeedSessions(
-    source: RsiSourceRow, sessionIds: readonly string[], previews?: readonly PreviewRef[],
-  ): Promise<SeedSessionEvidence[]> {
+  private async loadSeedSessions(source: RsiSourceRow, exp: RsiExperimentRow): Promise<SeedSessionEvidence[]> {
     const out: SeedSessionEvidence[] = [];
     const { sourceId } = source;
-    for (const sessionId of sessionIds) {
+    const { seed_session_ids: ids, seed_previews: previews } = this.stateOf(exp);
+    if (!ids?.length) return out;
+    // Before stored references were persisted, creation already pinned each seed at exp.createdAt.
+    // Accept only an unambiguous original pin. Never fall back to the latest pushed session.
+    const legacyPins = previews ? [] : this.deps.repo.listPinsByBenchmark(exp.benchmarkId)
+      .filter(pin => pin.sourceId === sourceId && pin.createdAt === exp.createdAt);
+    for (const sessionId of ids) {
       const ref = previews?.find(item => item.session_id === sessionId);
       if (previews && !ref) conflict();
-      const live = ref ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest) : null;
-      const session = live ? { sessionId, status: live.session.status, startedAt: live.session.started_at,
-        updatedAt: live.session.updated_at } : this.deps.repo.getSession(sourceId, sessionId);
-      if (session === null) continue;
-      const rev = 'storedRevision' in session ? this.deps.repo.getRevision(sourceId, sessionId, session.storedRevision) : null;
-      const records = live?.records ?? (rev && this.deps.ingest ? await this.deps.ingest.readSessionRecords(rev.blobSha256) : null) ?? [];
+      const live = ref && ref.stored_revision === undefined
+        ? await previewSession(this.deps.adapterClient, source, sessionId, ref.digest) : null;
+      let session;
+      let records;
+      if (live) {
+        session = { sessionId, status: live.session.status, startedAt: live.session.started_at, updatedAt: live.session.updated_at };
+        records = live.records;
+      } else {
+        const pins = legacyPins.filter(pin => pin.sessionId === sessionId);
+        const revision = ref?.stored_revision ?? pins[0]?.revision;
+        if (!revision || pins.some(pin => pin.revision !== revision)) conflict();
+        const saved = this.deps.repo.getRevision(sourceId, sessionId, revision);
+        if (!saved || !this.deps.ingest ||
+            (ref && ref.digest !== saved.contentSha256 + ":" + saved.metadataSha256) ||
+            pins.some(pin => pin.contentSha256 !== saved.contentSha256)) conflict();
+        session = { sessionId, status: saved.header.status, startedAt: saved.header.started_at, updatedAt: saved.header.updated_at };
+        records = await this.deps.ingest.readSessionRecords(saved.blobSha256);
+        if (!records) conflict();
+      }
       const toolCalls: Array<{ name: string; is_error?: boolean; output_preview?: string }> = [];
       const callIndexById = new Map<string, number>();
       const messages: Array<{ role: string; text: string }> = [];
@@ -3242,7 +3268,7 @@ export class ExperimentEngine {
     const seedIds = this.stateOf(exp).seed_session_ids;
     const seedSessions =
       seedIds !== undefined && seedIds.length > 0
-        ? await this.loadSeedSessions(source, seedIds, this.stateOf(exp).seed_previews)
+        ? await this.loadSeedSessions(source, exp)
         : undefined;
     const plan = evaluationPlan(exp, roundState.round);
     if (plan?.evidenceDigest && evidenceDigest(seedSessions ?? []) !== plan.evidenceDigest) conflict();

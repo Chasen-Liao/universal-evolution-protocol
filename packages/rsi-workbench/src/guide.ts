@@ -31,7 +31,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'prepare',
     title: '准备实验',
     body:
-      '在「优化目标」选择整个 Skill 或其中一节。打开「历史会话」，勾选 1–32 条，点「让 Penguin 提题」或「导入所选会话」。核对任务和评分规则，清除敏感信息后点「生成测试题库」。在「测试题库」核对训练集与独立测试集。',
+      '在「优化目标」选择整个 Skill 或其中一节。可从「测试题库」直接选用已有题库。要从会话出题，在「历史会话」复用已导入快照，或先检查敏感信息，勾选 1–32 条来源会话，点「让 Penguin 提题」或「导入所选会话」。核对任务和评分规则后点「生成测试题库」。',
   },
   {
     id: 'evolve',
@@ -76,6 +76,8 @@ export function isFreshCanvas(draft: Draft, openNode: NodeId | null, hasExperime
     !draft.sessionIndex &&
     !draft.selectedSessions?.length &&
     !draft.imported?.length &&
+    !draft.restoreSessions?.length &&
+    !draft.bankEditor &&
     !draft.benchmark &&
     !draft.pendingNoticeBenchmark &&
     !draft.pendingBenchmarkId &&
@@ -106,7 +108,7 @@ export function nextGuideAction(
   experiment?: Experiment,
   round = experiment?.current_round ?? 1,
 ): GuideAction {
-  // A restored experiment has no draft imports or catalog. Its selected round is authoritative.
+  // A bound experiment's selected round is authoritative.
   if (experiment) {
     const atDelivery = stageIndex({ draft, round }, overview, experiment) === 3;
     return { type: 'open', node: atDelivery ? 'delivery' : 'engine' };
@@ -123,8 +125,9 @@ export function nextGuideAction(
     if (draft.catalog) return { type: 'open', node: 'skill' };
     return globalSources(overview).length ? { type: 'scanSkills' } : { type: 'open', node: 'agent' };
   }
+  if (draft.bankEditor) return { type: 'open', node: 'bench' };
   if (draft.benchmark) return { type: 'open', node: 'engine' };
-  if (!draft.imported?.length) {
+  if (!draft.imported?.length && !draft.restoreSessions?.length) {
     return draft.sessionIndex ? { type: 'open', node: 'sessions' } : { type: 'scanSessions' };
   }
   return { type: 'open', node: 'sessions' };
@@ -190,7 +193,7 @@ export function buildGuideView(
   };
 
   const doneFlags: Record<GuideStageId, boolean> = {
-    connect: !disconnected && Boolean(activeSource || targetId || hasBenchmark || experiment),
+    connect: !disconnected && Boolean(activeSource || targetId || experiment),
     prepare: Boolean((targetId && hasBenchmark) || experiment),
     evolve: atDelivery,
     deliver: isAppliedStatus(currentStatus) || currentStatus === 'rolled_back',
@@ -206,7 +209,7 @@ export function buildGuideView(
       targetId && hasBenchmark
         ? `已选 ${targetLabel(targetId)} · 题库已就绪`
         : targetId
-          ? `已选 ${targetLabel(targetId)} · 待生成测试题库`
+          ? `已选 ${targetLabel(targetId)} · 待选择或生成测试题库`
           : '待选择 Target 与测试题库',
     evolve: experiment ? content('engine').detail : '待核对计划并启动评测',
     deliver: experiment ? content('delivery').detail : '评测完成后核对退步与写回',
@@ -277,12 +280,12 @@ export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'sessions', stage: 'prepare', placement: 'bottom',
     title: '从历史会话提题',
-    body: '点「扫描会话」，勾选 1–32 条。可点「让 Penguin 提题」或「导入所选会话」手动整理。',
+    body: '可复用「已导入」的快照，或勾选 1–32 条来源会话，点「让 Penguin 提题」或手动导入。已有题库可跳到下一步。',
   },
   {
     id: 'bench', stage: 'prepare', placement: 'bottom',
-    title: '生成测试题库',
-    body: '在历史会话中核对题目和评分规则，点「生成测试题库」。再到这里检查训练集和独立测试集。',
+    title: '选择或生成测试题库',
+    body: '可直接选用已有题库，或在历史会话中核对任务与评分规则后生成。检查训练集和独立测试集再继续。',
   },
   {
     id: 'engine', stage: 'evolve', placement: 'left',
@@ -337,7 +340,7 @@ export function buildTourProgress(
   // Split the preparation stage into three stops. A bound run can outlive all draft data.
   const prepared = {
     skill: Boolean(draft.target || experiment),
-    sessions: Boolean(draft.imported?.length || hasBenchmark),
+    sessions: Boolean(draft.imported?.length || draft.restoreSessions?.length || hasBenchmark),
     bench: hasBenchmark,
   };
   const statuses = {} as Record<TourStep['id'], GuideStageStatus>;
