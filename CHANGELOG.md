@@ -2,6 +2,27 @@
 
 All notable changes to the Universal Evolution Protocol (`@prismshadow/rsi-*` and `@penguinharness/rsi-experiment-workbench`) are documented in this file.
 
+## [v0.3.4] - 2026-12-28
+
+### Workbench
+
+- Follow the six-step tour on a new canvas or open the full user guide from the sidebar. Browsing the guide does not start a scan or experiment. (#84)
+- Reuse saved session snapshots and benchmarks across canvases in the same project. Drafts survive reloads, and evidence stays tied to the session revision you reviewed. Check for sensitive information before saving a session. (#85)
+- Open **设置 → 插件与更新** in Penguin to check the installed package, Agent copies, active tab and local RSI services. The check is read-only. The extraction and troubleshooting buttons now say **让Penguin提取题目** and **发给Penguin帮忙**. (#88)
+
+### Harbor experiments
+
+- Set `RSI_ALLOW_UNEVEN_HARBOR_SPLITS=true` before starting L3 to use unequal training and test set sizes. Both sets must still be nonempty, disjoint and cover every case. The option is off by default. (#86)
+- Set `RSI_OPTIMIZER_ENV_FILE` to use a separate provider for diagnosis and Skill edits in isolated Harbor experiments. The optimizer receives training evidence and Skill content. Its credentials stay in L3. Without this option the existing single-model setup is unchanged. (#87)
+
+### Updating the Penguin plugin
+
+For v0.3.3 and earlier, open **智能体 → 目标 Agent → 插件 → UEP工作台** in Penguin. For manual installation, download `penguinharness-rsi-experiment-workbench-0.3.4.tgz` and verify it against `SHA512SUMS.txt`.
+
+Save drafts, back up local customizations and wait for active work to finish. Update the server package, then check each Agent’s workbench and Skills before replacing its copies. Reopen the workbench and check the loaded versions. The workbench and `uep-benchmark-extract` advance to `2026.12.28.1`. The unchanged `rsi-workbench` Skill stays at `2026.12.27.1`.
+
+[Installation guide](https://github.com/Prism-Shadow/universal-evolution-protocol/blob/v0.3.4/plugins/rsi-experiment-workbench/README.md) · [中文安装说明](https://github.com/Prism-Shadow/universal-evolution-protocol/blob/v0.3.4/plugins/rsi-experiment-workbench/README.zh.md) · [Harbor 配置说明](https://github.com/Prism-Shadow/universal-evolution-protocol/blob/v0.3.4/docs/rsi/project-workbench.zh.md)
+
 ## [v0.3.3] - 2026-12-27
 
 ### Penguin sessions
