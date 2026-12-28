@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
+import pkg from "../../package.json" with { type: "json" };
 import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import { BenchmarkStore } from "../benchmarks/store.js";
 import { AdapterClient } from "../client/adapter-client.js";
@@ -91,7 +92,7 @@ export function createRsiApp(deps: RsiAppDeps): Hono {
     ok: true, service: "rsi-server", protocol_version: "v1", codex_model: deps.codexModel,
     harbor_profile_revision: deps.harborProfileRevision,
     diagnostic_policy: experiments.diagnosticPolicy() === "auto" ? undefined : experiments.diagnosticPolicy(),
-  }));
+  }, 200, { "X-UEP-Service-Version": pkg.version }));
   app.route("/v1", receiverRoutes({ repo: deps.repo, ingest: deps.ingest, now }));
   app.route(
     "/admin/v1",

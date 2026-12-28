@@ -60,7 +60,7 @@ describe('Engine React component SSR and M2 standalone rendering', () => {
     expect(html).toContain('执行器未就绪');
     expect(html).toContain('服务端未提供完整的自动验证流程');
     expect(html).toContain(host === 'penguin' ? 'penguin rsi status --json' : 'uep-rsi status');
-    expect(html).toContain(host === 'penguin' ? '让 Penguin 协助排查' : '复制排查信息');
+    expect(html).toContain(host === 'penguin' ? '发给Penguin帮忙' : '复制排查信息');
     expect(html).toContain('已修复，重试');
     expect(html).toMatch(/disabled="">核对计划<\/button>/);
   });

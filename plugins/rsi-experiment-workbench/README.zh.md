@@ -14,6 +14,16 @@ PenguinHarness 插件 `@penguinharness/rsi-experiment-workbench` 内置 **L3 rsi
 - `workbenches/rsi-experiment/` — 实验 UI（对接 L3 `/console/v1`）
 - `ifaces.json` — 生成的贡献清单（**零**运行时 npm 依赖）
 
+## 在 Penguin 中更新
+
+在工作台侧栏打开 **设置 → 插件与更新**，点 **检查更新**。设置旁的圆点表示 Penguin 发现了新版或 Agent 副本需要核对。点 **在 Penguin 中查看更新** 打开当前 Agent 的插件详情。v0.3.3 及更早的工作台没有这个入口，请从 Penguin 的 **智能体 → 目标 Agent → 插件 → UEP工作台** 进入，核对包名为 `@penguinharness/rsi-experiment-workbench`。
+
+1. **更新服务端插件包**。保存草稿，备份定制，等任务结束。服务端包由同一台机器的项目共享。有可用发行版时，在该机器上由管理员确认 **更新到 v…**。索引未收录或暂不可用时，可稍后重试或用下方 CLI 安装已核验的包。开发链接继续使用本地目录。
+2. **核对 Agent 副本**。Penguin 会单独提示需要更新的 Agent。确认覆盖前先备份该 Agent 的工作台和 Skill 修改。仅服务端变动时，副本版本可能已经一致，无需覆盖。
+3. **检查生效情况**。关闭旧标签并重新打开工作台，再点 **检查更新**。从 v0.3.3 升级后，Penguin 可能仍在运行无法报告版本的旧模块。若出现提示，等任务结束后重启 Penguin，再检查一次。只有当前连接使用本机 RSI 栈时，才核对它的服务端、适配器和工作台脚本。若仍有提示，在 Penguin 的 UEP 设置中停止并重新启动本地 RSI 栈，然后重新打开浏览器页面。
+
+版本检查只读取状态，不会安装、覆盖或重启。独立浏览器页面不访问 Penguin 插件接口。
+
 ## 用 CLI 安装或更新工作台
 
 加载服务端模块可能中断正在运行的任务。先等任务结束并备份本地定制。若使用非默认项目，可在以下各条命令中用 `--project-id 项目ID` 指定项目。
@@ -29,15 +39,13 @@ CLI 0.2.22 直接安装较大的 `.tgz` 时可能返回成功却没有上传。�
 
 在 `penguin plugin list --json` 返回的 `library` 中核对实际包版本。UEP 含服务端模块，重复上传同一包版本时，即使加了 `--overwrite`，`installed.unchanged` 也会是 `true`，原文件保持不变。
 
-每个 Agent 都有独立的工作台和 Skill 副本。更新服务端插件库后（包括使用 `penguin plugin link` 开发时），将 `AGENT_ID` 换成目标 Agent 的 ID，逐个执行以下命令。
+每个 Agent 都有独立的工作台和 Skill 副本。首次安装或确实需要替换副本时（包括使用 `penguin plugin link` 开发时），将 `AGENT_ID` 换成目标 Agent 的 ID，逐个执行以下命令。
 
 ```sh
 penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGENT_ID --json
 ```
 
-在返回的 `workbenches` 中核对 `rsi-experiment` 的 `pluginVersion`。不同插件版本可能沿用同一个工作台日期版本 `version`。确认 `skills` 同时包含 `rsi-workbench` 和 `uep-benchmark-extract` 后，关闭旧标签并重新打开工作台。桌面入口加载 `desktop.js` 和 `desktop.css`。
-
-浏览器页面由正在运行的本机 RSI 服务提供。如果顶栏提示仍在使用旧版工作台，先等实验结束，再到 Penguin 的 UEP 工作台设置中停止并重新启动本地 RSI 栈。关闭旧页面，从顶栏重新打开。刷新旧链接不会更换服务版本。
+在返回的 `workbenches` 中核对 `rsi-experiment` 的 `pluginVersion`，它记录的是复制时的包版本。不同插件版本可能沿用同一个工作台日期版本 `version`。确认 `skills` 同时包含 `rsi-workbench` 和 `uep-benchmark-extract` 后，关闭旧标签并重新打开工作台。
 
 ## 打开桌面工作台
 
@@ -50,9 +58,9 @@ penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGE
 如果本机服务尚未连接，在 **新手引导** 或 **连接 Agent** 面板点击 **连接本机工作台**。关闭底部提示后，仍可从画布的 **接入 Agent** 进入该面板。
 
 1. 点击 **启动扫描**。工作台自动检查本机已授权的 Codex、Penguin、Claude Code、OpenCode 来源，同步全局目录中的完整 Skill，跳过未变化的版本。在 **选择优化对象** 中，点击名称可选整个 Skill，展开右侧的分段可单选正文或某一节。可选范围由连接器提供。同一版本内切换分段会保留已导入的会话和题库。项目目录只在「其他已授权来源」中手动读取。
-2. 打开 **测试题库**，选中已有题库并点击 **使用此题库**，或从 **历史会话** 出题。勾选 1–32 条 **来源会话** 后，可以点击 **让 Penguin 提题**，也可点击 **导入所选会话** 手动整理。预览不会保存会话。导入或提题会把所选会话快照保存到当前服务，请先检查敏感信息。同一项目下的其他画布可在同一来源的 **已导入** 列表中复用快照。手动整理时，核对题干和评分规则后点击 **生成测试题库**。只有额外勾选的训练会话才会作为整段归因证据。
+2. 打开 **测试题库**，选中已有题库并点击 **使用此题库**，或从 **历史会话** 出题。勾选 1–32 条 **来源会话** 后，可以点击 **让Penguin提取题目**，也可点击 **导入所选会话** 手动整理。预览不会保存会话。导入或提题会把所选会话快照保存到当前服务，请先检查敏感信息。同一项目下的其他画布可在同一来源的 **已导入** 列表中复用快照。手动整理时，核对题干和评分规则后点击 **生成测试题库**。只有额外勾选的训练会话才会作为整段归因证据。
 3. 打开 **自进化引擎**，在实验计划页核对优化范围、算法、训练集、测试集和评测上限。只有点击开始才会启动评测并可能产生费用。运行时可在进度与验证结果间切换，点击 **返回画布** 或按 Esc 可回到原视图。
-4. 在验证与应用中核对测试结果、退步题和差异。验证通过不代表已经修改文件。写回与回滚都需要单独确认；任意步骤报错可点击 **让 Penguin 协助排查**。
+4. 在验证与应用中核对测试结果、退步题和差异。验证通过不代表已经修改文件。写回与回滚都需要单独确认；任意步骤报错可点击 **发给Penguin帮忙**。
 
 手工新建题库时，训练集和测试集各需至少一道题，题数最多相差一道。若题干重复，保存按钮上方会标出冲突的组别和题号。
 
@@ -83,8 +91,10 @@ penguin rsi down        # 用完后再停止
 
 设置 → 插件 → **UEP工作台** 可配置自动启动、驱动、端口、默认 Project，并提供**启动 / 停止 / 刷新**操作。
 
-HTTP（已登录用户）：`/api/rsi-workbench/stack/status`、`POST …/stack/up`、`POST …/stack/down`。
+登录后，`GET /api/rsi-workbench/version` 只返回 Penguin 已加载的 `plugin_version`。`GET /api/rsi-workbench/stack/status` 还会检查本机服务，旧进程可能没有 `l3.version` 或 `l2.version`。启动和停止分别使用 `POST …/stack/up` 和 `POST …/stack/down`。
 
 ## 开发
 
 在仓库根目录运行 `pnpm check`。界面和交互取舍见 [Workbench 设计规范](design.md)。
+
+每次 GitHub Release 会随安装包生成 `manifest.toml`。将它提交到[官方插件索引](https://github.com/Prism-Shadow/penguin-harness-plugins)中清单首行指定的新版本目录。合并并发布索引后，核对 Penguin 返回的包名、版本与 `integrity`。

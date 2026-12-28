@@ -168,13 +168,13 @@ function SessionPicker(props: SessionExtractProps) {
   }
   const dispatchOutcome = attempt?.outcome;
   const receiptMissing = dispatchOutcome?.reason === 'delivery_unknown';
-  const extractLabel = blocked ? '准备任务单' : receiptMissing ? '核对后重发' : '让 Penguin 提题';
+  const extractLabel = blocked ? '准备任务单' : receiptMissing ? '核对后重发' : '让Penguin提取题目';
   const allStored = selected.length > 0 && selected.every(isStored);
   const extractHint = receiptMissing
     ? '可打开会话或检查题库'
     : target.available && targetResolution.parentSessionId && !useNewSession
-      ? '将发送至当前会话 · 选 1–32 条可让 Penguin 提题'
-      : blocked ? '选 1–32 条可生成任务单，或手动导入' : '选 1–32 条可让 Penguin 提题，或手动导入';
+      ? '将发送至当前会话 · 选 1–32 条可让Penguin提取题目'
+      : blocked ? '选 1–32 条可生成任务单，或手动导入' : '选 1–32 条可让Penguin提取题目，或手动导入';
   const sessionId = dispatchOutcome?.sessionId;
   const openSession = sessionId && effectiveHost === 'penguin' && !targetResolution.crossOrigin && (
     <button type="button" className="quiet-link" onClick={() => target.isCurrent() && navigateHostToSession(sessionId, win)}>

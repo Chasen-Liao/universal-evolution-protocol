@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import pkg from "../package.json" with { type: "json" };
 import type { CliCommandContext } from "@prismshadow/penguin-core/cli";
 import { driverSettingOptions, type BenchmarkImportResult, type RsiDownResult, type RsiStatusResult, type RsiUpResult, type SessionReadResult } from "@prismshadow/rsi-stack";
 import {
@@ -133,6 +134,14 @@ describe("driver settings", () => {
 });
 
 describe("HTTP routes", () => {
+  it("reports the loaded plugin version without probing the local stack", async () => {
+    const stack = mockStack();
+    const res = await createRsiWorkbenchRoutes(stack).request("/version");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ plugin_version: pkg.version });
+    expect(stack.status).not.toHaveBeenCalled();
+  });
+
   it("serves stack status and up/down without console_token", async () => {
     const stack = mockStack({
       up: vi.fn(async () => ({
@@ -154,6 +163,9 @@ describe("HTTP routes", () => {
     const statusRes = await app.request("/stack/status");
     expect(statusRes.status).toBe(200);
     const statusBody = await statusRes.json();
+    expect(statusBody.plugin_version).toBe(pkg.version);
+    expect(stack.up).not.toHaveBeenCalled();
+    expect(stack.down).not.toHaveBeenCalled();
     expect(statusBody.console_token).toBeUndefined();
     expect(JSON.stringify(statusBody)).not.toContain("console_token");
 
@@ -339,6 +351,17 @@ describe("status provider", () => {
     expect(request).toHaveBeenCalledWith(status.l3_url + "/workbench/", {
       method: "HEAD", redirect: "error", signal: expect.any(AbortSignal),
     });
+  });
+
+  it.each(["l3", "l2"] as const)("detects a stale %s even if the desktop did not change", async layer => {
+    const status = await mockStack().status();
+    status.l3.version = status.l2.version = pkg.version;
+    status[layer].version = "0.0.1";
+    const fx = { fetch: vi.fn<typeof fetch>(), readTextFile: vi.fn() };
+    expect((await checkLocalDesktop(status, fx))?.textZh).toContain("服务版本");
+    expect(fx.fetch).not.toHaveBeenCalled();
+    expect(await checkLocalDesktop({ ...status, handoff: { present: true, valid: false } }, fx)).toBeUndefined();
+    expect(fx.fetch).not.toHaveBeenCalled();
   });
 
   it("shows the update notice without interrupting the stack or blocking browser launch", async () => {

@@ -810,6 +810,15 @@ async function checkWorkbenchBrowser({ chromeBin, noBuild }) {
     const guideAfterReload = await cdp.evaluate(`document.querySelector(".tour-layer, .guide-page") !== null`);
     assert.equal(guideAfterReload, false, "Guide must remain dismissed after reload");
 
+    await cdp.clickButton("button.foot-btn, button[aria-label='设置']", "workbench settings", "设置");
+    await cdp.waitFor('document.querySelector(".plugin-updates")?.textContent.includes("独立安装")', "standalone update guidance");
+    assert.equal(await cdp.evaluate('document.querySelector(".plugin-updates button, .plugin-update-dot")'), null,
+      "The standalone workbench cannot manage Penguin plugins");
+    assert.equal(await cdp.evaluate(`performance.getEntriesByType("resource").some(({ name }) =>
+      /^\\/api\\/(plugins|projects|rsi-workbench|me)(?:\\/|$)/.test(new URL(name).pathname))`), false,
+      "Checking browser settings must not contact Penguin");
+    await cdp.clickButton(".modal-head button", "close workbench settings", "关闭弹窗");
+
     const reopenTour = () => cdp.clickButton("button.foot-btn, button[aria-label='新手引导']", "sidebar guide button", "新手引导");
     await cdp.clickButton("#controls [aria-label='放大']", "zoom control");
     const zoom = await cdp.waitFor(`document.querySelector("#zoom").textContent !== "100%" && document.querySelector("#zoom").textContent`, "user zoom");

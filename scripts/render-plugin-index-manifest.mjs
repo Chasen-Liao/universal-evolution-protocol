@@ -4,6 +4,7 @@
  * Usage: node scripts/render-plugin-index-manifest.mjs --tarball path.tgz [--tag vX.Y.Z] [--out file]
  */
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +58,24 @@ function parseArgs(argv) {
 }
 
 function escapeTomlString(value) {
-  return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return JSON.stringify(String(value));
+}
+
+// Use the card that actually ships, without importing any plugin code.
+function packedMetadata(tarballPath) {
+  const read = (file) => JSON.parse(execFileSync("tar", [
+    "-xOzf", path.basename(tarballPath), `package/${file}`,
+  ], { cwd: path.dirname(tarballPath), encoding: "utf8" }));
+  const pkg = read("package.json");
+  const expected = JSON.parse(fs.readFileSync(PLUGIN_PKG_JSON, "utf8"));
+  if (pkg.name !== expected.name || pkg.version !== expected.version) {
+    throw new Error(`packed plugin must match ${expected.name}@${expected.version}`);
+  }
+  const card = Object.values(read("ifaces.json").modules)
+    .flatMap(mod => mod.contributes?.["PluginLibraryModule.cards"] ?? [])
+    .find(c => c.id === "rsi-experiment-workbench.card");
+  if (!card?.title || !card.titleZh || !card.descriptionZh) throw new Error("Missing bilingual UEP plugin card");
+  return { pkg, card };
 }
 
 function sha512Sri(filePath) {
@@ -96,7 +114,7 @@ function indexTargetPath(name, version) {
   return `index/@penguinharness/rs/i-/rsi-experiment-workbench/${version}/manifest.toml`;
 }
 
-function renderManifest({ pkg, tag, repo, tarballPath, integrity }) {
+function renderManifest({ pkg, card, tag, repo, tarballPath, integrity }) {
   const version = pkg.version;
   const tarballBase = path.basename(tarballPath);
   const tarballUrl = `https://github.com/${repo}/releases/download/${tag}/${tarballBase}`;
@@ -113,8 +131,12 @@ function renderManifest({ pkg, tag, repo, tarballPath, integrity }) {
     `description = ${escapeTomlString(description)}`,
     `authors = [${escapeTomlString(authorLine(pkg))}]`,
     `license = ${escapeTomlString(pkg.license ?? "Apache-2.0")}`,
-    `homepage = ${escapeTomlString(home)}`,
     `repository = ${escapeTomlString(repoUrl)}`,
+    `homepage = ${escapeTomlString(home)}`,
+    `title = ${escapeTomlString(card.title)}`,
+    `title_zh = ${escapeTomlString(card.titleZh)}`,
+    `description_zh = ${escapeTomlString(card.descriptionZh)}`,
+    `keywords = [${pkg.keywords.slice(0, 5).map(escapeTomlString).join(", ")}]`,
     'categories = ["rsi"]',
     'owners = ["Chasen-Liao"]',
     `integrity = ${escapeTomlString(integrity)}`,
@@ -143,7 +165,7 @@ function main() {
     process.stderr.write(`tarball not found: ${tarballPath}\n`);
     process.exit(1);
   }
-  const pkg = JSON.parse(fs.readFileSync(PLUGIN_PKG_JSON, "utf8"));
+  const { pkg, card } = packedMetadata(tarballPath);
   const version = pkg.version;
   const tag = opts.tag ?? `v${version}`;
   if (tag !== `v${version}` || !/^v\d+\.\d+\.\d+$/.test(tag)) {
@@ -153,6 +175,7 @@ function main() {
   const integrity = sha512Sri(tarballPath);
   const body = renderManifest({
     pkg,
+    card,
     tag,
     repo: opts.repo,
     tarballPath,

@@ -702,7 +702,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
       />,
     );
     expect(html).toContain('修复测试');
-    expect(html).toContain('让 Penguin 提题');
+    expect(html).toContain('>让Penguin提取题目</button>');
     expect(html).toContain('改进目标（选填）');
     expect(html).toContain('已选 1 / 32 条');
     expect(html).toContain('查看新题库');
@@ -807,7 +807,7 @@ describe('Step 3 & UI rendering: synthetic 4-case, 1-real-case draft, SessionLib
     );
     const dockedRightHtml = dockedHtml();
     expect(dockedRightHtml).toContain('将发送至当前停靠会话 sess-current-chat');
-    expect(dockedRightHtml).toContain('将发送至当前会话 · 选 1–32 条可让 Penguin 提题');
+    expect(dockedRightHtml).toContain('将发送至当前会话 · 选 1–32 条可让Penguin提取题目');
     const otherMachine = dockedHtml('&fromCatalog=1&besideMachine=office');
     expect(otherMachine).toContain('请在会话所在机器打开工作台');
     expect(otherMachine).toContain('准备任务单');

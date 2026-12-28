@@ -14,6 +14,16 @@ Self-contained PenguinHarness plugin (`@penguinharness/rsi-experiment-workbench`
 - `workbenches/rsi-experiment/` — experiment UI (connects to L3 `/console/v1`)
 - `ifaces.json` — generated contribution manifest (zero runtime npm dependencies)
 
+## Update in Penguin
+
+Open **设置 → 插件与更新** in the workbench sidebar and select **检查更新**. A dot on Settings indicates an available update or missing Agent components. Select **在 Penguin 中查看更新** to open the current Agent's plugin details. For v0.3.3 and earlier, go directly to **Agents → your Agent → Plugins → UEP Workbench** in Penguin. Check that the package name is `@penguinharness/rsi-experiment-workbench`.
+
+1. **Update the server package.** Save drafts, back up customizations and wait for tasks to finish. Projects on the machine share the package. When a release is available, an administrator on that machine can confirm **Update to v…**. If the index is unavailable or does not list UEP, retry later or use a verified archive with the CLI below. Development links keep using their local directory.
+2. **Check the Agent copy.** Penguin prompts separately for each Agent that needs an update. Back up edits to its workbench and Skills before confirming an overwrite. A server-only change can leave all component versions unchanged. In that case, keep the existing copy.
+3. **Verify the update.** Close the old tab, reopen the workbench and select **检查更新** again. After an upgrade from v0.3.3, Penguin may still be running the old module, which cannot report its version. If prompted, wait for tasks to finish, restart Penguin and check again. The workbench checks the RSI server, adapter and desktop script only for a local stack connection. If it still prompts you, stop and start the stack in Penguin's UEP settings, then open a fresh browser page.
+
+Checking versions only reads status. Installation, overwrites and restarts require separate actions. The standalone browser page never calls Penguin's plugin APIs.
+
 ## Install or update from the CLI
 
 Installing server modules can interrupt running tasks. Wait for tasks to finish and back up local customizations. For a non-default project, pass `--project-id PROJECT_ID` to each command.
@@ -29,15 +39,13 @@ CLI 0.2.22 can exit successfully without uploading a large `.tgz`. Extract the v
 
 Check the package version in the `library` array from `penguin plugin list --json`. UEP includes server modules, so uploading the same package version again sets `installed.unchanged` to `true` and keeps the existing files even with `--overwrite`.
 
-Each Agent has a separate copy of the workbench and Skills. After updating the server library, including via `penguin plugin link`, run the following command for each target Agent. Replace `AGENT_ID` with its ID.
+Each Agent has a separate copy of the workbench and Skills. On first install or when a copy needs replacing, including during development with `penguin plugin link`, run the following command for each target Agent. Replace `AGENT_ID` with its ID.
 
 ```sh
 penguin agent plugin add @penguinharness/rsi-experiment-workbench --agent-id AGENT_ID --json
 ```
 
-In `workbenches`, check `pluginVersion` for `rsi-experiment`. Its calendar `version` can stay the same across plugin releases. Check that `skills` includes both `rsi-workbench` and `uep-benchmark-extract`, then close and reopen the workbench tab. The desktop entry loads `desktop.js` and `desktop.css`.
-
-The running local RSI server supplies the browser UI. If Penguin reports a legacy workbench, wait for active runs to finish, then stop and start the local RSI stack in Penguin's UEP Workbench settings. Close the old page and open a new one from the toolbar. Reloading an existing link keeps using the same server.
+In `workbenches`, `pluginVersion` for `rsi-experiment` records the package version at copy time. Its calendar `version` can stay the same across plugin releases. Check that `skills` includes both `rsi-workbench` and `uep-benchmark-extract`, then close and reopen the workbench tab.
 
 ## Open the desktop workbench
 
@@ -50,9 +58,9 @@ Choose **新手引导** in the sidebar to resume at the current step. Open **用
 If the local service is disconnected, click **连接本机工作台** in the guide or the **连接 Agent** panel. After dismissing the desktop notice, use **接入 Agent** on the canvas to reopen the panel.
 
 1. Click **启动扫描** to discover authorized local Codex, Penguin, Claude Code and OpenCode sources and sync their global Skills. Unchanged versions are reused. Select a name to optimize the whole Skill or expand its sections to choose one editable target advertised by the adapter. Switching sections within the same version keeps imported tasks and the saved benchmark. Scanning other authorized directories is a separate action.
-2. Open **测试题库** and click **使用此题库** on a saved benchmark, or build one from **历史会话**. Select 1–32 sessions under **来源会话**, then choose **让 Penguin 提题** or **导入所选会话**. Previewing alone does not save a session. Import and extraction save the selected snapshots on the connected service, so check for sensitive data first. Other canvases in this project can reuse them under **已导入** for the same source. For manual imports, review the tasks and scoring rules before clicking **生成测试题库**. Only explicitly selected training sessions serve as full attribution evidence.
+2. Open **测试题库** and click **使用此题库** on a saved benchmark, or build one from **历史会话**. Select 1–32 sessions under **来源会话**, then choose **让Penguin提取题目** or **导入所选会话**. Previewing alone does not save a session. Import and extraction save the selected snapshots on the connected service, so check for sensitive data first. Other canvases in this project can reuse them under **已导入** for the same source. For manual imports, review the tasks and scoring rules before clicking **生成测试题库**. Only explicitly selected training sessions serve as full attribution evidence.
 3. Open **自进化引擎** and check the target, optimizer, split and budget on the plan page. Only starting the run dispatches evaluations and may incur costs. Switch between progress and results, or use **返回画布** or Esc to return to the canvas without stopping the run.
-4. Review regressions, independent test results and the diff before confirming a write. Rollback requires separate confirmation. When any step fails, use **让 Penguin 协助排查** to inspect or dispatch diagnostics.
+4. Review regressions, independent test results and the diff before confirming a write. Rollback requires separate confirmation. When any step fails, use **发给Penguin帮忙** to inspect or dispatch diagnostics.
 
 When creating a benchmark manually, add at least one question to each split and keep the counts within one of each other. Duplicate warnings above the save button identify both questions by split and number.
 
@@ -83,8 +91,10 @@ penguin rsi down        # stop when finished
 
 Settings → Plugins → **UEP Workbench** controls the same stack (auto-start, driver, ports, project id) and offers **Start / Stop / Refresh** actions.
 
-HTTP (signed-in user): `/api/rsi-workbench/stack/status`, `POST …/stack/up`, `POST …/stack/down`.
+For signed-in users, `GET /api/rsi-workbench/version` returns just the `plugin_version` loaded by Penguin. `GET /api/rsi-workbench/stack/status` also checks local services. Older processes may omit `l3.version` or `l2.version`. Start and stop the stack with `POST …/stack/up` and `POST …/stack/down`.
 
 ## Development
 
 Run `pnpm check` from the repository root. See [Workbench design](design.md) for visual and interaction choices.
+
+Each GitHub Release includes a generated `manifest.toml` alongside the archive. Submit it to the [official plugin index](https://github.com/Prism-Shadow/penguin-harness-plugins) at the new version path in its first line. After the index publishes, verify the package name, version and `integrity` returned by Penguin.

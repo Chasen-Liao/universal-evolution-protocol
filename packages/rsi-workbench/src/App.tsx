@@ -51,6 +51,7 @@ import { generateFromSessions, generationIssue, sessionPage } from './sessionTas
 import { manualBenchmarkDraft } from './selection.js';
 import { receiveCanvasExtraction, useExtractionPolls } from './extractionPolling.js';
 import { readPenguinTarget } from './usePenguinTarget.js';
+import { PluginUpdates, usePluginUpdates } from './PluginUpdates.js';
 import AskPenguinHelp from './AskPenguinHelp.js';
 import GuideTour from './GuideTour.js';
 import {
@@ -184,6 +185,7 @@ export function SessionDegradationBanner({
   session,
   overview,
   onRefresh,
+  onOpenUpdates,
   onConnectLocal,
   connectingLocal,
   boundSessionId,
@@ -193,6 +195,7 @@ export function SessionDegradationBanner({
   session: Record<string, unknown> | null | undefined;
   overview?: Pick<Overview, 'namespace' | 'session'> | null;
   onRefresh: () => void;
+  onOpenUpdates?: () => void;
   onConnectLocal?: () => void;
   connectingLocal?: boolean;
   boundSessionId?: string;
@@ -204,6 +207,7 @@ export function SessionDegradationBanner({
     return <div className="inline-banner inline-banner--warn" role="status">
       <SvgIcon id="alert" size={14} />
       <span>{session.workbench_notice}</span>
+      {onOpenUpdates && <button type="button" className="banner-retry" onClick={onOpenUpdates}>查看版本</button>}
     </div>;
   }
   if (!notice) return null;
@@ -288,6 +292,20 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   }, []);
 
   const quiet = prefs.reduced || systemQuiet;
+  const updates = usePluginUpdates(host, modal === 'settings', overview?.session);
+
+  // A manual stack restart does not reload the canvas. Retire only its matching notice.
+  useEffect(() => {
+    const verified = updates.check?.verifiedLocalUrl;
+    if (!verified) return;
+    setOverview(previous => {
+      const session = previous?.session;
+      if (!previous || session?.source !== 'local_handoff' || session.l3_url !== verified ||
+          !session.workbench_notice) return previous;
+      const { workbench_notice, ...current } = session;
+      return { ...previous, session: current };
+    });
+  }, [updates.check]);
 
   useEffect(() => {
     saveUiPrefs(prefs);
@@ -700,6 +718,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       {drawer && <button type="button" className="drawer-veil" tabIndex={-1} aria-label="关闭侧边栏" onClick={collapse} />}
       {collapsed ? (
         <CompactRail
+          pluginUpdate={updates.check?.hasUpdate}
           workspace={workspace}
           activeId={boundCanvasId}
           overview={overview}
@@ -710,6 +729,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
         />
       ) : (
         <Side
+          pluginUpdate={updates.check?.hasUpdate}
           workspace={workspace}
           activeId={boundCanvasId}
           overview={overview}
@@ -796,6 +816,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             session={overview.session}
             overview={overview}
             onRefresh={refresh}
+            onOpenUpdates={() => openModal('settings')}
             onConnectLocal={onConnectLocal}
             connectingLocal={connectingLocal}
             boundSessionId={boundSessionId}
@@ -842,6 +863,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
 
       <Overlay
         modal={modal}
+        pluginUpdates={<PluginUpdates updates={updates} busy={anyRunning} />}
         localConnection={localConnection}
         workspace={workspace}
         overview={overview}

@@ -199,9 +199,17 @@ export interface RsiUpResult {
   detail?: string;
 }
 
+interface ServiceStatus {
+  healthy: boolean;
+  pid: number | null;
+  port: number | null;
+  /** The running binary's version, absent on older services. */
+  version?: string;
+}
+
 export interface RsiStatusResult {
-  l3: { healthy: boolean; pid: number | null; port: number | null };
-  l2: { healthy: boolean; pid: number | null; port: number | null };
+  l3: ServiceStatus;
+  l2: ServiceStatus;
   handoff: { present: boolean; valid: boolean };
   l3_url: string;
   l2_url: string;
@@ -430,17 +438,17 @@ const DEFAULT_HOOK_INSTALLS = [
   { hook_id: "session-end", event: "SessionEnd", delivery: { mode: "local_buffer" as const } },
 ] as const;
 
-async function probeServiceHealth(
+async function readServiceHealth(
   url: string,
   expected: ExpectedServiceHealth,
   fx: RsiStackEffects,
-): Promise<"healthy" | "wrong_service" | "down"> {
+): Promise<{ state: "healthy" | "wrong_service" | "down"; version?: string }> {
   try {
     const instance = fx.env.RSI_LOCAL_PROJECT_INSTANCE;
     const nonce = instance && randomBytes(16).toString("hex");
     const res = await fx.fetch(url, { redirect: "error", signal: AbortSignal.timeout(2_000),
       ...(nonce ? { headers: { "x-uep-nonce": nonce } } : {}) });
-    if (!res.ok) return "down";
+    if (!res.ok) return { state: "down" };
     const body = (await res.json()) as {
       ok?: boolean;
       service?: string;
@@ -451,23 +459,29 @@ async function probeServiceHealth(
       harbor_profile_revision?: string;
       diagnostic_policy?: string;
     };
-    if (body.ok !== true) return "down";
-    if (body.project_instance !== (instance && projectServiceProof(instance, expected.service, nonce))) return "wrong_service";
-    if (body.service !== expected.service || body.protocol_version !== "v1") return "wrong_service";
+    if (body.ok !== true) return { state: "down" };
+    const wrongService = { state: "wrong_service" } as const;
+    if (body.project_instance !== (instance && projectServiceProof(instance, expected.service, nonce))) return wrongService;
+    if (body.service !== expected.service || body.protocol_version !== "v1") return wrongService;
     if (expected.service === "rsi-server") {
-      if (expected.codexModel && body.codex_model !== expected.codexModel) return "wrong_service";
+      if (expected.codexModel && body.codex_model !== expected.codexModel) return wrongService;
       if (expected.harborRevision !== undefined &&
-          (body.harbor_profile_revision ?? null) !== expected.harborRevision) return "wrong_service";
+          (body.harbor_profile_revision ?? null) !== expected.harborRevision) return wrongService;
       if (expected.diagnosticPolicy &&
-          (body.diagnostic_policy ?? "auto") !== expected.diagnosticPolicy) return "wrong_service";
+          (body.diagnostic_policy ?? "auto") !== expected.diagnosticPolicy) return wrongService;
     }
     if (expected.service === "rsi-adapter" && expected.harnessType !== undefined) {
-      if (body.harness_type !== expected.harnessType) return "wrong_service";
+      if (body.harness_type !== expected.harnessType) return wrongService;
     }
-    return "healthy";
+    const version = res.headers.get("x-uep-service-version");
+    return { state: "healthy", ...(version && /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version) ? { version } : {}) };
   } catch {
-    return "down";
+    return { state: "down" };
   }
+}
+
+async function probeServiceHealth(url: string, expected: ExpectedServiceHealth, fx: RsiStackEffects) {
+  return (await readServiceHealth(url, expected, fx)).state;
 }
 
 async function waitForServiceHealth(
@@ -1642,11 +1656,11 @@ function matchesSavedBinding(creds: LocalL2Credentials, opts: StackOptions): boo
 }
 
 async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
-  const [serverText, adapterText, creds, health] = await Promise.all([
+  const [serverText, adapterText, creds, { state: health, version }] = await Promise.all([
     fx.readTextFile(path.join(opts.l3DataDir, "server.lock")),
     fx.readTextFile(path.join(opts.l2StateDir, "adapter.lock")),
     readLocalCredentials(opts.l2StateDir, opts.sourceId, fx),
-    probeServiceHealth(`${opts.l2Url}/healthz`, { service: "rsi-adapter", harnessType: opts.driver }, fx),
+    readServiceHealth(`${opts.l2Url}/healthz`, { service: "rsi-adapter", harnessType: opts.driver }, fx),
   ]);
   const server = parseServerLock(serverText ?? "");
   const pid = readAdapterLockPid(adapterText ?? "");
@@ -1663,6 +1677,7 @@ async function inspectAdapter(fx: RsiStackEffects, opts: StackOptions) {
     await fetchAdapterInfo(fx, opts, creds.control_token) !== null;
   return {
     server, serverConflict, pid: liveLock ? pid : null, creds, verified,
+    version: verified ? version : undefined,
     conflict: conflict || (health !== "down" && !verified),
   };
 }
@@ -2002,15 +2017,16 @@ export async function rsiStatus(
 ): Promise<RsiStatusResult> {
   const resolved = resolveUpOptions(options, fx);
   const { l3Url, l2Url } = resolved;
-  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid } = await inspectAdapter(fx, resolved);
+  const { verified: l2Healthy, server: l3Lock, serverConflict, pid: l2AlivePid, version: l2Version } = await inspectAdapter(fx, resolved);
   let expected: ExpectedServiceHealth | null = null;
   try {
     expected = expectedServer(fx.env);
   } catch {
     expected = null;
   }
-  const l3Healthy = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid))) && expected !== null &&
-    (await probeServiceHealth(`${l3Url}/healthz`, expected, fx)) === "healthy";
+  const l3Health = !serverConflict && (!fx.env.RSI_LOCAL_PROJECT_ID || (l3Lock !== null && fx.isPidAlive(l3Lock.pid))) && expected !== null
+    ? await readServiceHealth(`${l3Url}/healthz`, expected, fx) : undefined;
+  const l3Healthy = l3Health?.state === "healthy";
 
   const handoffText = await fx.readTextFile(resolved.handoffFile);
   const session = l3Healthy
@@ -2043,11 +2059,13 @@ export async function rsiStatus(
   return {
     l3: {
       healthy: l3Healthy,
+      ...(l3Health?.version ? { version: l3Health.version } : {}),
       pid: l3AlivePid,
       port: l3AlivePid !== null ? l3Lock!.port : l3Healthy ? resolved.l3Port : null,
     },
     l2: {
       healthy: l2Healthy,
+      ...(l2Version ? { version: l2Version } : {}),
       pid: l2AlivePid,
       port: l2Healthy ? resolved.l2Port : null,
     },
