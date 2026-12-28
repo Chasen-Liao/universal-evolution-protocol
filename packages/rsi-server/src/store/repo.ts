@@ -937,6 +937,22 @@ export class RsiRepo {
     return { items: rows.map(auditLogOf), total: Number(total?.n ?? 0) };
   }
 
+  /** Check retention and write all seed pins with the experiment, even when GC runs in another process. */
+  createExperimentWithPins(
+    row: RsiExperimentRow, pins: Array<RsiRevisionPinRow & { metadataSha256: string }>,
+  ): RsiExperimentRow | null {
+    return this.atomically(() => {
+      for (const pin of pins) {
+        const stored = this.getRevision(pin.sourceId, pin.sessionId, pin.revision);
+        if (!stored || stored.contentSha256 !== pin.contentSha256 || stored.metadataSha256 !== pin.metadataSha256) return null;
+      }
+      for (const pin of pins) {
+        if (!this.pinRevision(pin)) throw new Error("Failed to pin experiment evidence.");
+      }
+      return this.upsertExperiment(row);
+    });
+  }
+
   upsertExperiment(row: RsiExperimentRow): RsiExperimentRow {
     const targetKind = row.targetKind ?? "skill";
     const targetId = row.targetId ?? `skill:${row.skillName}`;

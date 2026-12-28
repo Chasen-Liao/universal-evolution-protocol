@@ -384,6 +384,7 @@ export function buildConfigSignature(params: {
     params.draft.target?.source_id ?? '',
     params.draft.target?.target_id ?? '',
     params.draft.target?.scope ?? '',
+    params.draft.target?.binding_id ?? '',
     params.draft.target?.version ?? '',
     params.draft.benchmark?.benchmark_id ?? '',
     params.runs.trim(),

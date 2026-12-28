@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { host as defaultHost } from './client';
 import { inspectBenchmarkComposition } from './selection';
-import { driverName, targetLabel } from './skillCatalog';
-import type { Api, Benchmark, Draft, Experiment, Overview, Source, Target } from './contract';
+import { driverName, mapLimited, targetLabel } from './skillCatalog';
+import { reviewEvidence } from './sessionTasks';
+import { reservedExperiment } from './canvasState';
+import type { Api, Benchmark, Draft, DraftUpdate, Experiment, Overview, Source, Target } from './contract';
 import AskPenguinHelp from './AskPenguinHelp';
 import {
   buildConfigSignature,
@@ -78,9 +80,11 @@ export async function runPlanVerification(opts: {
   candidateText: string;
   signature: string;
   signal?: AbortSignal;
+  onAllocated?: (id: string) => void;
   onCreatedExperiment?: (exp: Experiment) => void;
 }): Promise<PlanSubmitOutcome> {
   const { api, draft, round, mode, runsPerCase, concurrency, algorithm, candidateText, signature, signal } = opts;
+  if (signal?.aborted) return {};
   if (!draft.source || !draft.target || !draft.benchmark) {
     return { error: '请先选择来源、Skill 与题库。' };
   }
@@ -89,7 +93,22 @@ export async function runPlanVerification(opts: {
   let boundExperiment: Experiment | undefined;
 
   if (!expId) {
-    const evidence = (draft.evidence ?? []).filter((id) => id.trim().length > 0);
+    const evidence = mode === 'comparison' ? [] : (draft.evidence ?? []).filter(id => id.trim());
+    // A second canvas can preview the same session on this page. Recheck the exact
+    // snapshots the user opted into before creating the experiment.
+    let previews;
+    if (evidence.length) {
+      const check = signal ?? new AbortController().signal;
+      try {
+        previews = await mapLimited(evidence, check, async session_id => {
+          const row = draft.imported?.find(item => item.source_id === draft.source?.source_id && item.session_id === session_id);
+          if (!row || draft.useExistingBank) throw new Error();
+          return reviewEvidence(api, row, check);
+        });
+      } catch {
+        return { error: '无法核对归因证据，当前会话可能与已导入快照不一致。请重新核对或取消引用整条会话。' };
+      }
+    }
     const body: Record<string, unknown> = {
       source_id: draft.source.source_id,
       benchmark_id: draft.benchmark.benchmark_id,
@@ -101,17 +120,21 @@ export async function runPlanVerification(opts: {
       runs_per_case: runsPerCase,
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(mode !== 'comparison' && algorithm ? { algorithm } : {}),
-      ...(mode !== 'comparison' && evidence.length > 0 ? { seed_session_ids: evidence } : {}),
+      ...(evidence.length ? { seed_session_ids: evidence } : {}),
+      ...(previews ? { seed_previews: previews } : {}),
     };
 
     try {
       const created = await api<{ experiment: Experiment }>('/verifications', body, signal);
+      if (signal?.aborted) return {};
       if (!created?.experiment?.exp_id) {
         return { error: '创建实验未返回有效实验编号，请刷新确认后再试。' };
       }
       expId = created.experiment.exp_id;
       boundExperiment = created.experiment;
+      opts.onAllocated?.(expId);
     } catch (err) {
+      if (signal?.aborted) return {};
       const parsed = extractApiError(err);
       if (isAmbiguousFailure(parsed)) {
         // Attempt read-only check on /experiments if exposed by bridge; ignore 404 gracefully.
@@ -139,6 +162,7 @@ export async function runPlanVerification(opts: {
     }
   }
 
+  if (signal?.aborted) return {};
   const planRound = boundExperiment?.current_round ?? round;
   const planBody: Record<string, unknown> = {
     ...(mode === 'comparison' ? { candidate: candidateText } : {}),
@@ -151,6 +175,7 @@ export async function runPlanVerification(opts: {
       planBody,
       signal,
     );
+    if (signal?.aborted) return {};
     const version = plan.target?.version;
     if (plan.target?.target_id !== draft.target.target_id || plan.target.scope !== draft.target.scope ||
         (version?.binding_id && draft.target.binding_id && version.binding_id !== draft.target.binding_id)) {
@@ -193,6 +218,7 @@ export async function runPlanVerification(opts: {
       },
     };
   } catch (err) {
+    if (signal?.aborted) return {};
     const parsed = extractApiError(err);
     return {
       ...(boundExperiment ? { experiment: boundExperiment } : {}),
@@ -276,7 +302,7 @@ export interface EnginePlanProps {
   host?: 'penguin' | 'browser';
   session: ParsedSession;
   draft: Draft;
-  setDraft: (next: Draft) => void;
+  setDraft: (next: DraftUpdate) => void;
   source?: Source;
   target?: Target;
   benchmark?: Benchmark;
@@ -320,13 +346,16 @@ export default function EnginePlan(props: EnginePlanProps) {
   const verificationPolicy = session.features.verification?.diagnostic_policy ?? 'auto';
   const section = target?.target_id.includes('#');
   const defaultMode: VerificationMode = verificationPolicy === 'observe' ? 'observe' : 'evolve';
-  const [selectedMode, setMode] = useState<VerificationMode>(defaultMode);
-  const followUp = !!experiment && round > 1;
-  const fixed = followUp && props.experimentDetail?.exp_id === experiment.exp_id
+  // Once bound, re-check the existing experiment, including its first round after a reload.
+  const followUp = !!experiment;
+  const fixed = experiment && props.experimentDetail?.exp_id === experiment.exp_id
     ? props.experimentDetail : undefined;
-  const mode = fixed?.verification_mode ?? selectedMode;
-  const [concurrencyInput, setConcurrencyInput] = useState<string>('');
-  const [candidateText, setCandidateText] = useState<string>('');
+  const selectedMode = draft.mode === 'comparison' || verificationPolicy === 'auto' ? draft.mode : undefined;
+  const mode = fixed?.verification_mode ?? selectedMode ?? defaultMode;
+  const concurrencyInput = draft.concurrency ?? '';
+  const candidateText = draft.candidate ?? '';
+  const setMode = (mode: VerificationMode) => setDraft({ ...draft, mode });
+  const evidenceCount = fixed?.seed_session_ids?.length ?? draft.evidence?.length ?? 0;
   const [confirmed, setConfirmed] = useState<ConfirmedPlanState | null>(null);
   const [planPending, setPlanPending] = useState(false);
   const [startPending, setStartPending] = useState(false);
@@ -362,6 +391,18 @@ export default function EnginePlan(props: EnginePlanProps) {
     algorithm: selectedAlgorithm,
     candidateText,
   });
+
+  // The user can change settings or leave the panel while allocation or /plan is in flight.
+  // Retire the request even if the user later restores the exact same inputs.
+  const planRequest = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!planRequest.current) return;
+    planRequest.current.abort();
+    planRequest.current = null;
+    setPlanPending(false);
+    setActionError('实验设置已变化，请按当前设置重新核对计划。');
+  }, [currentSignature, experiment?.exp_id, round, overview?.namespace, canRun]);
+  useLayoutEffect(() => () => planRequest.current?.abort(), []);
 
   const isPlanValid = Boolean(confirmed && confirmed.round === round && confirmed.signature === currentSignature && confirmed.expId === experiment?.exp_id);
   useEffect(() => {
@@ -417,34 +458,23 @@ export default function EnginePlan(props: EnginePlanProps) {
     setActionError(null);
   }
 
+  const reserved = reservedExperiment(draft, overview);
   function resolveReusableExpId(): string | undefined {
-    // If an experiment is already bound from an earlier round (> 1), reuse it.
-    if (experiment && round > 1) return experiment.exp_id;
+    if (experiment) return experiment.exp_id;
+    if (reserved) return reserved.exp_id;
     if (createdExp && createdExp.signature === currentSignature) {
       return createdExp.exp.exp_id;
     }
     if (draftExpRef.current && draftExpRef.current.signature === currentSignature) {
       return draftExpRef.current.exp.exp_id;
     }
-    if (
-      experiment &&
-      experiment.source_id === source?.source_id &&
-      (experiment.status === 'draft' || experiment.status === 'created') &&
-      props.experimentDetail?.target_id === draft.target?.target_id &&
-      props.experimentDetail?.scope === draft.target?.scope &&
-      JSON.stringify(props.experimentDetail?.seed_session_ids ?? []) === JSON.stringify(draft.evidence ?? []) &&
-      props.experimentDetail?.benchmark_id === benchmark?.benchmark_id &&
-      props.experimentDetail?.runs_per_case === runsCheck.value &&
-      (props.experimentDetail?.verification_mode ?? 'evolve') === mode &&
-      (mode === 'comparison' || props.experimentDetail?.algorithm === selectedAlgorithm)
-    ) {
-      return experiment.exp_id;
-    }
     return undefined;
   }
 
   async function handleVerifyPlan() {
-    if (!canPlan || planPending || startPending || runsCheck.value === undefined) return;
+    if (!canPlan || planRequest.current || planPending || startPending || runsCheck.value === undefined) return;
+    const controller = new AbortController();
+    planRequest.current = controller;
     setPlanPending(true);
     setActionError(null);
 
@@ -460,11 +490,16 @@ export default function EnginePlan(props: EnginePlanProps) {
       algorithm: selectedAlgorithm,
       candidateText,
       signature: currentSignature,
+      signal: controller.signal,
+      onAllocated: id => setDraft(current => ({ ...current, reservedExpId: id })),
     });
 
+    if (controller.signal.aborted || planRequest.current !== controller) return;
+    planRequest.current = null;
     setPlanPending(false);
     if (outcome.experiment) {
       draftExpRef.current = { exp: outcome.experiment, signature: currentSignature };
+      if (outcome.error) refresh();
     }
     if (outcome.error) {
       setActionError(outcome.error);
@@ -472,7 +507,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     }
     if (outcome.confirmed) {
       const expToBind =
-        outcome.experiment ??
+        outcome.experiment ?? reserved ??
         (draftExpRef.current?.exp.exp_id === outcome.confirmed.expId
           ? draftExpRef.current.exp
           : undefined);
@@ -505,7 +540,7 @@ export default function EnginePlan(props: EnginePlanProps) {
     onStarted(outcome);
   }
 
-  if (followUp && !fixed?.runs_per_case) {
+  if (followUp && !isPlanValid && !fixed?.runs_per_case) {
     return <div role="status" className="rsi-engine-sub">正在读取本实验的设置…</div>;
   }
 
@@ -743,7 +778,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                 inputMode="numeric"
                 value={concurrencyInput}
                 onChange={(e) => {
-                  setConcurrencyInput(e.target.value);
+                  setDraft({ ...draft, concurrency: e.target.value });
                   setActionError(null);
                 }}
               />
@@ -764,7 +799,7 @@ export default function EnginePlan(props: EnginePlanProps) {
                   placeholder={section ? '仅粘贴这个分段的替换内容' : '粘贴完整的候选 SKILL.md 内容，仅作只读对照，不生成新候选或写回'}
                   value={candidateText}
                   onChange={(e) => {
-                    setCandidateText(e.target.value);
+                    setDraft({ ...draft, candidate: e.target.value });
                     setActionError(null);
                   }}
                 />
@@ -779,7 +814,7 @@ export default function EnginePlan(props: EnginePlanProps) {
         <div className="rsi-engine-actions">
           <span className="rsi-engine-sub">
             {mode === 'comparison' ? '只读对照，不使用参考会话'
-              : draft.evidence?.length ? `已附带参考会话 ${draft.evidence.length} 条` : '仅基于训练集诊断'}
+              : evidenceCount ? `已附带参考会话 ${evidenceCount} 条` : '仅基于训练集诊断'}
           </span>
           <button
             type="button"

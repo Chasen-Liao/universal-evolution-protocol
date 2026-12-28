@@ -9,10 +9,14 @@ import {
   extractErrorDetails,
   formatSessionDate,
   generationIssue,
-  importedTask,
+  importSessions,
+  isStored,
+  reviewEvidence,
+  readTask,
   materializeSelections,
   sessionDisplayTitle,
   sessionKey,
+  sessionVersionKey,
   sessionPage,
   sessionTasks,
   splitSessions,
@@ -33,7 +37,7 @@ import AskPenguinHelp from './AskPenguinHelp';
 
 interface ExtractionAttempt {
   task: ExtractionTask;
-  preparedCount: number;
+  snapshots: SessionItem[];
   failures: MaterializeFailure[];
   brief: string;
   cli: string;
@@ -58,6 +62,49 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export default function SessionLibrary(props: SessionExtractProps) {
+  const refs = props.draft.restoreSessions;
+  const [available, setAvailable] = useState<ImportedSession[]>();
+  const [retry, setRetry] = useState(0);
+  const change = useRef(props.setDraft);
+  change.current = props.setDraft;
+
+  // Resolve only the opened canvas. A refresh must never scan the live source or repeat an import.
+  useEffect(() => {
+    if (!refs?.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setAvailable(undefined);
+    void mapLimited(refs, signal, async row => {
+      try { return await readTask(props.api, row, signal); }
+      catch { return null; }
+    }).then(results => {
+      if (signal.aborted) return;
+      const imported = results.filter((item): item is NonNullable<typeof item> => item !== null);
+      if (imported.length !== refs.length) return setAvailable(imported);
+      change.current(current => current.restoreSessions !== refs ? current :
+        { ...current, imported, restoreSessions: undefined });
+    }).catch(() => {
+      if (!signal.aborted) setAvailable([]);
+    });
+    return () => controller.abort();
+  }, [refs, props.api, retry]);
+
+  if (!refs?.length) return <SessionPicker {...props}/>;
+  if (!available) return <p role="status">正在读取已保存的 {refs.length} 条会话快照…</p>;
+  return <section className="desktop-tools">
+    <p role="alert">有 {refs.length - available.length} 条快照暂时无法读取，可能已过期或缺少权限。当前实验的引用仍保留。</p>
+    <div className="tool-line">
+      <button onClick={() => setRetry(n => n + 1)}>重试</button>
+      {!props.experiment && <button onClick={() => {
+        props.setDraft(current => ({ ...current, restoreSessions: undefined, selectedSessions: undefined,
+          imported: available, selectedTurns: undefined, evidence: undefined, useExistingBank: !!current.benchmark }));
+        if (!available.length) props.scanSessions?.();
+      }}>{available.length ? `仅保留可读取的 ${available.length} 条` : '清除本实验的会话引用并重新选择'}</button>}
+    </div>
+  </section>;
+}
+
+function SessionPicker(props: SessionExtractProps) {
   const {
     draft,
     setDraft,
@@ -78,13 +125,15 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const effectiveHost = propHost ?? defaultHost;
   const source = draft.source;
   const imported = draft.imported ?? [];
-  const [choosing, choose] = useState(!imported.length || generationIssue(draft)?.action === '继续导入');
   const selected = draft.selectedSessions ?? imported;
-  const [onlySelected, restrict] = useState(false);
+  const [choosing, choose] = useState(() => !imported.length || selected.length !== imported.length ||
+    !!Object.keys(draft.selectedTurns ?? {}).length ||
+    selected.some((row, i) => sessionVersionKey(row) !== sessionVersionKey(imported[i]!)));
+  const [onlySelected, restrict] = useState(() => !draft.sessionIndex && selected.length > 0);
   const [search, filter] = useState('');
   const [preview, expand] = useState<string>();
   const [questions, cache] = useState(new Map<string, string[]>());
-  const [turns, pick] = useState(new Map<string, number>());
+  const [turns, pick] = useState(() => new Map(Object.entries(draft.selectedTurns ?? {})));
   const [failedRead, setFailedRead] = useState<{scope: SessionReadScope; retry: () => void}>();
   const [error, fail] = useState('');
   const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
@@ -120,6 +169,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const dispatchOutcome = attempt?.outcome;
   const receiptMissing = dispatchOutcome?.reason === 'delivery_unknown';
   const extractLabel = blocked ? '准备任务单' : receiptMissing ? '核对后重发' : '让 Penguin 提题';
+  const allStored = selected.length > 0 && selected.every(isStored);
   const extractHint = receiptMissing
     ? '可打开会话或检查题库'
     : target.available && targetResolution.parentSessionId && !useNewSession
@@ -163,14 +213,18 @@ export default function SessionLibrary(props: SessionExtractProps) {
     else feedbackRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [materializeFailures.length, dispatchOutcome, receiptMissing, showCliFallback, activePollText, error]);
 
-  const editExtraction = (patch: Pick<Draft, 'selectedSessions' | 'improvementGoal'>) => {
+  const editExtraction = (patch: Pick<Draft, 'selectedSessions' | 'selectedTurns' | 'improvementGoal'>) => {
     if (poll?.ready) polls.discard(canvasId);
     setAttempt(undefined);
     setDraft({ ...draftRef.current, ...patch, pendingBenchmarkId: undefined });
   };
 
-  const updateSelected = (next: SessionItem[]) => {
-    editExtraction({ selectedSessions: next.slice(0, MAX_SELECTED_SESSIONS) });
+  const updateSelected = (next: SessionItem[], choices = turns) => {
+    const selectedSessions = next.slice(0, MAX_SELECTED_SESSIONS);
+    const keys = new Set(selectedSessions.map(sessionKey));
+    const active = new Map([...choices].filter(([key]) => keys.has(key)));
+    pick(active);
+    editExtraction({ selectedSessions, selectedTurns: Object.fromEntries(active) });
   };
 
   const readScope = { draft, experimentId: experiment?.exp_id, search, onlySelected, turns, preview };
@@ -220,17 +274,21 @@ export default function SessionLibrary(props: SessionExtractProps) {
   if (!source) return <p>尚未连接会话来源。</p>;
   const sourceId = source.source_id;
   const { items = [], next } = draft.sessionIndex ?? {};
-  const selectedKeys = new Set(selected.map(sessionKey));
+  const stored = draft.sessionIndex ? !!draft.sessionIndex.stored : selected.length > 0 && selected.every(isStored);
+  const selectedById = new Map(selected.map(row => [sessionKey(row), row]));
+  const selectedVersions = new Set(selected.map(sessionVersionKey));
+  const checkedVersion = (row: SessionItem) => selectedVersions.has(sessionVersionKey(row));
   const locked = !!experiment;
   const atSelectionLimit = selected.length >= MAX_SELECTED_SESSIONS;
 
   const order = new Map(items.map((row, i) => [sessionKey(row), i + 1]));
-  const importedByKey = new Map(imported.map(row => [sessionKey(row), row]));
+  const importedByVersion = new Map(imported.map(row => [sessionVersionKey(row), row]));
 
   const titleOf = (row: SessionItem) => {
     const key = sessionKey(row);
-    const previewQ = questions.get(key)?.[turns.get(key) ?? 0];
-    const importedStmt = importedByKey.get(key)?.statement;
+    const version = sessionVersionKey(row);
+    const previewQ = questions.get(version)?.[checkedVersion(row) ? turns.get(key) ?? 0 : 0];
+    const importedStmt = importedByVersion.get(version)?.statement;
     return sessionDisplayTitle(row, previewQ, importedStmt, order.get(key));
   };
 
@@ -238,7 +296,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   const visible = onlySelected
     ? selected
     : items.filter(row => {
-        const key = sessionKey(row);
+        const key = sessionVersionKey(row);
         return [
           row.source_id,
           row.session_id,
@@ -252,61 +310,87 @@ export default function SessionLibrary(props: SessionExtractProps) {
           .includes(query);
       });
 
-  const additions = visible.filter(row => !selectedKeys.has(sessionKey(row)));
+  const additions = visible.filter(row => !checkedVersion(row));
   const visibleSelected = visible.length - additions.length;
   const hidden = selected.length - visibleSelected;
-  const remaining = MAX_SELECTED_SESSIONS - selected.length;
-  const clearVisible = visibleSelected > 0 && (!additions.length || atSelectionLimit);
+  const replacements = additions.filter(row => selectedById.has(sessionKey(row))).length;
+  const remaining = MAX_SELECTED_SESSIONS - selected.length + replacements;
+  const clearVisible = visibleSelected > 0 && (!additions.length || !remaining);
   function selectionAction() {
     if (clearVisible) return additions.length ? '取消当前结果的勾选' : '取消全选';
-    if (atSelectionLimit) return '已达选择上限';
+    if (!remaining) return '已达选择上限';
+    if (replacements) return '选用当前版本';
     if (additions.length > remaining) return selected.length ? `再选 ${remaining} 条` : `选择前 ${remaining} 条`;
     return '全选当前结果';
+  }
+
+  function switchList(saved: boolean) {
+    void request('读取中…', { retry: () => switchList(saved) }, async signal => {
+      const page = await sessionPage(api, sourceId, 0, signal, saved);
+      setDraft({ ...draftRef.current, sessionIndex: page });
+      cache(new Map());
+      expand(undefined);
+      restrict(false);
+      filter('');
+    });
   }
 
   function more() {
     if (next == null) return;
     void request('加载中…', {retry: more}, async signal => {
-      const page = await sessionPage(api, sourceId, next, signal);
+      const page = await sessionPage(api, sourceId, next, signal, stored);
       const unique = new Map([...items, ...page.items].map(row => [sessionKey(row), row]));
-      setDraft({ ...draftRef.current, sessionIndex: { items: [...unique.values()], next: page.next } });
+      setDraft({ ...draftRef.current, sessionIndex: { ...page, items: [...unique.values()] } });
     });
+  }
+
+  // Replacing a version keeps this session's place in the training/test split.
+  function selectVersions(rows: SessionItem[], turn?: number) {
+    const next = new Map(selectedById);
+    const choices = new Map(turns);
+    for (const row of rows) {
+      const key = sessionKey(row);
+      if (!next.has(key) && next.size >= MAX_SELECTED_SESSIONS) continue;
+      if (!checkedVersion(row)) choices.delete(key);
+      if (turn !== undefined) choices.set(key, turn);
+      next.set(key, row);
+    }
+    updateSelected([...next.values()], choices);
   }
 
   function toggle(row: SessionItem) {
     const key = sessionKey(row);
-    if (selectedKeys.has(key)) {
+    if (checkedVersion(row)) {
       if (onlySelected && selected.length === 1) restrict(false);
       updateSelected(selected.filter(s => sessionKey(s) !== key));
       return;
     }
-    if (atSelectionLimit) {
+    if (atSelectionLimit && !selectedById.has(key)) {
       fail(`每次最多选择 ${MAX_SELECTED_SESSIONS} 条会话。`);
       setErrorKind('readonly');
       return;
     }
-    updateSelected([...selected, row]);
+    selectVersions([row]);
   }
 
   function selectAllVisible() {
     if (clearVisible) {
-      const visibleKeys = new Set(visible.map(sessionKey));
-      updateSelected(selected.filter(s => !visibleKeys.has(sessionKey(s))));
+      const visibleKeys = new Set(visible.map(sessionVersionKey));
+      updateSelected(selected.filter(s => !visibleKeys.has(sessionVersionKey(s))));
       return;
     }
-    if (remaining <= 0) return;
-    updateSelected([...selected, ...additions.slice(0, remaining)]);
+    selectVersions(additions);
   }
 
   function peek(row: SessionItem) {
-    const key = sessionKey(row);
+    const key = sessionVersionKey(row);
     expand(preview === key ? undefined : key);
     if (preview === key || questions.has(key)) return;
     readPreview(row);
   }
 
   function readPreview(row: SessionItem) {
-    const key = sessionKey(row);
+    const key = sessionVersionKey(row);
     void request('读取中…', {retry: () => readPreview(row), previewKey: key}, async signal => {
       const tasks = await sessionTasks(api, row, signal);
       cache(prev => new Map(prev).set(key, tasks));
@@ -314,31 +398,28 @@ export default function SessionLibrary(props: SessionExtractProps) {
   }
 
   function importSelected() {
-    void request('导入中…', {retry: importSelected}, async signal => {
-      const tasks = await mapLimited(selected, signal, async row => {
-        const key = sessionKey(row);
-        const existing = importedByKey.get(key);
-        if (existing && !turns.has(key)) return existing;
-        const list = questions.get(key) ?? (await sessionTasks(api, row, signal));
-        const statement = list[turns.get(key) ?? 0];
-        if (!statement) {
-          throw new Error(`「${titleOf(row).slice(0, 48)}」没有可提取的用户任务，请取消勾选。`);
-        }
-        return importedTask(row, statement, existing);
-      });
+    void request('导入中…', 'confirm', async signal => {
+      const tasks = await importSessions(api, selected, imported, turns, questions, signal);
       const changed = tasks.length !== imported.length || tasks.some((row, i) => row !== imported[i]);
-      if (changed) {
-        setDraft({ ...draftRef.current, imported: tasks, benchmark: undefined, evidence: undefined });
-      }
+      const current = draftRef.current;
+      setDraft({
+        ...current, imported: tasks, selectedSessions: undefined, selectedTurns: undefined,
+        ...(changed ? { benchmark: current.useExistingBank ? current.benchmark : undefined,
+          evidence: undefined, pendingBenchmarkId: undefined } : {}),
+      });
       choose(false);
       expand(undefined);
       pick(new Map());
     }, 'import');
   }
 
-  function track(task: ExtractionTask, automatic: boolean) {
-    setDraft({ ...draftRef.current, pendingBenchmarkId: task.benchmarkId });
-    polls.start(task, automatic);
+  function track({ task, snapshots }: ExtractionAttempt, automatic: boolean) {
+    // Keep the exact successful subset, including its revisions, through reloads and retries.
+    const next = { ...draftRef.current, selectedSessions: snapshots, pendingBenchmarkId: task.benchmarkId };
+    const current = { ...task, contextSignature: buildExtractContextSignature(next, task.namespace) };
+    setDraft(next);
+    polls.start(current, automatic);
+    return current;
   }
 
   function isCurrent(task: ExtractionTask, signal: AbortSignal) {
@@ -351,7 +432,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
     signal: AbortSignal,
     opts: { forceNew?: boolean; queueSessionId?: string } = {},
   ) {
-    const { task, preparedCount, brief, cli } = prepared;
+    const { task, brief } = prepared;
     if (!isCurrent(task, signal)) return;
     setAttempt(undefined);
     const create = !opts.queueSessionId && Boolean(opts.forceNew || useNewSession || !targetResolution.sessionId);
@@ -376,8 +457,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
       outcome.reason === 'restricted_approval' || outcome.reason === 'forbidden' ||
       outcome.reason === 'missing_skill' || outcome.reason === 'unavailable'
     );
-    setAttempt({ task, preparedCount, brief, cli, failures: [], outcome, showFallback });
-    if (outcome.ok || showFallback || outcome.reason === 'delivery_unknown') track(task, outcome.ok);
+    const tracked = outcome.ok || showFallback || outcome.reason === 'delivery_unknown'
+      ? track(prepared, outcome.ok) : task;
+    setAttempt({ ...prepared, task: tracked, failures: [], outcome, showFallback });
   }
 
   function startPenguinExtraction() {
@@ -400,7 +482,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
       // Freeze the exact successful subset and ID for every retry, copy and manual check.
       const prepared: ExtractionAttempt = {
         task,
-        preparedCount: batch.succeeded.length,
+        snapshots: batch.succeeded,
         failures: batch.failed,
         brief: buildExtractionBrief({
           targetLabel: draft.target ? targetLabel(draft.target.target_id) : '目标 Skill',
@@ -420,7 +502,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
   }
 
   function retryExtraction(label: string, opts: { forceNew?: boolean; queueSessionId?: string } = {}) {
-    if (!attempt?.preparedCount) return;
+    if (!attempt?.snapshots.length) return;
     void request(label, 'confirm', signal => dispatchExtraction(attempt, signal, opts), 'extract');
   }
 
@@ -434,17 +516,17 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
   const { training, test, skipped } = splitSessions(imported, sourceId);
   const issue = generationIssue(draft);
-  const update = (row: ImportedSession, patch: Partial<ImportedSession>) => {
+  const update = (row: ImportedSession, patch: NonNullable<ImportedSession['edits']>) => {
     const key = sessionKey(row);
     setDraft({
       ...draft,
-      imported: imported.map(s => (sessionKey(s) === key ? { ...s, ...patch } : s)),
-      benchmark: undefined,
+      imported: imported.map(s => (sessionKey(s) === key ? { ...s, ...patch, edits: { ...s.edits, ...patch } } : s)),
+      benchmark: draft.useExistingBank ? draft.benchmark : undefined,
       evidence: undefined,
     });
   };
   const showList = () => {
-    updateSelected(imported);
+    updateSelected(imported, new Map());
     choose(true);
     expand(undefined);
     fail('');
@@ -478,6 +560,10 @@ export default function SessionLibrary(props: SessionExtractProps) {
       {choosing ? (
         <>
           <div className="tool-line">
+            <div className="seg-group" aria-label="会话来源">
+              <button type="button" className={`seg-btn${stored ? ' active' : ''}`} disabled={!!busy} aria-pressed={stored} onClick={() => switchList(true)}>已导入</button>
+              <button type="button" className={`seg-btn${!stored ? ' active' : ''}`} disabled={!!busy} aria-pressed={!stored} onClick={() => switchList(false)}>来源会话</button>
+            </div>
             <strong>
               {driverName(source)} · {next != null ? '已加载 ' : ''}
               {items.length} 条会话
@@ -485,21 +571,17 @@ export default function SessionLibrary(props: SessionExtractProps) {
             <button
               className="quiet-link"
               disabled={!!busy}
-              onClick={() => {
-                fail('');
-                cache(new Map());
-                pick(new Map());
-                expand(undefined);
-                restrict(false);
-                filter('');
-                scanSessions?.();
-              }}
+              onClick={() => switchList(stored)}
             >
-              <SvgIcon id="refresh" size={14} /> 重新扫描
+              <SvgIcon id="refresh" size={14} /> {stored ? '刷新列表' : '重新扫描'}
             </button>
           </div>
 
-          {locked && <small>仅供查看。这里列出该来源的全部会话，本轮题目请在测试题库中查看。</small>}
+          {locked ? <small>仅供查看。本轮题目请在测试题库中查看。</small> : (
+            <small>{stored
+              ? '可复用此来源已保存的快照。选题和编辑只影响当前实验。'
+              : '预览不会保存会话。导入或提题时，所选会话的快照将保存到当前服务，供其他实验复用。'}</small>
+          )}
 
           {(materializeFailures.length > 0 || dispatchOutcome || activePollText || showCliFallback || message) && (
             <div ref={feedbackRef} className="rsi-extract-feedback">
@@ -517,11 +599,11 @@ export default function SessionLibrary(props: SessionExtractProps) {
                     ))}
                   </ul>
                   <div className="tool-line">
-                    <small>已成功准备 {attempt?.preparedCount} 条会话，请确认是否仅用成功项继续。</small>
+                    <small>已成功准备 {attempt?.snapshots.length} 条会话，请确认是否仅用成功项继续。</small>
                     <button
                       type="button"
                       className="primary"
-                      disabled={!attempt?.preparedCount || !!busy}
+                      disabled={!attempt?.snapshots.length || !!busy}
                       onClick={() => retryExtraction('发送提题任务…')}
                     >
                       仅用成功项继续
@@ -572,8 +654,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
                       )}
                     <button type="button" onClick={() => {
                       if (!attempt || !target.isCurrent()) return;
-                      setAttempt({ ...attempt, showFallback: true });
-                      if (poll?.task !== attempt.task) track(attempt.task, false);
+                      const task = poll?.task === attempt.task ? attempt.task : track(attempt, false);
+                      setAttempt({ ...attempt, task, showFallback: true });
                     }}>
                       复制任务单 / CLI
                     </button>
@@ -691,7 +773,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                   {!locked && (
                     <button
                       className="quiet-link"
-                      disabled={!!busy || !visible.length || (atSelectionLimit && !clearVisible)}
+                      disabled={!!busy || !visible.length || (!remaining && !clearVisible)}
                       onClick={selectAllVisible}
                     >
                       {selectionAction()}
@@ -702,13 +784,14 @@ export default function SessionLibrary(props: SessionExtractProps) {
 
               <div className="picker-group">
                 {visible.map(row => {
-                  const key = sessionKey(row);
+                  const key = sessionVersionKey(row);
                   const id = row.session_id;
-                  const checked = selectedKeys.has(key);
+                  const choice = selectedById.get(sessionKey(row));
+                  const checked = checkedVersion(row);
                   const expanded = preview === key;
                   const list = questions.get(key);
-                  const prior = importedByKey.get(key);
-                  const turn = turns.get(key) ?? (prior && list ? list.indexOf(prior.statement) : 0);
+                  const prior = importedByVersion.get(key);
+                  const turn = turns.get(sessionKey(row)) ?? prior?.turn ?? (prior && list ? list.indexOf(prior.statement) : 0);
                   const when = formatSessionDate(row);
                   const name = titleOf(row);
                   const shortId = id.length > 18 ? `…${id.slice(-8)}` : id;
@@ -722,14 +805,15 @@ export default function SessionLibrary(props: SessionExtractProps) {
                             <input
                               type="checkbox"
                               checked={checked}
-                              disabled={!!busy || (!checked && atSelectionLimit)}
+                              disabled={!!busy || (!choice && atSelectionLimit)}
                               onChange={() => toggle(row)}
                               aria-label={`选择 ${label}`}
                             />
                           )}
                           <span>
                             <strong title={name}>{name}</strong>
-                            <small title={id}>{context === name ? shortId : context}</small>
+                            <small title={id}>{context === name ? shortId : context}{isStored(row) && ` · 快照 v${row.stored_revision}`}
+                              {choice && !checked && ' · 勾选可替换已选版本'}</small>
                           </span>
                         </label>
                         <button
@@ -757,11 +841,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
                                     type="radio"
                                     name={`turn-${key}`}
                                     checked={checked && turn === i}
-                                    disabled={!!busy || (!checked && atSelectionLimit)}
-                                    onChange={() => {
-                                      pick(new Map(turns).set(key, i));
-                                      if (!checked) toggle(row);
-                                    }}
+                                    disabled={!!busy || (!choice && atSelectionLimit)}
+                                    onChange={() => selectVersions([row], i)}
                                   />
                                 )}
                                 <span>{q}</span>
@@ -790,8 +871,11 @@ export default function SessionLibrary(props: SessionExtractProps) {
               加载更多
             </button>
           )}
-          {!onlySelected && !items.length && !message && (
-            <p className="picker-empty">这个 Agent 还没有可用的历史会话。</p>
+          {!onlySelected && !draft.sessionIndex && !message && !busy && (
+            <p className="picker-empty">选择「已导入」复用快照，或查看来源会话。</p>
+          )}
+          {!onlySelected && draft.sessionIndex && !items.length && !message && !busy && (
+            <p className="picker-empty">{stored ? '此来源暂无已导入的会话，请切换到「来源会话」。' : '这个 Agent 还没有可用的历史会话。'}</p>
           )}
 
           {!locked && (
@@ -873,9 +957,9 @@ export default function SessionLibrary(props: SessionExtractProps) {
                     ? `已达上限 ${MAX_SELECTED_SESSIONS} 条${hidden ? ` · ${hidden} 条不在当前结果中` : ''}`
                     : hidden
                       ? `有 ${hidden} 条不在当前结果中`
-                      : draft.benchmark
+                      : draft.benchmark && !draft.useExistingBank
                         ? '更换会话后需重新生成题库'
-                        : extractHint}
+                        : allStored && !receiptMissing ? '复用已保存的快照' : extractHint}
                 </small>
               </div>
               {!!imported.length && (
@@ -883,11 +967,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
                   disabled={!!busy}
                   className="quiet-link"
                   onClick={() => {
-                    pick(new Map());
+                    updateSelected(imported, new Map());
                     expand(undefined);
-                    if (selected.length !== imported.length || selected.some((row, i) => sessionKey(row) !== sessionKey(imported[i]!))) {
-                      updateSelected(imported);
-                    }
                     choose(false);
                     fail('');
                   }}
@@ -907,7 +988,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                 disabled={!!busy || !selected.length}
                 onClick={importSelected}
               >
-                {busyAction === 'import' && busy ? busy : '导入所选会话'}
+                {busyAction === 'import' && busy ? busy : allStored ? '使用所选会话' : '导入所选会话'}
               </button>
             </footer>
           )}
@@ -922,7 +1003,8 @@ export default function SessionLibrary(props: SessionExtractProps) {
               </button>
             )}
           </div>
-          <small>{locked ? '展开查看已导入的题目和评分规则。' : '展开可编辑题目和评分规则。'}题库不包含完整会话。</small>
+          <small>{locked ? '展开查看已导入的题目和评分规则。' : '展开可编辑题目和评分规则。编辑内容在本标签页刷新后保留。'}题库不包含完整会话。</small>
+          {draft.useExistingBank && !locked && <small>当前实验使用独立题库。重新生成才会替换本实验的题库引用。</small>}
           <div className="picker-group">
             {imported.map((row, i) => {
               const key = sessionKey(row);
@@ -935,7 +1017,7 @@ export default function SessionLibrary(props: SessionExtractProps) {
                     <span>{row.statement || '未填写题干'}</span>
                     <SvgIcon id="chevronRight" size={14} />
                   </summary>
-                  <fieldset disabled={locked}>
+                  <fieldset disabled={locked || !!busy}>
                     <label>
                       题干
                       <textarea
@@ -954,20 +1036,25 @@ export default function SessionLibrary(props: SessionExtractProps) {
                         onChange={e => update(row, { rubric: e.target.value })}
                       />
                     </label>
-                    {group === '训练' && !locked && (
+                    {group === '训练' && !locked && !draft.useExistingBank && (
                       <label className="evidence-option">
                         <input
                           type="checkbox"
                           checked={!!attached}
                           disabled={!attached && (draft.evidence?.length ?? 0) >= 32}
-                          onChange={() =>
-                            setDraft({
-                              ...draft,
-                              evidence: attached
-                                ? draft.evidence?.filter(id => id !== row.session_id)
-                                : [...(draft.evidence ?? []), row.session_id],
-                            })
-                          }
+                          onChange={() => {
+                            if (attached) {
+                              setDraft({ ...draft, evidence: draft.evidence?.filter(id => id !== row.session_id) });
+                            } else {
+                              void request('核对会话…', 'confirm', async signal => {
+                                await reviewEvidence(api, row, signal);
+                                const current = draftRef.current;
+                                if (!current.useExistingBank) {
+                                  setDraft({ ...current, evidence: [...(current.evidence ?? []), row.session_id] });
+                                }
+                              });
+                            }
+                          }}
                         />
                         额外引用整条会话作归因证据，运行时可能发送给模型
                       </label>

@@ -30,6 +30,7 @@ const BEGIN_RECORDS_MARKER = "--- BEGIN UNTRUSTED SESSION RECORDS ---";
 const END_RECORDS_MARKER = "--- END UNTRUSTED SESSION RECORDS ---";
 
 export interface SessionReadOptions {
+  revision?: number;
   maxToolChars?: number;
   maxTotalChars?: number;
   format?: SessionReadFormat;
@@ -631,6 +632,9 @@ export async function readSession(
   if (!SAFE_SEGMENT.test(sessionId)) {
     return { ok: false, detail: "Invalid session_id." };
   }
+  if (opts.revision !== undefined && (!Number.isSafeInteger(opts.revision) || opts.revision < 1)) {
+    return { ok: false, detail: "revision must be a positive integer." };
+  }
   const maxToolChars = opts.maxToolChars ?? DEFAULT_MAX_TOOL_CHARS;
   const maxTotalChars = opts.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS;
   const format = opts.format ?? "markdown";
@@ -652,7 +656,8 @@ export async function readSession(
 
   const { l3_url, console_token } = resolved;
   const extraSecrets = [console_token];
-  const url = `${l3_url}/console/v1/sessions/${encodeURIComponent(sourceId)}/${encodeURIComponent(sessionId)}`;
+  const url = `${l3_url}/console/v1/sessions/${encodeURIComponent(sourceId)}/${encodeURIComponent(sessionId)}` +
+    (opts.revision === undefined ? "" : `?revision=${opts.revision}`);
 
   let res: Response;
   try {
@@ -706,6 +711,10 @@ export async function readSession(
       ok: false,
       detail: `Session binding mismatch: expected ${sourceId}/${sessionId}.`,
     };
+  }
+
+  if (opts.revision !== undefined && (rawSession.stored_revision !== opts.revision || rawSession.preview_digest)) {
+    return { ok: false, detail: "The server did not return the requested stored revision." };
   }
 
   const meta: SessionReadMeta = {

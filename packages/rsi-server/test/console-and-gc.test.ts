@@ -795,6 +795,34 @@ describe("session materialization and dedicated project routes", () => {
     expect(stack.repo.getRevision("src-live", "ses-titled", 1)?.header.title).toBe("Debug materialize flow");
     expect(stack.repo.getRevision("src-live", "ses-titled", 2)?.header.title).toBe("Renamed materialize title");
 
+    // A saved reference remains readable at its original revision, even with the adapter offline.
+    snapshots.delete("ses-titled");
+    const read = (path: string, token = runToken) =>
+      stack.app.request("/console/v1/sessions" + path, { headers: bearerHeaders(token) });
+    const library = await read("?source_id=src-live&stored=1&limit=1");
+    expect(await library.json()).toMatchObject({ total: 2, sessions: [expect.objectContaining({ source_id: "src-live" })] });
+    expect((await read("?stored=1")).status).toBe(400);
+    expect((await read("?source_id=src-live&stored=0")).status).toBe(400);
+    expect((await read("?source_id=src-other-agent&stored=1")).status).toBe(403);
+    expect((await read("?source_id=src-other-proj&stored=1")).status).toBe(404);
+    const saved = "/src-live/ses-titled?revision=";
+    expect((await read(saved + "1", readOnlyToken)).status).toBe(403);
+    expect((await read("/src-other-agent/ses-titled?revision=1")).status).toBe(403);
+    expect((await read("/src-other-proj/ses-titled?revision=1")).status).toBe(404);
+    expect((await read(saved + "0")).status).toBe(400);
+    expect((await read(saved + "3")).status).toBe(404);
+    const original = await read(saved + "1");
+    expect(original.status).toBe(200);
+    const body = await original.json();
+    expect(body).toMatchObject({
+      session: { source_id: "src-live", session_id: "ses-titled", stored_revision: 1,
+        title: "Debug materialize flow", active_skills: ["skill-a"], skill_evidence: evidence1,
+        content_sha256: firstJson.sessions[0]!.content_sha256, metadata_sha256: firstJson.sessions[0]!.metadata_sha256 },
+    });
+    expect(JSON.stringify(body)).toContain("SECRET_RECORD_BODY_ONE");
+    expect(JSON.stringify(body)).not.toContain("/Users/private/");
+    expect(stack.repo.listRevisions("src-live", "ses-titled")).toHaveLength(2);
+
     // 8. Push-only source: reuses stored session and reports 404 on missing session
     const pushOk = await materialize(runToken, {
       source_id: "src-push",

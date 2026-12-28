@@ -184,18 +184,22 @@ export function presetBenchmarkId(
   return `bench-${slug}-${yyyymmdd}-${hex}`;
 }
 
+function revisionFlag(row: SessionItem) {
+  return Number.isSafeInteger(row.stored_revision) && (row.stored_revision ?? 0) > 0 ? ` --revision ${row.stored_revision}` : '';
+}
+
 export function buildExtractionBrief(params: {
   targetLabel: string;
   improvementGoal?: string;
   benchmarkId: string;
-  sessions: Array<Pick<SessionItem, 'source_id' | 'session_id'>>;
+  sessions: SessionItem[];
 }): string {
   const safeTarget = sanitizePromptField(params.targetLabel, '目标 Skill');
   const safeGoal = sanitizePromptField(params.improvementGoal, '未指定');
   const goalEnd = /[。！？.!?…]$/.test(safeGoal) ? '' : '。';
   const safeBenchId = sanitizePromptField(params.benchmarkId, 'bench-skill');
   const sessionList = params.sessions
-    .map(s => `${sanitizePromptField(s.source_id, 'source')} / ${sanitizePromptField(s.session_id, 'session')}`)
+    .map(s => `${sanitizePromptField(s.source_id, 'source')} / ${sanitizePromptField(s.session_id, 'session')}${revisionFlag(s)}`)
     .join('、');
 
   return [
@@ -203,7 +207,9 @@ export function buildExtractionBrief(params: {
     'skills: uep-benchmark-extract',
     '[/use_skills]',
     `请为 ${safeTarget} 提题。改进目标：${safeGoal}${goalEnd}预设题库 ID：${safeBenchId}。`,
-    `所选会话：${sessionList}，逐条读取最新内容。`,
+    params.sessions.some(revisionFlag)
+      ? `所选会话：${sessionList}。逐条按指定 --revision 读取，版本不可用时停止。`
+      : `所选会话：${sessionList}，逐条读取最新内容。`,
     '请按四题规则导入，标明合成测试集并报告实际分组。不要改动当前工作区。',
   ].join('\n');
 }
@@ -215,11 +221,11 @@ function shellArg(raw: string): string {
 
 export function buildExtractionCliExamples(
   benchmarkId: string,
-  sessions: Array<Pick<SessionItem, 'source_id' | 'session_id'>>,
+  sessions: SessionItem[],
 ): string {
   const lines = sessions.map(
     s =>
-      `penguin rsi session read ${shellArg(s.source_id)} ${shellArg(s.session_id)} --max-tool-chars 1200 --max-total-chars 80000 --format markdown`,
+      `penguin rsi session read ${shellArg(s.source_id)} ${shellArg(s.session_id)}${revisionFlag(s)} --max-tool-chars 1200 --max-total-chars 80000 --format markdown`,
   );
   lines.push(`# 按四题规则在私有临时目录生成 ${sanitizePromptField(benchmarkId, 'bench-skill')} 后导入：`);
   lines.push('penguin rsi benchmark import <临时目录> --json');
@@ -875,12 +881,13 @@ export function buildExtractContextSignature(draft: Draft, namespace?: string): 
     draft.target?.version ?? '',
     draft.benchmark?.benchmark_id ?? '',
     (draft.selectedSessions ?? draft.imported ?? []).map(item => [
-      item.source_id, item.session_id, item.stored_revision, item.content_sha256,
+      item.source_id, item.session_id, item.stored_revision, item.content_sha256, item.metadata_sha256,
     ]),
     draft.improvementGoal ?? '',
     draft.imported?.map(item => [item.source_id, item.session_id, item.statement, item.rubric]) ?? [],
     draft.runs ?? '',
     draft.algorithm ?? '',
+    draft.mode, draft.concurrency, draft.candidate,
     draft.evidence ?? [],
   ]);
 }
