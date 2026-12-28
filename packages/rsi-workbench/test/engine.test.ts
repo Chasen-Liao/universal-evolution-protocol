@@ -361,6 +361,27 @@ describe('A2 plan verification and timeout recovery', () => {
     expect(outcome.confirmed).toBeUndefined();
     expect(outcome.error).toMatch(/优化范围/);
   });
+  it('rechecks evidence from this canvas before creating an experiment, even if another canvas previewed it', async () => {
+    const row = { source_id: 's1', session_id: 'one', stored_revision: 1, content_sha256: 'a', metadata_sha256: 'b',
+      statement: 'question', rubric: 'criteria' };
+    const api = vi.fn(async (path: string) => {
+      if (path === '/sessions/s1/one') return { session: { ...row, preview_digest: 'new:b' } };
+      throw new Error('unexpected request');
+    });
+    const outcome = await runPlanVerification({
+      api: api as never,
+      draft: {
+        source: { source_id: 's1', name: 's1', driver: 'codex' },
+        target: { source_id: 's1', target_id: 'skill:a', scope: 'default' },
+        benchmark: { benchmark_id: 'b1', name: 'b1' },
+        imported: [row], evidence: ['one'],
+      },
+      round: 1, mode: 'evolve', runsPerCase: 2, candidateText: '', signature: 'sig',
+    });
+    expect(outcome.error).toContain('快照不一致');
+    expect(api.mock.calls.map(([path]) => path)).toEqual(['/sessions/s1/one']);
+  });
+
   it('omits seed_session_ids when evidence is empty and starts exact plan_id', async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
     const api = vi.fn(async (path: string, body?: unknown) => {

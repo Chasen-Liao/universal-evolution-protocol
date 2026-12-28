@@ -11,6 +11,7 @@ import { buildExtractContextSignature } from './penguinDispatch.js';
 import { inspectBenchmarkComposition } from './selection.js';
 import { driverName, sectionLabel, targetLabel } from './skillCatalog.js';
 import { generationIssue } from './sessionTasks.js';
+import { draftInputs, draftReferences, restoreDraft } from './draftStorage.js';
 
 export type ThemeMode = 'light' | 'dark' | 'auto';
 
@@ -79,6 +80,15 @@ function cloneDraft(draft: Draft): Draft {
   return {
     ...(draft.catalog ? { catalog: draft.catalog } : {}),
     ...(draft.sessionIndex ? { sessionIndex: draft.sessionIndex } : {}),
+    ...(draft.restoreSessions ? { restoreSessions: draft.restoreSessions } : {}),
+    ...(draft.reservedExpId ? { reservedExpId: draft.reservedExpId } : {}),
+    ...(draft.restoredBenchmarkId ? { restoredBenchmarkId: draft.restoredBenchmarkId } : {}),
+    ...(draft.selectedTurns ? { selectedTurns: draft.selectedTurns } : {}),
+    ...(draft.useExistingBank ? { useExistingBank: true } : {}),
+    ...(draft.bankEditor ? { bankEditor: draft.bankEditor } : {}),
+    ...(draft.mode ? { mode: draft.mode } : {}),
+    ...(draft.concurrency !== undefined ? { concurrency: draft.concurrency } : {}),
+    ...(draft.candidate !== undefined ? { candidate: draft.candidate } : {}),
     ...(draft.selectedSessions ? { selectedSessions: draft.selectedSessions.map(item => ({ ...item })) } : {}),
     ...(draft.improvementGoal !== undefined ? { improvementGoal: draft.improvementGoal } : {}),
     ...(draft.pendingBenchmarkId !== undefined ? { pendingBenchmarkId: draft.pendingBenchmarkId } : {}),
@@ -94,13 +104,9 @@ function cloneDraft(draft: Draft): Draft {
 }
 
 function cloneDraftWithoutEvidence(draft: Draft): Draft {
-  return {
-    ...(draft.source ? { source: { ...draft.source } } : {}),
-    ...(draft.target ? { target: { ...draft.target } } : {}),
-    ...(draft.catalog ? { catalog: draft.catalog } : {}),
-    ...(draft.runs !== undefined ? { runs: draft.runs } : {}),
-    ...(draft.algorithm !== undefined ? { algorithm: draft.algorithm } : {}),
-  };
+  // A copy is a new experiment. Never inherit a grant, a live scan or a pending dispatch.
+  const { evidence, sessionIndex, pendingBenchmarkId, pendingNoticeBenchmark, reservedExpId, restoredBenchmarkId, ...copy } = draft;
+  return cloneDraft(copy);
 }
 
 export function storageKeyForNamespace(namespace: string): string {
@@ -166,6 +172,11 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { items?: unknown; currentId?: unknown; removedExpIds?: unknown };
     if (!Array.isArray(parsed.items)) return null;
+    let inputs: Record<string, unknown> = {};
+    try {
+      const values = JSON.parse(sessionStorage.getItem(storageKeyForNamespace(namespace)) ?? '{}');
+      if (values && typeof values === 'object') inputs = values;
+    } catch { /* A missing or corrupt tab cache must not hide saved experiments. */ }
     const rawItems: unknown[] = parsed.items;
     const items: CanvasItem[] = rawItems
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
@@ -175,10 +186,10 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
         named: Boolean(item.named),
         pinned: Boolean(item.pinned),
         archived: Boolean(item.archived),
-        draft: {},
+        draft: restoreDraft(item.refs, typeof item.id === 'string' ? inputs[item.id] : undefined),
         ...(typeof item.expId === 'string' && item.expId ? { expId: item.expId } : {}),
         round: typeof item.round === 'number' && item.round >= 1 ? Math.floor(item.round) : 1,
-        openNode: item.expId && isValidNodeId(item.openNode) && item.openNode !== 'sessions' ? item.openNode : null,
+        openNode: isValidNodeId(item.openNode) ? item.openNode : null,
         camera: sanitizeCamera(item.camera),
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
       }));
@@ -196,14 +207,15 @@ export function loadWorkspace(namespace: string): WorkspaceState | null {
   }
 }
 
-export function saveWorkspace(ws: WorkspaceState): void {
+export function saveWorkspace(ws: WorkspaceState): boolean {
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return false;
     const serialized = {
       currentId: ws.currentId,
       removedExpIds: ws.removedExpIds,
       items: ws.items.map((item) => ({
         id: item.id,
+        refs: draftReferences(item.draft),
         name: item.name,
         named: item.named,
         pinned: item.pinned,
@@ -215,8 +227,12 @@ export function saveWorkspace(ws: WorkspaceState): void {
         createdAt: item.createdAt,
       })),
     };
-    localStorage.setItem(storageKeyForNamespace(ws.namespace), JSON.stringify(serialized));
-  } catch {}
+    const key = storageKeyForNamespace(ws.namespace);
+    localStorage.setItem(key, JSON.stringify(serialized));
+    const inputs = Object.fromEntries(ws.items.map(item => [item.id, draftInputs(item.draft)]));
+    sessionStorage.setItem(key, JSON.stringify(inputs));
+    return true;
+  } catch { return false; }
 }
 
 function experimentName(exp: Experiment, target = exp.target_id) {
@@ -226,7 +242,19 @@ function experimentName(exp: Experiment, target = exp.target_id) {
   return exp.name;
 }
 
-export function reconcileOverview(prev: WorkspaceState | null, overview: Overview): WorkspaceState {
+export function unsyncedExperiments(
+  ws: Pick<WorkspaceState, 'namespace' | 'items' | 'removedExpIds'>, overview: Overview,
+) {
+  if (overview.namespace !== ws.namespace) return [];
+  const known = new Set([...ws.items.flatMap(item => [item.expId, item.draft.reservedExpId]), ...(ws.removedExpIds ?? [])]);
+  return overview.experiments.filter(exp => {
+    if (known.has(exp.exp_id)) return false;
+    known.add(exp.exp_id);
+    return true;
+  });
+}
+
+export function reconcileOverview(prev: WorkspaceState | null, overview: Overview, syncNew = true): WorkspaceState {
   const baseItems: CanvasItem[] = prev && prev.namespace === overview.namespace ? prev.items : [];
   const removedExpIds = prev?.namespace === overview.namespace ? prev.removedExpIds ?? [] : [];
   const boundExperiments: Record<string, Experiment> =
@@ -236,9 +264,6 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
     boundExperiments[exp.exp_id] = exp;
   }
 
-  const knownExpIds = new Set(baseItems.map((item) => item.expId).filter((id): id is string => Boolean(id)));
-  // Keep removed experiments available in history without recreating their cards on refresh.
-  for (const id of removedExpIds) knownExpIds.add(id);
   const items: CanvasItem[] = baseItems.map((item) => {
     const exp = item.expId ? boundExperiments[item.expId] : undefined;
     const syncedDraft = syncDraftWithOverview(item.draft, overview, exp);
@@ -248,13 +273,14 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
     };
   });
 
-  for (const exp of overview.experiments) {
-    if (knownExpIds.has(exp.exp_id)) continue;
+  const pending = syncNew ? unsyncedExperiments({
+    namespace: overview.namespace, items, removedExpIds,
+  }, overview) : [];
+  for (const exp of pending) {
     const canvas = createCanvas(experimentName(exp) || `实验 ${exp.exp_id}`, syncDraftWithOverview({}, overview, exp), true);
     canvas.expId = exp.exp_id;
     canvas.round = exp.current_round >= 1 ? exp.current_round : 1;
     items.push(canvas);
-    knownExpIds.add(exp.exp_id);
   }
 
   if (items.length === 0) {
@@ -274,14 +300,32 @@ export function reconcileOverview(prev: WorkspaceState | null, overview: Overvie
   };
 }
 
+export function reservedExperiment(draft: Draft, overview?: Overview) {
+  if (!draft.reservedExpId) return;
+  return overview?.experiments.find(exp =>
+    exp.exp_id === draft.reservedExpId && isPlanningRound(exp, 1) &&
+    exp.source_id === draft.source?.source_id && exp.target_id === draft.target?.target_id &&
+    (exp.scope ?? 'default') === draft.target?.scope && exp.benchmark_id === draft.benchmark?.benchmark_id);
+}
+
 function syncDraftWithOverview(draft: Draft, overview: Overview, exp?: Experiment): Draft {
   const next = cloneDraft(draft);
+  if (next.reservedExpId && overview.experiments.some(row => row.exp_id === next.reservedExpId) &&
+      !reservedExperiment(next, overview)) delete next.reservedExpId;
+  if (exp && next.source?.source_id !== exp.source_id) {
+    next.source = overview.sources.find(s => s.source_id === exp.source_id);
+    delete next.target;
+    delete next.imported;
+    delete next.restoreSessions;
+    delete next.selectedSessions;
+    delete next.evidence;
+  }
   if (next.source) {
     const freshSource = overview.sources.find((s) => s.source_id === next.source?.source_id);
     if (freshSource) next.source = freshSource;
-  } else if (exp) {
-    const expSource = overview.sources.find((s) => s.source_id === exp.source_id);
-    if (expSource) next.source = expSource;
+  }
+  if (exp?.target_id && (next.target?.target_id !== exp.target_id || next.target.scope !== (exp.scope ?? 'default'))) {
+    next.target = { source_id: exp.source_id, target_id: exp.target_id, scope: exp.scope ?? 'default' };
   }
   if (next.target) {
     const freshTarget = overview.targets.find(
@@ -291,6 +335,13 @@ function syncDraftWithOverview(draft: Draft, overview: Overview, exp?: Experimen
         t.scope === next.target?.scope,
     );
     if (freshTarget && !next.target.version) next.target = freshTarget;
+  }
+  if (next.restoredBenchmarkId) {
+    const arrived = overview.benchmarks.find(b => b.benchmark_id === next.restoredBenchmarkId);
+    if (arrived) {
+      next.pendingNoticeBenchmark = arrived;
+      delete next.restoredBenchmarkId;
+    }
   }
   const benchmarkId = exp?.benchmark_id ?? next.benchmark?.benchmark_id;
   if (benchmarkId) {
@@ -392,12 +443,23 @@ export function removeLocalCanvas(ws: WorkspaceState, id: string): WorkspaceStat
   return { ...ws, currentId, items, removedExpIds };
 }
 
+// These fields are fixed by POST /verifications. Changing them requires a fresh allocation.
+function allocationSettings(draft: Draft) {
+  return JSON.stringify([
+    draft.source?.source_id, draft.target?.target_id, draft.target?.scope, draft.target?.binding_id,
+    draft.target?.version, draft.benchmark?.benchmark_id, draft.runs, draft.algorithm, draft.mode,
+    draft.concurrency, draft.evidence,
+  ]);
+}
+
 export function setCanvasDraft(ws: WorkspaceState, id: string, next: DraftUpdate): WorkspaceState {
   return {
     ...ws,
     items: ws.items.map(item => {
       if (item.id !== id) return item;
       const draft = cloneDraft(typeof next === 'function' ? next(item.draft) : next);
+      if (draft.reservedExpId && draft.reservedExpId === item.draft.reservedExpId &&
+          allocationSettings(draft) !== allocationSettings(item.draft)) delete draft.reservedExpId;
       // Reverting an edit must not give an older extraction permission to replace the user's selection again.
       if (draft.pendingBenchmarkId && draft.pendingBenchmarkId === item.draft.pendingBenchmarkId &&
           buildExtractContextSignature(draft) !== buildExtractContextSignature(item.draft)) {
@@ -409,17 +471,22 @@ export function setCanvasDraft(ws: WorkspaceState, id: string, next: DraftUpdate
 }
 
 export function bindCanvasExperiment(ws: WorkspaceState, id: string, exp: Experiment): WorkspaceState {
+  const origin = ws.items.find(item => item.id === id);
+  if (!origin || (origin.expId && origin.expId !== exp.exp_id)) return ws;
   const nextRound = exp.current_round >= 1 ? Math.floor(exp.current_round) : 1;
+  const duplicate = ws.items.find(item => item.id !== id && item.expId === exp.exp_id);
   return {
     ...ws,
+    currentId: duplicate && duplicate.id === ws.currentId ? id : ws.currentId,
     removedExpIds: ws.removedExpIds?.filter(id => id !== exp.exp_id),
     boundExperiments: { ...ws.boundExperiments, [exp.exp_id]: exp },
-    items: ws.items.map((item) => {
+    items: ws.items.filter(item => item.id === id || item.expId !== exp.exp_id).map((item) => {
       if (item.id !== id) return item;
       const name = experimentName(exp, exp.target_id ?? item.draft.target?.target_id);
       return {
         ...item,
         expId: exp.exp_id,
+        draft: { ...item.draft, reservedExpId: undefined },
         round: nextRound,
         name: !item.named && name ? name : item.name,
         named: item.named || Boolean(name),
@@ -436,15 +503,19 @@ export function setCanvasRound(ws: WorkspaceState, id: string, round: number): W
   };
 }
 
-export function openRunRecord(ws: WorkspaceState, exp: Experiment): WorkspaceState {
-  const item = ws.items.find(c => c.expId === exp.exp_id);
+export function openRunRecord(ws: WorkspaceState, exp: Experiment, overview: Overview): WorkspaceState {
+  if (ws.namespace !== overview.namespace) return ws;
+  const item = ws.items.find(c => c.expId === exp.exp_id) ??
+    ws.items.find(c => !c.expId && reservedExperiment(c.draft, overview)?.exp_id === exp.exp_id);
   let next: WorkspaceState;
   if (item) {
     next = item.archived ? unarchiveCanvas(ws, item.id) : selectCanvas(ws, item.id);
+    if (!item.expId) next = bindCanvasExperiment(next, item.id, exp);
     next = setCanvasRound(next, item.id, exp.current_round);
   } else {
     const created = addCanvas(ws);
     next = bindCanvasExperiment(created, created.currentId!, exp);
+    next = setCanvasDraft(next, next.currentId!, syncDraftWithOverview({}, overview, exp));
   }
   const report = isAppliedStatus(exp.status) || isFinishedStatus(exp.status) || wasCancelled(exp.status);
   return setCanvasOpenNode(next, next.currentId!, report ? 'delivery' : 'engine');
@@ -635,7 +706,7 @@ export function completionRatio(
   if (isSessionFault(overview, src)) return 0.16;
   let score = 0.3;
   if (canvas.draft.target) score += 0.2;
-  if (canvas.draft.imported?.length) score += 0.1;
+  if (canvas.draft.imported?.length || canvas.draft.restoreSessions?.length) score += 0.1;
   if (canvas.draft.benchmark) score += 0.14;
   if (exp) score += 0.1;
   return Math.min(1, score);
@@ -651,18 +722,20 @@ export function computeNodeStates(
   const connected = Boolean(src) && !fault;
   const hasTarget = Boolean(canvas.draft.target || exp?.target_id);
   const hasBench = Boolean(canvas.draft.benchmark);
-  const imported = Boolean(canvas.draft.imported?.length);
+  const imported = Boolean(canvas.draft.imported?.length || canvas.draft.restoreSessions?.length);
 
   const states: Record<NodeId, NodeVisualMode> = {
     agent: src ? 'complete' : 'current',
     adapter: fault ? 'fault' : connected ? 'complete' : src ? 'current' : 'locked',
     skill: 'locked',
     sessions: 'locked',
-    bench: 'locked',
+    bench: overview.session.connected === false || overview.session.authorized === false
+      ? 'locked' : hasBench ? 'complete' : 'available',
     engine: 'locked',
     delivery: 'locked',
   };
 
+  if (canvas.expId && !exp) return { ...states, bench: 'locked', agent: 'locked', adapter: 'locked' };
   if (!connected && !exp) {
     if (fault && canvas.draft.catalog?.skills.some(t => overview.sources.some(s => s.source_id === t.source_id))) {
       states.skill = 'available';
@@ -672,7 +745,7 @@ export function computeNodeStates(
 
   states.skill = hasTarget ? 'complete' : exp ? 'available' : 'current';
   states.sessions = exp || hasBench ? (imported ? 'complete' : 'available') : imported || hasTarget ? 'current' : 'available';
-  states.bench = hasBench ? 'complete' : exp ? 'available' : 'locked';
+  states.bench = hasBench ? 'complete' : 'available';
 
   if (exp) {
     if (canvas.round < exp.current_round || wasCancelled(exp.status)) {
@@ -787,6 +860,9 @@ export function computeNodeContent(
       };
     }
     case 'sessions': {
+      if (canvas.draft.restoreSessions?.length) {
+        return { title: '历史会话', detail: `已引用 ${canvas.draft.restoreSessions.length} 条会话`, action: '查看会话' };
+      }
       const ready = !!canvas.draft.benchmark || !!exp;
       const index = canvas.draft.sessionIndex;
       if (imported) {
@@ -827,8 +903,8 @@ export function computeNodeContent(
       }
       return {
         title: '测试题库',
-        detail: exp ? '查看实验题库' : imported ? '等待生成测试题库' : '等待导入历史会话',
-        action: exp ? '查看题库' : '',
+        detail: exp ? '查看实验题库' : overview.benchmarks.length ? `选择题库 · 已有 ${overview.benchmarks.length} 个` : '新建题库或从会话生成',
+        action: exp ? '查看题库' : overview.benchmarks.length ? '选择题库' : '新建题库',
       };
     }
     case 'engine': {
@@ -969,7 +1045,7 @@ export function computeWireLiveState(
   exp?: Experiment,
 ): WireLiveState {
   const done = (id: NodeId): boolean => states[id] === 'complete';
-  const viaSessions = !!canvas.draft.imported?.length;
+  const viaSessions = !!(canvas.draft.imported?.length || canvas.draft.restoreSessions?.length);
   const historical = Boolean(exp && canvas.round < exp.current_round);
   const working = Boolean(!historical && exp && isRunningStatus(exp.status));
   const applied = Boolean(!historical && exp && isAppliedStatus(exp.status));
@@ -980,7 +1056,7 @@ export function computeWireLiveState(
     source: states.agent === 'complete',
     receipt: done('adapter'),
     collect: viaSessions,
-    samples: viaSessions && done('bench'),
+    samples: viaSessions && done('bench') && !canvas.draft.useExistingBank,
     get: done('adapter') && (Boolean(canvas.draft.catalog?.skills.length) || done('skill') || Boolean(exp)),
     bind: done('skill'),
     benchmark: done('bench'),

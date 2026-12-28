@@ -32,7 +32,7 @@ it('disambiguates a renamed section and uses the latest round status in run hist
   expect(history).not.toContain('>failed<');
 });
 
-it.each([false, true])('keeps the bank visible and disabled before generation (other banks: %s)', existing => {
+it.each([false, true])('makes the bank library available without granting engine access (existing banks: %s)', existing => {
   const source = { source_id: 'local', name: 'Codex', driver: 'codex' };
   const target = { source_id: 'local', scope: 'default', target_id: 'skill:SQL', version: 'digest:1' };
   const bank = { benchmark_id: 'bench', name: 'Example', diagnostic: 1, holdout: 1 };
@@ -41,18 +41,20 @@ it.each([false, true])('keeps the bank visible and disabled before generation (o
   const canvas = createCanvas('example', { source, target, evidence: ['unrelated'] });
   const render = () => renderToStaticMarkup(<Board canvas={canvas} overview={overview}
     onCameraChange={() => {}} open={() => {}} quiet />);
-  expect(computeNodeContent(canvas, overview, 'bench')).toMatchObject({ action: '', detail:'等待导入历史会话' });
-  expect(render()).toMatch(/<button[^>]*disabled[^>]*data-node="bench"/);
-  expect(render()).not.toMatch(/选择题库|新建题库|data-edge="direct"/);
-  expect(computeNodeStates(canvas, overview)).toMatchObject({sessions:'current', bench:'locked', engine:'locked'});
+  const action = existing ? '选择题库' : '新建题库';
+  expect(computeNodeContent(canvas, overview, 'bench')).toMatchObject({ action,
+    detail: existing ? '选择题库 · 已有 1 个' : '新建题库或从会话生成' });
+  expect(render()).toContain(action);
+  expect(render()).not.toMatch(/<button[^>]*disabled[^>]*data-node="bench"/);
+  expect(computeNodeStates(canvas, overview)).toMatchObject({sessions:'current', bench:'available', engine:'locked'});
   canvas.draft.sessionIndex = { items: [{ source_id: source.source_id, session_id: 'one' }], next: null };
   expect(computeNodeContent(canvas, overview, 'sessions')).toMatchObject({ action: '选择会话', detail: '已读取 1 条会话' });
-  expect(computeNodeStates(canvas, overview).bench).toBe('locked');
+  expect(computeNodeStates(canvas, overview).bench).toBe('available');
   canvas.draft.imported = ['one', 'two'].map(session_id =>
     ({source_id:source.source_id, session_id, statement:session_id, rubric:'check'}));
   expect(computeNodeContent(canvas, overview, 'sessions').action).toBe('生成测试题库');
-  expect(computeNodeContent(canvas, overview, 'bench').detail).toBe('等待生成测试题库');
-  expect(render()).toMatch(/<button[^>]*disabled[^>]*data-node="bench"/);
+  expect(computeNodeContent(canvas, overview, 'bench').action).toBe(action);
+  expect(render()).not.toMatch(/<button[^>]*disabled[^>]*data-node="bench"/);
   expect(computeWireLiveState(canvas,computeNodeStates(canvas,overview))).toMatchObject({collect:true,samples:false});
   canvas.draft.benchmark = bank;
   const states = computeNodeStates(canvas,overview);

@@ -50,7 +50,7 @@ Choose **新手引导** in the sidebar to resume at the current step. Open **用
 If the local service is disconnected, click **连接本机工作台** in the guide or the **连接 Agent** panel. After dismissing the desktop notice, use **接入 Agent** on the canvas to reopen the panel.
 
 1. Click **启动扫描** to discover authorized local Codex, Penguin, Claude Code and OpenCode sources and sync their global Skills. Unchanged versions are reused. Select a name to optimize the whole Skill or expand its sections to choose one editable target advertised by the adapter. Switching sections within the same version keeps imported tasks and the saved benchmark. Scanning other authorized directories is a separate action.
-2. Click **扫描会话**, select 1–32 sessions, and use **让 Penguin 提题** or **导入所选会话** to preview and choose which user request to extract. Review the tasks and scoring rules, then click **生成测试题库**. Local rules deduplicate and split the tasks into training and test sets. Saving the benchmark binds it to the draft. Full sessions are excluded from attribution unless you explicitly select a training session as evidence. Check for sensitive content before saving.
+2. Open **测试题库** and click **使用此题库** on a saved benchmark, or build one from **历史会话**. Select 1–32 sessions under **来源会话**, then choose **让 Penguin 提题** or **导入所选会话**. Previewing alone does not save a session. Import and extraction save the selected snapshots on the connected service, so check for sensitive data first. Other canvases in this project can reuse them under **已导入** for the same source. For manual imports, review the tasks and scoring rules before clicking **生成测试题库**. Only explicitly selected training sessions serve as full attribution evidence.
 3. Open **自进化引擎** and check the target, optimizer, split and budget on the plan page. Only starting the run dispatches evaluations and may incur costs. Switch between progress and results, or use **返回画布** or Esc to return to the canvas without stopping the run.
 4. Review regressions, independent test results and the diff before confirming a write. Rollback requires separate confirmation. When any step fails, use **让 Penguin 协助排查** to inspect or dispatch diagnostics.
 
@@ -58,7 +58,9 @@ When creating a benchmark manually, add at least one question to each split and 
 
 If the plan shows **执行器未就绪**, check the evaluation model and runner configuration on the server. Click **已修复，重试** to refresh service capabilities and source health. Starting an evaluation still requires separate confirmation.
 
-The server owns experiment history. This browser remembers canvas labels and views, but not unsent drafts. Read access alone does not provide an evaluation runner. Dedicated project commands use separate grants.
+Each canvas represents one experiment. This browser keeps settings and references to session revisions and benchmarks per service, project and agent. Reloading restores those references. Opening the session panel reads the saved versions. The goal, manual task and rubric edits, unfinished benchmark editor and candidate text stay in the current tab. Save any benchmark you need before closing it. Reloading never resends extraction requests, restores unsubmitted evidence consent or starts evaluations.
+
+**复制草稿为新画布** reuses the inputs without copying the experiment ID, execution state or evidence consent. Removing a canvas leaves shared resources and server experiments intact. Older snapshots follow the server retention policy. Select a replacement if a revision has expired. Use the lower-right **同步到画布** prompt or **运行记录** to open experiments created by other clients within your current authorization. Dedicated project commands use separate grants.
 
 ### Verify a delivery
 

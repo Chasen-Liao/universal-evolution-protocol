@@ -2001,6 +2001,15 @@ export default {
                   if (!sourceId || !sessionId) {
                     return errorResponse(400, "invalid_request", "Invalid session path.");
                   }
+                  if (query.revision !== undefined) {
+                    if (!/^[1-9]\d*$/.test(query.revision)) {
+                      return errorResponse(400, "invalid_request", "Invalid session revision.");
+                    }
+                    // Reading an archived snapshot must not authorize attribution with a live trace.
+                    return forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`, {
+                      query: { revision: query.revision },
+                    });
+                  }
                   const response = await forwardL3(cfg, "GET", `/sessions/${sourceId}/${sessionId}`);
                   const session = isPlainObject(response.body) ? response.body.session : undefined;
                   if (response.status === 200 && isPlainObject(session) && typeof session.preview_digest === "string" &&
@@ -2072,6 +2081,13 @@ export default {
                     const source = body.source_id;
                     const refs = body.seed_session_ids.map(session_id => ({ session_id,
                       digest: typeof session_id === "string" ? reviewed.get(reviewKey(source, session_id)) : undefined }));
+                    // Never replace a canvas's explicit evidence digest with a different
+                    // preview from another canvas in the same page.
+                    const expected = body.seed_previews;
+                    if (expected !== undefined && (!Array.isArray(expected) || expected.length !== refs.length ||
+                        refs.some((ref, i) => !ref.digest || expected[i]?.session_id !== ref.session_id || expected[i]?.digest !== ref.digest))) {
+                      return errorResponse(409, "preview_required", "会话预览已变化，请重新核对当前实验的归因证据。");
+                    }
                     if (refs.some(ref => ref.digest) && !refs.every(ref => ref.digest)) {
                       return errorResponse(409, "preview_required", "请重新查看所有选中的会话，再核对计划。");
                     }

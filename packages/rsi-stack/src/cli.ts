@@ -391,6 +391,7 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
   session
     .command("read <source_id> <session_id>")
     .description("Read redacted AMSP session records from the L3 console store or live preview")
+    .option("--revision <number>", "Read this stored revision without querying the live session")
     .option(
       "--max-tool-chars <chars>",
       "Max characters per tool call argument or output",
@@ -447,7 +448,13 @@ export function registerRsiStackCommands(program: Command, io?: RsiStackIo): voi
       }
       const format: SessionReadFormat = flags.json === true ? "json" : rawFormat;
 
+      const revision = flags.revision === undefined ? undefined : parsePositiveInt(flags.revision, "--revision", 1);
+      if (revision === null) {
+        setExit(io, 2);
+        return;
+      }
       const readOpts: SessionReadOptions = {
+        revision,
         maxToolChars,
         maxTotalChars,
         format,

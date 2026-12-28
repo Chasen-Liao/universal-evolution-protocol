@@ -1,6 +1,6 @@
-import type { Api, Draft, ImportedSession, SessionItem, SessionSkillEvidence } from './contract';
+import type { Api, Draft, ImportedSession, SessionItem, SessionRef, SessionSkillEvidence } from './contract';
 import { bankPayload, bankSummary, prompts, type Bank } from './selection';
-import { wholeSkillId } from './skillCatalog';
+import { mapLimited, wholeSkillId } from './skillCatalog';
 
 export const MAX_SELECTED_SESSIONS = 32;
 
@@ -79,14 +79,15 @@ export function sessionDisplayTitle(
   return `会话 ${fallbackOrder ?? shortId}`;
 }
 
-export async function sessionPage(api: Api, source: string, offset: number, signal: AbortSignal) {
+export async function sessionPage(api: Api, source: string, offset: number, signal: AbortSignal, stored = false) {
   const { sessions, total, has_more } = await api<{
     sessions: SessionItem[]; total: number; has_more?: boolean;
-  }>(`/sessions?source_id=${encodeURIComponent(source)}&limit=25&offset=${offset}`, undefined, signal);
+  }>(`/sessions?source_id=${encodeURIComponent(source)}&limit=25&offset=${offset}${stored ? '&stored=1' : ''}`, undefined, signal);
   signal.throwIfAborted();
   const cursor = offset + sessions.length;
   return {
-    items: sessions.filter(s => s.source_id === source && s.session_id),
+    ...(stored ? { stored: true } : {}),
+    items: sessions.filter(s => s.source_id === source && s.session_id && (!stored || isStored(s))),
     next: sessions.length && (has_more ?? cursor < total) ? cursor : null,
   };
 }
@@ -101,14 +102,41 @@ export function taskTexts(records: Parameters<typeof prompts>[0]) {
     .map(text => redactSessionText(text));
 }
 
+export function isStored(row: SessionItem): row is SessionItem & { stored_revision: number } {
+  return Number.isSafeInteger(row.stored_revision) && (row.stored_revision ?? 0) > 0;
+}
+
+const sessionPath = (row: SessionItem) =>
+  `/sessions/${encodeURIComponent(row.source_id)}/${encodeURIComponent(row.session_id)}`;
+
 export async function sessionTasks(api: Api, row: SessionItem, signal: AbortSignal) {
+  const revision = isStored(row) ? `?revision=${row.stored_revision}` : '';
   const { session, records } = await api<{ session: SessionItem; records: Parameters<typeof prompts>[0] }>(
-    `/sessions/${encodeURIComponent(row.source_id)}/${encodeURIComponent(row.session_id)}`, undefined, signal);
+    sessionPath(row) + revision, undefined, signal);
   signal.throwIfAborted();
   if (session.source_id !== row.source_id || session.session_id !== row.session_id) {
     throw new Error('会话来源变化，请重新扫描。');
   }
+  if (isStored(row) && (session.stored_revision !== row.stored_revision || 'preview_digest' in session ||
+      (row.content_sha256 && row.content_sha256 !== session.content_sha256) ||
+      (row.metadata_sha256 && row.metadata_sha256 !== session.metadata_sha256))) {
+    throw new Error('所选会话快照已变化，请重新选择。');
+  }
   return taskTexts(records);
+}
+
+// Only an explicit evidence opt-in needs a current preview. The bridge keeps that review per page.
+export async function reviewEvidence(api: Api, row: ImportedSession, signal: AbortSignal) {
+  const { session } = await api<{ session: SessionItem & { preview_digest?: string } }>(
+    sessionPath(row), undefined, signal);
+  signal.throwIfAborted();
+  if (sessionKey(session) !== sessionKey(row) || !isStored(row) || session.stored_revision !== row.stored_revision ||
+      !row.content_sha256 || !row.metadata_sha256 ||
+      (session.preview_digest ?? `${session.content_sha256}:${session.metadata_sha256}`) !==
+        `${row.content_sha256}:${row.metadata_sha256}`) {
+    throw new Error('当前会话与已导入快照不一致，无法引用整条会话。请先核对最新记录。');
+  }
+  return session.preview_digest;
 }
 
 export interface MaterializedSessionItem {
@@ -161,17 +189,21 @@ export async function materializeSelections(
   }
 
   const bySource = new Map<string, SessionItem[]>();
+  const succeeded: MaterializedSessionItem[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
     const key = sessionKey(row);
     if (seen.has(key)) continue;
     seen.add(key);
+    if (isStored(row)) {
+      succeeded.push(row);
+      continue;
+    }
     const list = bySource.get(row.source_id);
     if (list) list.push(row);
     else bySource.set(row.source_id, [row]);
   }
 
-  const succeeded: MaterializedSessionItem[] = [];
   const failed: MaterializeFailure[] = [];
 
   for (const [source_id, group] of bySource.entries()) {
@@ -189,6 +221,7 @@ export async function materializeSelections(
       for (const item of returned) {
         if (!item?.session_id) continue;
         const itemSource = item.source_id || source_id;
+        if (itemSource !== source_id || !session_ids.includes(item.session_id) || returnedIds.has(item.session_id)) continue;
         returnedIds.add(item.session_id);
         succeeded.push({ ...item, source_id: itemSource });
       }
@@ -228,7 +261,50 @@ export async function materializeSelections(
     }
   }
 
+  const order = new Map(rows.map((row, i) => [sessionKey(row), i]));
+  succeeded.sort((a, b) => order.get(sessionKey(a))! - order.get(sessionKey(b))!);
   return { succeeded, failed };
+}
+
+export async function readTask(api: Api, ref: SessionRef, signal: AbortSignal, preview?: string) {
+  const tasks = await sessionTasks(api, ref, signal);
+  const statement = tasks[ref.turn];
+  if (!statement) throw new Error(`「${sessionDisplayTitle(ref).slice(0, 48)}」没有所选用户任务，请重新选择。`);
+  if (preview !== undefined && preview !== statement) {
+    throw new Error('会话已在预览后变化。请重新扫描并核对任务。');
+  }
+  return { ...importedTask(ref, statement), ...ref.edits };
+}
+
+export async function importSessions(
+  api: Api, selected: SessionItem[], previous: ImportedSession[], turns: ReadonlyMap<string, number>,
+  previews: ReadonlyMap<string, string[]>, signal: AbortSignal,
+): Promise<ImportedSession[]> {
+  const prior = new Map(previous.map(row => [sessionKey(row), row]));
+  const needed = selected.filter(row => !isStored(row));
+  const saved = needed.length ? await materializeSelections(api, needed, signal) : { succeeded: [], failed: [] };
+  if (saved.failed.length) {
+    throw new Error(`${saved.failed.length} 条会话保存失败，已保存的快照可在「已导入」中复用。请核对后重试。`);
+  }
+  const byKey = new Map(saved.succeeded.map(row => [sessionKey(row), row]));
+  return mapLimited(selected, signal, async row => {
+    const key = sessionKey(row);
+    const snapshot = byKey.get(key) ?? row;
+    if (!isStored(snapshot)) throw new Error('服务未返回会话快照版本，请检查连接后重试。');
+    const existing = prior.get(key);
+    const turn = turns.get(key) ?? existing?.turn ?? 0;
+    if (existing && existing.stored_revision === snapshot.stored_revision && existing.turn === turn &&
+        existing.content_sha256 === snapshot.content_sha256 && existing.metadata_sha256 === snapshot.metadata_sha256) {
+      return existing;
+    }
+    // A selected item may be an edited task. Never carry overrides across turns or revisions.
+    const { source_id, session_id, stored_revision, content_sha256, metadata_sha256, title } = snapshot;
+    const ref = {
+      source_id, session_id, stored_revision, content_sha256, metadata_sha256,
+      title: title ?? row.title, started_at: row.started_at, workspace_name: row.workspace_name, turn,
+    };
+    return readTask(api, ref, signal, previews.get(key)?.[turn]);
+  });
 }
 
 const taskKey = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();

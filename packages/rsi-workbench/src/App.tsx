@@ -34,11 +34,13 @@ import {
   setCanvasRound,
   togglePinCanvas,
   unarchiveCanvas,
+  unsyncedExperiments,
   type CameraState,
   type ThemeMode,
   type UiPrefs,
   type WorkspaceState,
 } from './canvasState.js';
+import { ExperimentSync, useExperimentDiscovery } from './ExperimentSync.js';
 import { SvgDefs } from './boardDefs.js';
 import { UepLogo, SvgIcon } from './boardIcons.js';
 import { Board } from './board.js';
@@ -249,6 +251,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadUiPrefs());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [scanError, setScanError] = useState('');
@@ -297,9 +300,9 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     }
   }, [host, prefs]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!workspace) return;
-    saveWorkspace(workspace);
+    setSaveFailed(!saveWorkspace(workspace));
   }, [workspace]);
 
   const loadOverview = useCallback(
@@ -326,7 +329,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
             prev && prev.namespace === next.namespace
               ? prev
               : loadWorkspace(next.namespace);
-          return ensureNonEmptyWorkspace(reconcileOverview(base, next));
+          return ensureNonEmptyWorkspace(reconcileOverview(base, next, false));
         });
         setError(null);
         return next;
@@ -361,9 +364,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     extractionPolls.retain(new Set(workspace?.items.map(item => item.id)));
   }, [workspace, extractionPolls]);
 
-  const refresh = useCallback((): void => {
-    void loadOverview(false);
-  }, [loadOverview]);
+  const refresh = useCallback(() => loadOverview(false), [loadOverview]);
 
   const activeCanvas = useMemo(() => {
     if (!workspace) return undefined;
@@ -400,13 +401,14 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     return overview.experiments.some((exp) => isRunningStatus(exp.status));
   }, [overview]);
 
+  useExperimentDiscovery(api, overview, loading || refreshing || scanning || anyRunning, refresh);
   useEffect(() => {
-    if (!anyRunning || scanning) return;
-    const timer = window.setInterval(() => {
+    if (!anyRunning || scanning || refreshing || loading) return;
+    const timer = window.setTimeout(() => {
       void loadOverview(false);
     }, 3500);
-    return () => window.clearInterval(timer);
-  }, [anyRunning, loadOverview, scanning]);
+    return () => window.clearTimeout(timer);
+  }, [anyRunning, loadOverview, scanning, refreshing, loading]);
 
   const handleOpenNode = useCallback((canvasId: string, node: NodeId | null): void => {
     setWorkspace((prev) => (prev ? setCanvasOpenNode(prev, canvasId, node) : prev));
@@ -465,8 +467,8 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
 
   const handleOpenExperiment = useCallback((exp: Experiment): void => {
     setDrawer(false);
-    setWorkspace(prev => prev ? openRunRecord(prev, exp) : prev);
-  }, []);
+    setWorkspace(prev => prev && overview ? openRunRecord(prev, exp, overview) : prev);
+  }, [overview]);
 
   const themeAttr = resolveThemeAttr(prefs.theme);
 
@@ -566,7 +568,8 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     if (scanning || !source || states.sessions === 'locked') return;
     open('sessions');
     void discovery.run('sessions', async signal => {
-      const sessionIndex = await sessionPage(api, source.source_id, 0, signal);
+      const saved = await sessionPage(api, source.source_id, 0, signal, true);
+      const sessionIndex = saved.items.length ? saved : await sessionPage(api, source.source_id, 0, signal);
       return { count: sessionIndex.items.length, reveal: () => {
         setWorkspace(prev => {
           const current = prev?.items.find(item => item.id === boundCanvasId);
@@ -627,6 +630,7 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
     if (scanning || states[node] === 'locked') return;
     if (node === 'agent' && !activeExperiment && !draft.source && overview.sources.length) return scanSkills();
     if (node === 'sessions') {
+      if (draft.restoreSessions?.length) return open(node);
       if (!draft.imported?.length) return draft.sessionIndex ? open(node) : scanSessions();
       if (action && !draft.benchmark && !generationIssue(draft)) return generateBench();
     }
@@ -756,6 +760,9 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
           onOpenModal={openModal}
         />
 
+        {saveFailed && <div className="inline-banner inline-banner--warn" role="alert">
+          草稿未完整保存，请检查浏览器存储权限与可用空间。刷新前请先保存题库。
+        </div>}
         {error && (
           <div className="inline-banner" role="alert">
             <SvgIcon id="alert" size={14} />
@@ -823,6 +830,11 @@ export function App({ api, host, Panel, openBrowser, onConnectLocal, connectingL
       </main>
 
       {!detailPage && panel}
+      <ExperimentSync
+        key={workspace.namespace}
+        pending={modal || drawer || (panel && !detailPage) ? [] : unsyncedExperiments(workspace, overview)}
+        sync={() => setWorkspace(prev => prev?.namespace === overview.namespace ? reconcileOverview(prev, overview) : prev)}
+      />
 
       <Overlay
         modal={modal}

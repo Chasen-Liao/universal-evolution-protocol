@@ -919,7 +919,11 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       fail(400, "invalid_request", `limit must be an integer between 1 and ${MAX_PAGE}.`);
     }
     if (offset === null) fail(400, "invalid_request", "offset must be a non-negative integer.");
-    const live = sourceId ? repo.getSource(sourceId) : null;
+    const stored = c.req.query("stored");
+    if (stored !== undefined && (stored !== "1" || !sourceId)) {
+      fail(400, "invalid_request", "Stored sessions require stored=1 and source_id.");
+    }
+    const live = sourceId && !stored ? repo.getSource(sourceId) : null;
     if (!deps.project && live && await supportsPreview(deps.adapterClient, live)) {
       return c.json(await listLiveSessions(deps.adapterClient, live, limit, offset));
     }
@@ -930,7 +934,18 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       limit,
       offset,
     });
-    return c.json({ sessions: page.items.map(sessionView), total: page.total, limit, offset });
+    const sessions = page.items.map(sessionView);
+    if (stored) {
+      // The picker only needs display metadata and a stable snapshot reference.
+      return c.json({ total: page.total, limit, offset, sessions: sessions.map(({
+        source_id, session_id, stored_revision, content_sha256, metadata_sha256,
+        title, started_at, updated_at, workspace_name, status,
+      }) => ({
+        source_id, session_id, stored_revision, content_sha256, metadata_sha256,
+        title, started_at, updated_at, workspace_name, status,
+      })) });
+    }
+    return c.json({ sessions, total: page.total, limit, offset });
   });
 
   app.post(
@@ -1253,6 +1268,27 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const auth = c.get("consoleAuth");
       const source = repo.getSource(sourceIdValue(c.req.param("sourceId") ?? "", fail));
       assertConsoleSourceAccess(auth, source);
+      const requested = c.req.query("revision");
+      if (requested !== undefined) {
+        // Never substitute a live preview (or the latest revision) for a saved selection.
+        if (!auth.scopes.includes("experiment:run")) {
+          fail(403, "permission_denied", "Missing preview permission.");
+        }
+        const revision = parseNonNegativeInt(requested);
+        if (!revision) fail(400, "invalid_request", "revision must be a positive integer.");
+        const saved = repo.getRevision(source.sourceId, c.req.param("sessionId") ?? "", revision);
+        if (!saved) fail(404, "revision_not_found", "The selected session revision is no longer available.");
+        return c.json({
+          session: {
+            source_id: saved.sourceId, session_id: saved.sessionId, stored_revision: saved.revision,
+            content_sha256: saved.contentSha256, metadata_sha256: saved.metadataSha256,
+            title: saved.header.title, status: saved.header.status,
+            started_at: saved.header.started_at, updated_at: saved.header.updated_at,
+            active_skills: saved.header.active_skills, skill_evidence: saved.header.skill_evidence,
+          },
+          records: await recordsOf(saved),
+        });
+      }
       if (await supportsPreview(deps.adapterClient, source)) {
         if (!auth.scopes.includes("experiment:run")) {
           fail(403, "permission_denied", "Missing preview permission.");

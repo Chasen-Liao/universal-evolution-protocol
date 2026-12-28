@@ -150,6 +150,11 @@ describe("readSession", () => {
 
     const res = await readSession("codex-local", "sess-1", {}, fx);
     expect(seenUrl).toBe("http://127.0.0.1:7373/console/v1/sessions/codex-local/sess-1");
+    const pinned = await readSession("codex-local", "sess-1", { revision: 2 }, fx);
+    expect(pinned.ok).toBe(true);
+    expect(seenUrl).toBe("http://127.0.0.1:7373/console/v1/sessions/codex-local/sess-1?revision=2");
+    const stale = await readSession("codex-local", "sess-1", { revision: 1 }, fx);
+    expect(stale).toMatchObject({ ok: false, detail: expect.stringContaining("stored revision") });
     expect(seenAuth).toBe("Bearer rsi_con_handoff_secret_123");
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -374,6 +379,13 @@ describe("uep-rsi session read CLI", () => {
     expect(parsed.untrusted).toBe(true);
     expect(parsed.items.length).toBe(1);
     expect(cliJson.getOut()).not.toContain("rsi_con_cli_secret");
+
+    const invalidRevision = makeCli();
+    await invalidRevision.program.parseAsync(
+      ["session", "read", "src-1", "sess-1", "--revision", "0"], { from: "user" },
+    );
+    expect(invalidRevision.getCode()).toBe(2);
+    expect(invalidRevision.getErr()).toContain("--revision");
 
     const cliBadInt = makeCli();
     await cliBadInt.program.parseAsync(

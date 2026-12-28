@@ -37,7 +37,15 @@ export interface SessionItem {
   metadata_sha256?: string;
   on_demand?: boolean;
 }
+export interface SessionRef extends SessionItem {
+  stored_revision: number;
+  turn: number;
+  // Only explicit per-experiment edits override the task read from the snapshot.
+  edits?: { statement?: string; rubric?: string };
+}
 export interface ImportedSession extends SessionItem {
+  turn?: number;
+  edits?: SessionRef['edits'];
   statement: string;
   rubric: string;
 }
@@ -65,8 +73,21 @@ export interface Overview {
 export interface Draft {
   source?: Source;
   catalog?: SkillCatalog;
-  sessionIndex?: { items: SessionItem[]; next: number | null };
+  sessionIndex?: { items: SessionItem[]; next: number | null; stored?: boolean };
   imported?: ImportedSession[];
+  restoreSessions?: SessionRef[];
+  reservedExpId?: string;
+  restoredBenchmarkId?: string;
+  selectedTurns?: Record<string, number>;
+  useExistingBank?: boolean;
+  mode?: 'evolve' | 'observe' | 'comparison';
+  concurrency?: string;
+  candidate?: string;
+  bankEditor?: {
+    title: string;
+    diagnostic: Array<{ statement: string; rubric: string }>;
+    holdout: Array<{ statement: string; rubric: string }>;
+  };
   selectedSessions?: SessionItem[];
   improvementGoal?: string;
   pendingBenchmarkId?: string;

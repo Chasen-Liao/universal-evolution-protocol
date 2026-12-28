@@ -267,6 +267,15 @@ describe("UEP Workbench L3 bridge", () => {
       method: "POST",
     });
 
+    const snapshot = await main.handle(req({
+      method: "GET",
+      path: "/workbench/sessions/src-1/sess-1",
+      query: { revision: "2", unrelated: "ignore" },
+    }));
+    expect(snapshot.body).toEqual({
+      url: "http://127.0.0.1:7373/console/v1/sessions/src-1/sess-1?revision=2",
+      method: "GET",
+    });
     const materializeRes = await main.handle(req({
       method: "POST",
       path: "/workbench/sessions/materialize",
@@ -1678,6 +1687,10 @@ it('keeps local concurrency separate from repeats and attaches only the reviewed
   await request('client-A','sessions/source/one');
   const input = {source_id:'source',seed_session_ids:['one'],runs_per_case:3};
   await request('client-A','verifications',input);
+  const pinned = { ...input, seed_previews: [{ session_id:'one', digest }] };
+  const changed = { ...input, seed_previews: [{ session_id:'one', digest: 'c'.repeat(64) + ':' + 'b'.repeat(64) }] };
+  expect((await request('client-A','verifications',changed)).status).toBe(409);
+  expect((await request('client-B','verifications',pinned)).status).toBe(409);
   await request('client-B','verifications',{...input,concurrency:1});
   expect(calls).toEqual([{...input,concurrency:4,seed_previews:[{session_id:'one',digest}]},{...input,concurrency:1}]);
 });
