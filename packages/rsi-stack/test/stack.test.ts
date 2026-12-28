@@ -9,6 +9,7 @@ import { Command } from "commander";
 import { projectServiceProof } from "@prismshadow/rsi-adapter";
 import { assertOwnerOnly, harborProfileRevision } from "@prismshadow/rsi-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import pkg from "../package.json" with { type: "json" };
 import { registerRsiStackCommands } from "../src/cli.js";
 import {
   realEffects,
@@ -1131,6 +1132,30 @@ describe("rsiStatus", () => {
     expect(status.handoff.valid).toBe(true);
     expect(status.active_skills).toBe(1);
     expect(status.session_count).toBe(3);
+    expect(status.l3).not.toHaveProperty("version");
+    expect(status.l2).not.toHaveProperty("version");
+  });
+
+  it("reads the running builds from the existing probes without trusting malformed versions", async () => {
+    const { opts, inner } = handoffFixture(root);
+    const fetch = vi.fn<typeof inner.fetch>(async (url, init) => {
+      const response = await inner.fetch(url, init);
+      if (String(url).endsWith("/healthz")) {
+        response.headers.set("X-UEP-Service-Version", String(url).includes(":7373/") ? "0.4.2" : "0.4.1");
+      }
+      return response;
+    });
+    const status = await rsiStatus(opts, { ...inner, fetch });
+    expect(status.l3.version).toBe("0.4.2");
+    expect(status.l2.version).toBe("0.4.1");
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/healthz"))).toHaveLength(2);
+    const invalid = await rsiStatus(opts, { ...inner, fetch: async (input, init) => {
+      const response = await inner.fetch(input, init);
+      response.headers.set("X-UEP-Service-Version", "unexpected response");
+      return response;
+    } });
+    expect(invalid.l3).not.toHaveProperty("version");
+    expect(invalid.l2).not.toHaveProperty("version");
   });
 
   it.each([
@@ -1405,6 +1430,8 @@ describe.skipIf(!hasBuiltBins)("rsiUp / rsiStatus / rsiDown real-process roundtr
       const status = await rsiStatus(opts, realEffects);
       expect(status.l3.healthy).toBe(true);
       expect(status.l2.healthy).toBe(true);
+      expect(status.l3.version).toBe(pkg.version);
+      expect(status.l2.version).toBe(pkg.version);
       expect(status.handoff.valid).toBe(true);
       expect(status.active_skills).toBe(1);
 

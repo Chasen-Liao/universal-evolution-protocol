@@ -101,7 +101,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
         onRetry={vi.fn()}
       />,
     );
-    expect(penguinHtml).toContain('让 Penguin 协助排查');
+    expect(penguinHtml).toContain('>发给Penguin帮忙</button>');
     expect(penguinHtml).toContain('已修复，重试');
 
     const browserHtml = renderToStaticMarkup(
@@ -117,7 +117,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
       />,
     );
     expect(browserHtml).toContain('复制排查信息');
-    expect(browserHtml).not.toContain('让 Penguin 协助排查');
+    expect(browserHtml).not.toContain('发给Penguin帮忙');
     expect(browserHtml).toContain('已修复，返回复核');
 
     const crossOriginWin = {
@@ -140,7 +140,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
       />,
     );
     expect(crossHtml).toContain('复制排查信息');
-    expect(crossHtml).not.toContain('让 Penguin 协助排查');
+    expect(crossHtml).not.toContain('发给Penguin帮忙');
 
     // Even when L3 overview is null or agent_id is null, Penguin iframe URL supplies projectId/agentId
     const penguinMountWin = {
@@ -167,7 +167,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
         win={penguinMountWin}
       />,
     );
-    expect(nullOverviewHtml).toContain('让 Penguin 协助排查');
+    expect(nullOverviewHtml).toContain('发给Penguin帮忙');
   });
 
   it('wires AskPenguinHelp across App banner, Panel, SessionLibrary, Engine, and Delivery', () => {
@@ -183,7 +183,7 @@ describe('Step 5: AskPenguinHelp brief sanitization, retry kinds, and integratio
       />,
     );
     expect(appBannerHtml).toContain('ask-penguin-help');
-    expect(appBannerHtml).toContain('让 Penguin 协助排查');
+    expect(appBannerHtml).toContain('发给Penguin帮忙');
 
     const panelHtml = renderToStaticMarkup(
       <Panel

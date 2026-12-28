@@ -10,6 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import pkg from "../package.json" with { type: "json" };
 import { runCli } from "../src/bin.js";
 import { openRsiDatabase } from "../src/db.js";
 import { readServerLock } from "../src/lock.js";
@@ -56,6 +57,7 @@ describe("startRsiServer", () => {
 
       const health = await fetch(`${started.url}/healthz`);
       expect(health.status).toBe(200);
+      expect(health.headers.get("x-uep-service-version")).toBe(pkg.version);
       expect(await health.json()).toEqual({
         ok: true,
         service: "rsi-server",

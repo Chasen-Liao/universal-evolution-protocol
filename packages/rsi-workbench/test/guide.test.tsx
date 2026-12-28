@@ -105,14 +105,14 @@ it('explains UEP as a Target workbench, maps 4 stages to 7 canvas nodes, and sho
   expect(html).toContain('penguin rsi up');
   expect(html).toContain('uep-rsi open --cwd .');
   expect(html).toContain('1–32 条');
-  expect(html).toContain('让 Penguin 提题');
+  expect(html).toContain('让Penguin提取题目');
   expect(html).toContain('导入所选会话');
   expect(html).toContain('核对计划与预算');
   expect(html).toContain('隔离环境');
   expect(html).toContain('不会自动改动原文件');
   expect(html).toContain('退步');
   expect(html).toContain('写回后可回滚');
-  expect(html).toContain('让 Penguin 协助排查');
+  expect(html).toContain('发给Penguin帮忙');
   expect(html).toContain('class="guide-page"');
   expect(html).toContain('返回工作台');
   expect(html).toContain('在画布上查看准备实验');
@@ -157,7 +157,7 @@ it('renders a 6-step spotlight tour targeting live canvas nodes with concise ste
   const mid = renderTour({ stepIndex: 2, overview: overviewOf([codex]) });
   expect(mid).toContain('3 / 6');
   expect(mid).toContain('从历史会话提题');
-  expect(mid).toContain('让 Penguin 提题');
+  expect(mid).toContain('让Penguin提取题目');
   expect(mid).toContain('>上一步<');
   expect(mid).toContain('>下一步<');
 
@@ -267,8 +267,8 @@ it('offers the guide again from the sidebar, compact rail and current-flow docs'
   expect(docs).toContain('启动扫描全局 Skills → 选择 Harness → 连接');
   expect(docs).toContain('OpenCode');
   expect(docs).toContain('Target');
-  expect(docs).toContain('让 Penguin 提题');
-  expect(docs).toContain('让 Penguin 协助排查');
+  expect(docs).toContain('让Penguin提取题目');
+  expect(docs).toContain('发给Penguin帮忙');
   expect(docs).toContain('写回后可回滚');
   expect(docs).not.toContain('勾选至少两条任务不同的会话');
 });

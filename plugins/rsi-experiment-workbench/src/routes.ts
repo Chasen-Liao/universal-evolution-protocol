@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import pkg from "../package.json" with { type: "json" };
 import {
   isImplementedDriverName,
   parseDriverPreference,
@@ -91,9 +92,16 @@ export function sanitizeStackJson(value: unknown): unknown {
 export function createRsiWorkbenchRoutes(stack: RsiWorkbenchStack): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
+  // A saved or remote connection only needs the module running inside Penguin.
+  app.get("/version", (c) => c.json({ plugin_version: pkg.version }));
+
   app.get("/stack/status", async (c) => {
     const status = await stack.status();
-    return c.json(sanitizeStackJson(status));
+    return c.json(sanitizeStackJson({
+      ...status,
+      plugin_version: pkg.version,
+      workbench_notice: stack.workbenchNotice?.(status.l3_url)?.textZh,
+    }));
   });
 
   app.post("/stack/up", async (c) => {

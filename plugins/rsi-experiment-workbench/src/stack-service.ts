@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pkg from "../package.json" with { type: "json" };
 import {
   chooseWorkspace,
   openBrowser,
@@ -85,6 +86,16 @@ export async function isLegacyWorkbench(stack: RsiUpResult, request = fetch): Pr
 export async function checkLocalDesktop(status: RsiStatusResult, fx: Pick<RsiStackEffects, "fetch" | "readTextFile">) {
   if (!status.l3.healthy || !status.l3.pid || !status.handoff.valid ||
       status.l3_url !== `http://127.0.0.1:${status.l3.port}`) return;
+  // A server-only release can leave desktop.js byte-identical. Never infer the
+  // running binary's version from the files that have replaced it on disk.
+  const localAdapter = status.l2.healthy && status.l2.pid && status.l2_url === `http://127.0.0.1:${status.l2.port}`;
+  if ((status.l3.version && status.l3.version !== pkg.version) ||
+      (localAdapter && status.l2.version && status.l2.version !== pkg.version)) {
+    return {
+      text: "The running RSI services differ from the plugin. After experiments finish, restart the local RSI stack in Penguin's UEP settings.",
+      textZh: "本机 RSI 服务版本与已加载的插件不同。请等实验结束后，在 Penguin 的 UEP 设置中停止并重新启动本地 RSI 栈。",
+    };
+  }
   const response = await fx.fetch(`${status.l3_url}/workbench/`, {
     method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500),
   }).catch(() => null);

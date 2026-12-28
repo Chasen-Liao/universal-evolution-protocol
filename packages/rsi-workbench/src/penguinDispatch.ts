@@ -47,6 +47,7 @@ export interface WindowLike {
   frameElement?: DomElementLike | null;
   parent?: {
     location: WindowLocationLike;
+    localStorage?: Pick<Storage, 'getItem'>;
     document?: ParentDocumentLike | null;
     postMessage?: (message: unknown, targetOrigin: string) => void;
     addEventListener?: (type: string, listener: () => void) => void;
@@ -447,7 +448,7 @@ export function shouldUpdateBoundSession(
   );
 }
 
-const WORKBENCH_MOUNT_RE = /^(.*?)\/projects\/([^/]+)\/agents\/([^/]+)\/workbenches\/[^/]+\/ui(?:\/|$)/;
+const WORKBENCH_MOUNT_RE = /^(.*?)\/projects\/([^/]+)\/agents\/([^/]+)\/workbenches\/([^/]+)\/ui(?:\/|$)/;
 
 function safeDecodeSegment(raw: string): string | undefined {
   try {
@@ -458,7 +459,7 @@ function safeDecodeSegment(raw: string): string | undefined {
   }
 }
 
-export function parseWorkbenchMount(pathnameOrHref?: string): WorkbenchMountInfo {
+export function parseWorkbenchMount(pathnameOrHref?: string, workbenchId?: string): WorkbenchMountInfo {
   if (typeof pathnameOrHref !== 'string' || !pathnameOrHref.trim()) return {};
   let pathname = pathnameOrHref.trim();
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(pathname) || pathname.includes('?') || pathname.includes('#')) {
@@ -469,7 +470,7 @@ export function parseWorkbenchMount(pathnameOrHref?: string): WorkbenchMountInfo
     }
   }
   const match = pathname.match(WORKBENCH_MOUNT_RE);
-  if (!match) return {};
+  if (!match || (workbenchId && match[4] !== workbenchId)) return {};
   const rawBase = (match[1] ?? '').replace(/\/+$/, '');
   const projectId = safeDecodeSegment(match[2] ?? '');
   const agentId = safeDecodeSegment(match[3] ?? '');
@@ -523,6 +524,10 @@ export function extractHostContext(
 
 export function navigateHostToSession(sessionId: string, win?: WindowLike | null): boolean {
   if (!isValidTargetSessionId(sessionId)) return false;
+  return navigateHost(`/chat/${encodeURIComponent(sessionId.trim())}`, win);
+}
+
+export function navigateHost(to: `/chat/${string}` | `/agents/${string}`, win?: WindowLike | null): boolean {
   const targetWin =
     win !== undefined ? win : typeof window !== 'undefined' ? (window as unknown as WindowLike) : null;
   if (!targetWin?.parent || targetWin.parent === (targetWin as unknown)) return false;
@@ -531,10 +536,7 @@ export function navigateHostToSession(sessionId: string, win?: WindowLike | null
     const origin = targetWin.location.origin;
     if (!origin || origin === 'null') return false;
     if (targetWin.parent.location.origin !== origin) return false;
-    targetWin.parent.postMessage(
-      { type: 'penguin:navigate', to: `/chat/${encodeURIComponent(sessionId.trim())}` },
-      origin,
-    );
+    targetWin.parent.postMessage({ type: 'penguin:navigate', to }, origin);
     return true;
   } catch {
     return false;

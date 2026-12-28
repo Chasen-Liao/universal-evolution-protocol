@@ -20,6 +20,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import pkg from "../package.json" with { type: "json" };
 import { operations } from "@prismshadow/rsi-protocol/http-v1.json";
 import {
   computeEvaluationId,
@@ -391,6 +392,7 @@ describe("adapter HTTP routes", () => {
     const application = await app();
     const health = await application.request("/healthz");
     expect(health.status).toBe(200);
+    expect(health.headers.get("x-uep-service-version")).toBe(pkg.version);
     expect(await health.json()).toEqual({
       ok: true,
       service: "rsi-adapter",

@@ -562,6 +562,15 @@ body,
   background: var(--tint);
 }
 
+.plugin-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+
+.rail-btn .plugin-update-dot { position: absolute; top: 4px; right: 4px; }
+
 /* Compact Rail */
 #rail {
   width: var(--slim-width);
@@ -2030,6 +2039,16 @@ body,
   font-weight: 600;
   color: var(--sub);
 }
+
+.plugin-updates { font-size: 13px; overflow-wrap: anywhere; }
+.plugin-updates p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--sub); }
+.plugin-details { padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--back); }
+.plugin-details [role="status"] { display: grid; gap: 6px; }
+.plugin-details .between { flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.plugin-details .plugin-warning { color: var(--hot); }
+.plugin-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.plugin-actions p { flex: 1 1 200px; }
+.plugin-actions button { min-height: 32px; }
 
 .modal-docs {
   display: flex;

@@ -187,7 +187,7 @@ export default function AskPenguinHelp(props: AskPenguinHelpProps) {
             disabled={dispatching || namespaceChanged}
             onClick={() => void sendToPenguin()}
           >
-            {dispatching ? '发送中…' : receiptMissing ? '核对后重发' : '让 Penguin 协助排查'}
+            {dispatching ? '发送中…' : receiptMissing ? '核对后重发' : '发给Penguin帮忙'}
           </button>
         ) : (
           <button

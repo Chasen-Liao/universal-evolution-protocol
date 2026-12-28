@@ -31,7 +31,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'prepare',
     title: '准备实验',
     body:
-      '在「优化目标」选择整个 Skill 或其中一节。可从「测试题库」直接选用已有题库。要从会话出题，在「历史会话」复用已导入快照，或先检查敏感信息，勾选 1–32 条来源会话，点「让 Penguin 提题」或「导入所选会话」。核对任务和评分规则后点「生成测试题库」。',
+      '在「优化目标」选择整个 Skill 或其中一节。可从「测试题库」直接选用已有题库。要从会话出题，在「历史会话」复用已导入快照，或先检查敏感信息，勾选 1–32 条来源会话，点「让Penguin提取题目」或「导入所选会话」。核对任务和评分规则后点「生成测试题库」。',
   },
   {
     id: 'evolve',
@@ -43,7 +43,7 @@ export const GUIDE_STEPS: readonly GuideStep[] = [
     id: 'deliver',
     title: '验证与应用',
     body:
-      '在「验证与应用」核对独立测试集得分、退步题和文件差异。确认改进后再写回，写回后可回滚。遇到报错时，可在 Penguin 中点「让 Penguin 协助排查」，或在浏览器里复制排查信息。',
+      '在「验证与应用」核对独立测试集得分、退步题和文件差异。确认改进后再写回，写回后可回滚。遇到报错时，可在 Penguin 中点「发给Penguin帮忙」，或在浏览器里复制排查信息。',
   },
 ];
 
@@ -280,7 +280,7 @@ export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   {
     id: 'sessions', stage: 'prepare', placement: 'bottom',
     title: '从历史会话提题',
-    body: '可复用「已导入」的快照，或勾选 1–32 条来源会话，点「让 Penguin 提题」或手动导入。已有题库可跳到下一步。',
+    body: '可复用「已导入」的快照，或勾选 1–32 条来源会话，点「让Penguin提取题目」或手动导入。已有题库可跳到下一步。',
   },
   {
     id: 'bench', stage: 'prepare', placement: 'bottom',

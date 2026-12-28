@@ -2,6 +2,7 @@
  * The adapter's HTTP surface: `/healthz` and `/v1/*`. No CORS, no cookies.
  */
 import { Hono } from "hono";
+import pkg from "../../package.json" with { type: "json" };
 import { projectServiceProof } from "@prismshadow/rsi-protocol";
 import { errorResponse, HttpRefusal, refuse } from "./edge.js";
 import {
@@ -19,6 +20,7 @@ export function createAdapterApp(options: AdapterAppOptions): Hono {
     return errorResponse(c, err);
   });
   app.get("/healthz", async (c) => {
+    c.header("X-UEP-Service-Version", pkg.version);
     const resolved = await resolveBoundRouteBinding(options, c.req.header("authorization"));
     const activeDriver = resolved?.binding.driver ?? options.driver;
     const instanceKey = options.projectInstance ?? process.env.RSI_LOCAL_PROJECT_INSTANCE;

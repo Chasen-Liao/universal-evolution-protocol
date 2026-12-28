@@ -218,6 +218,7 @@ function ContextMenu({
 }
 
 export interface CompactRailProps {
+  pluginUpdate?: boolean;
   workspace: WorkspaceState;
   activeId: string;
   overview: Overview;
@@ -228,6 +229,7 @@ export interface CompactRailProps {
 }
 
 export function CompactRail({
+  pluginUpdate,
   workspace,
   activeId,
   overview,
@@ -380,11 +382,12 @@ export function CompactRail({
         <button
           type="button"
           className="rail-btn"
-          title="显示设置"
-          aria-label="显示设置"
+          title={pluginUpdate ? '设置 · 插件有更新' : '设置'}
+          aria-label={pluginUpdate ? '设置 · 插件有更新' : '设置'}
           onClick={() => onOpenModal('settings')}
         >
           <SvgIcon id="settings" size={15} />
+          {pluginUpdate && <span className="plugin-update-dot" aria-hidden="true" />}
         </button>
       </div>
 
@@ -411,6 +414,7 @@ export function CompactRail({
 }
 
 export interface SideProps {
+  pluginUpdate?: boolean;
   workspace: WorkspaceState;
   activeId: string;
   overview: Overview;
@@ -426,6 +430,7 @@ export interface SideProps {
 }
 
 export function Side({
+  pluginUpdate,
   workspace,
   activeId,
   overview,
@@ -588,6 +593,7 @@ export function Side({
         <button type="button" className="foot-btn" onClick={() => onOpenModal('settings')}>
           <SvgIcon id="settings" size={14} />
           设置
+          {pluginUpdate && <span className="plugin-update-dot" role="img" aria-label="插件有更新" />}
         </button>
       </div>
 
@@ -740,6 +746,7 @@ export function Top({
 }
 
 export interface OverlayProps {
+  pluginUpdates?: ReactElement;
   modal: ModalId;
   workspace: WorkspaceState;
   overview: Overview;
@@ -764,6 +771,7 @@ export interface OverlayProps {
 }
 
 export function Overlay({
+  pluginUpdates,
   modal,
   workspace,
   overview,
@@ -866,7 +874,7 @@ export function Overlay({
             {modal === 'archive' && '已归档画布'}
             {modal === 'history' && '实验记录'}
             {modal === 'connections' && '环境连接概览'}
-            {modal === 'settings' && '显示与主题设置'}
+            {modal === 'settings' && '设置'}
             {modal === 'delete' && '移除画布'}
           </strong>
           <button type="button" className="tool" aria-label="关闭弹窗" onClick={onClose}>
@@ -1109,6 +1117,7 @@ export function Overlay({
 
           {modal === 'settings' && (
             <div className="modal-sections">
+              {pluginUpdates}
               <div className="modal-section">
                 <h4>界面主题</h4>
                 <div className="seg-group">
