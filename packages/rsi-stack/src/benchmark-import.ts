@@ -8,6 +8,8 @@ import {
   BENCHMARK_MANIFEST,
   BenchmarkError,
   checkBenchmarkManifest,
+  extractTopLevelTomlId,
+  sanitizeBenchmarkId,
   isValidBenchmarkId,
   parseBenchmarkManifestToml,
   parseHarborDatasetToml,
@@ -61,17 +63,6 @@ function assertContained(root: string, abs: string): void {
   if (resolvedAbs !== resolvedRoot && !resolvedAbs.startsWith(prefix)) {
     throw new BenchmarkError(400, "invalid_request", "Path escapes the benchmark directory.");
   }
-}
-
-function extractTopLevelTomlId(manifestText: string): string | null {
-  for (const rawLine of manifestText.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, "").trim();
-    if (line === "") continue;
-    if (line.startsWith("[")) break;
-    const m = /^id\s*=\s*"([^"]+)"\s*$/.exec(line);
-    if (m?.[1]) return m[1];
-  }
-  return null;
 }
 
 /** Collects an on-disk official benchmark tree into a console import payload. */
@@ -166,15 +157,6 @@ export async function collectOfficialBenchmarkFiles(
     );
   }
   return payload;
-}
-
-function sanitizeBenchmarkId(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 128);
-  return isValidBenchmarkId(cleaned) ? cleaned : "harbor-benchmark";
 }
 
 function normalizeSelectionSplit(raw: string | undefined): HarborSplitHint | undefined {

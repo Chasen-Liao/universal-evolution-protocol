@@ -27,7 +27,7 @@ export function draftReferences(draft: Draft) {
     backup: target?.backup_ref, path: target?.path,
     content: draft.benchmark?.content_sha256, split: draft.benchmark?.split_digest,
     target: target && { id: target.target_id, scope: target.scope, version: target.version, binding: target.binding_id },
-    bank: draft.benchmark?.benchmark_id,
+    bank: draft.benchmark?.benchmark_id, draftOnly:draft.benchmark?.draft_only || undefined,
     // Only an ID, never plan approval. Do not reuse an unconfirmed evidence grant on reload.
     allocation: draft.evidence?.length ? undefined : draft.reservedExpId,
     independent: draft.useExistingBank,
@@ -124,6 +124,7 @@ export function restoreDraft(refs: unknown, inputs: unknown): Draft {
   }
   if (typeof refs.bank === 'string' && refs.bank) {
     draft.benchmark = { benchmark_id: refs.bank, name: '已选题库', content_sha256: text(refs.content), split_digest: text(refs.split) };
+    if (refs.draftOnly===true) draft.benchmark.draft_only=true;
     if (refs.independent === true) draft.useExistingBank = true;
   }
   if (draft.target && draft.benchmark && typeof refs.allocation === 'string' && refs.allocation) {

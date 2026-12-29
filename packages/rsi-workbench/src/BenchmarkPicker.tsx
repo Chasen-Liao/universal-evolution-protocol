@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Benchmark, Draft, PanelProps } from './contract';
-import { bankSummary, type Bank } from './selection';
+import { githubLink, localSource, previewSource, verifyBank, type BankChoice } from './benchmarkSource';
+import { benchmarkPrompt, boundTarget, contactBoundSession } from './benchmarkAgent';
+import { usePenguinTarget } from './usePenguinTarget';
+import './benchmark-picker.css';
 
 type Group = 'diagnostic' | 'holdout';
 type Item = {case_id: string; question: string; rubric: string};
 type Upload = {benchmark_id: string; name: string} & Record<Group, Item[]>;
-type Preview = {kind:'reuse'; bank: Benchmark} | {kind:'import'; bank: Benchmark; upload: Upload};
 const labels = {diagnostic:'训练集', holdout:'测试集'};
 
 function cases(input: unknown, label: string): Item[] {
@@ -33,28 +35,27 @@ export function parseBenchmark(input: Record<string, unknown>): Upload {
   return {benchmark_id:input.benchmark_id.trim(), name:input.name.trim(), diagnostic, holdout};
 }
 
-async function readGroup(files: File[], group: Group) {
-  if (!files.length) throw new Error(`请选择${labels[group]}目录。`);
-  const rows: unknown[] = [];
-  for (const file of files) {
-    if (!file.name.endsWith('.json')) throw new Error(`${labels[group]}中有不支持的文件 ${file.name}。`);
-    try {
-      const data = JSON.parse(await file.text());
-      rows.push(...(Array.isArray(data) ? data : [data]));
-    } catch { throw new Error(`${labels[group]} ${file.name} 不是有效 JSON。`); }
-  }
-  return rows;
+type Props = PanelProps & {onSave: (draft: Draft) => void};
+type Mode = 'home' | 'github' | 'local' | 'agent';
+
+export default function BenchmarkPicker(p: Props) {
+  return <Picker key={JSON.stringify([p.overview.namespace,p.canvasId])} {...p}/>;
 }
 
-export default function BenchmarkPicker(p: PanelProps & {onSave: (draft: Draft) => void}) {
-  const [files, setFiles] = useState<Record<Group,File[]>>({diagnostic:[], holdout:[]});
-  const [full, select] = useState<File>();
-  const [id, identify] = useState('');
-  const [name, title] = useState('');
-  const [preview, inspect] = useState<Preview>();
+function Picker(p: Props) {
+  const [mode, setMode] = useState<Mode>('home');
+  const [files, setFiles] = useState<File[]>([]);
+  const [link, setLink] = useState('');
+  const [choice, inspect] = useState<BankChoice>();
+  const [prompt, setPrompt] = useState('');
+  const [verified, verify] = useState('');
+  const [sent, setSent] = useState(false);
+  const [notice, notify] = useState('');
   const [busy, pending] = useState(false);
   const [error, fail] = useState('');
   const controller = useRef<AbortController | null>(null);
+  const target = usePenguinTarget({host:p.host ?? 'browser', overview:p.overview, boundSessionId:p.boundSessionId});
+  const sessionId = boundTarget(target);
   useEffect(() => () => controller.current?.abort(), []);
   async function run(task: (signal: AbortSignal) => Promise<void>) {
     if (controller.current) return;
@@ -64,71 +65,102 @@ export default function BenchmarkPicker(p: PanelProps & {onSave: (draft: Draft) 
     catch (err) { if (!ac.signal.aborted) fail(err instanceof Error ? err.message : '请核对原题库后重新检查。'); }
     finally { pending(false); controller.current = null; }
   }
+  function reset(next: Mode) {
+    setMode(next); inspect(undefined); setFiles([]); fail(''); notify(''); setPrompt(''); setSent(false); verify('');
+  }
   function preflight() {
-    inspect(undefined);
     void run(async signal => {
-      const upload = parseBenchmark(full ? JSON.parse(await full.text()) : {
-        benchmark_id:id, name, diagnostic:await readGroup(files.diagnostic,'diagnostic'), holdout:await readGroup(files.holdout,'holdout'),
-      });
+      const source = mode === 'local' ? await localSource(files, signal) : {github_url:githubLink(link)};
+      const result = await previewSource(p.api, source, signal);
       signal.throwIfAborted();
-      const bank = await p.api<Benchmark>('/benchmarks/import', {...upload, preview:true}, signal);
-      signal.throwIfAborted();
-      if (!bank.content_sha256 || !bank.split_digest || bank.benchmark_id !== upload.benchmark_id ||
-          bank.diagnostic !== upload.diagnostic.length || bank.holdout !== upload.holdout.length) throw new Error('题库划分无法核实。');
-      inspect({kind:'import', bank, upload});
+      inspect(result);
     });
   }
   function reuse(summary: Benchmark) {
-    inspect(undefined);
     void run(async signal => {
-      const {benchmark} = await p.api<{benchmark: Bank & Pick<Benchmark,'content_sha256'|'split_digest'>}>(`/benchmarks/${encodeURIComponent(summary.benchmark_id)}`, undefined, signal);
+      const bank = await verifyBank(p.api, {kind:'reuse', bank:summary}, signal);
       signal.throwIfAborted();
-      if (benchmark.benchmark_id !== summary.benchmark_id || (summary.content_sha256 && summary.content_sha256 !== benchmark.content_sha256)) throw new Error('题库版本变化，请刷新后重选。');
-      inspect({kind:'reuse', bank:{...summary, ...bankSummary(benchmark), content_sha256:benchmark.content_sha256, split_digest:benchmark.split_digest ?? summary.split_digest}});
+      inspect({kind:'reuse', bank});
     });
   }
-  function confirm(choice: Preview) {
+  function confirm(selected: BankChoice) {
     void run(async signal => {
-      const {bank} = choice;
-      if (choice.kind === 'import') {
-        const saved = await p.api<Benchmark>('/benchmarks/import', {...choice.upload, preview:false}, signal);
-        signal.throwIfAborted();
-        if (saved.benchmark_id !== bank.benchmark_id || saved.content_sha256 !== bank.content_sha256 || saved.split_digest !== bank.split_digest) throw new Error('导入回执不一致，请核对已导入版本。');
-        p.refresh();
-      }
+      const bank = selected.kind === 'import' ? await verifyBank(p.api, selected, signal) : selected.bank;
+      signal.throwIfAborted();
+      if (selected.kind === 'import') p.refresh();
       p.onSave({...p.draft, benchmark:bank, useExistingBank:true, pendingNoticeBenchmark:undefined, pendingBenchmarkId:undefined});
     });
   }
-  const bank = preview?.bank;
-  const valid = bank && !bank.draft_only && !!bank.diagnostic && !!bank.holdout;
-  return <section className="desktop-tools step-form" aria-busy={busy}>
-    <fieldset disabled={busy} onChange={() => inspect(undefined)}><legend>导入完整题库</legend>
-      <small>单个 JSON 清单，包含 benchmark_id、name、diagnostic 和 holdout。每题含 case_id、question、rubric。不自动划分。</small>
-      <label>选择清单<input type="file" accept=".json" onChange={e => select(e.target.files?.[0])}/></label>
-      <label>选择完整目录<input type="file" {...{webkitdirectory:''}} onChange={e => {
-        const list = Array.from(e.target.files ?? []);
-        if (list.length !== 1 || !list[0]?.name.endsWith('.json')) { select(undefined); fail('完整目录须仅含一个 JSON 清单。多文件请分别导入。'); return; }
-        fail(''); select(list[0]);
-      }}/></label>
-      {full && <p>{full.webkitRelativePath || full.name} <button onClick={() => {select(undefined);inspect(undefined);}}>改用双目录</button></p>}
-    </fieldset>
-    <fieldset disabled={busy || !!full} onChange={() => inspect(undefined)}><legend>分别导入训练集与测试集</legend>
-      <label>题库 ID<input value={id} onChange={e => identify(e.target.value)}/></label><label>名称<input value={name} onChange={e => title(e.target.value)}/></label>
-      {(['diagnostic','holdout'] as const).map(group => <label key={group}>{labels[group]} · {files[group][0]?.webkitRelativePath.split('/')[0]} {files[group].length} 个文件
-        <input type="file" multiple {...{webkitdirectory:''}} onChange={e => {
-          setFiles({...files,[group]:Array.from(e.target.files ?? [])}); e.target.value='';
-        }}/></label>)}
-      <button onClick={() => {inspect(undefined);setFiles({diagnostic:files.holdout,holdout:files.diagnostic});}}>交换目录</button>
-    </fieldset>
-    <button disabled={busy} onClick={preflight}>{error ? '重新检查' : '预检题库'}</button>
-    <strong>复用已有题库</strong>
-    {p.overview.benchmarks.map(b => <button key={b.benchmark_id} disabled={busy || b.draft_only} onClick={() => reuse(b)}>{b.name} · {b.benchmark_id} · 训练 {b.diagnostic} / 测试 {b.holdout} · {b.draft_only ? '仅草稿' : '查看划分'}</button>)}
-    {!p.overview.benchmarks.length && <small>暂无已导入版本</small>}
-    <small>从 Trace 提取（实验性）：{p.draft.materialAllowed ? '仅可作为出题草稿' : '未授权提题素材'}</small>
-    {bank && <div role="status"><strong>{bank.name} · {bank.benchmark_id} · 训练 {bank.diagnostic} / 独立测试 {bank.holdout}</strong>
-      <p>内容 {bank.content_sha256 ?? '未提供'} · 划分 {bank.split_digest ?? '未提供'}</p>
-      <p>{!valid ? '缺少有效划分，不可用于正式实验' : preview.kind === 'import' ? '可导入' : '已导入'} · 可评测与正式实验资格在引擎预检</p></div>}
+  function row(b: Benchmark) {
+    return <button className="bank-row" key={b.benchmark_id} disabled={busy} onClick={() => reuse(b)}>
+      {b.name} · {b.benchmark_id}<small>训练集 {b.diagnostic} / 测试集 {b.holdout}{b.draft_only ? ' · 仅草稿' : b.synthetic_holdout ? ' · 含合成测试集' : ''}</small>
+    </button>;
+  }
+  function choose(input: HTMLInputElement) {
+    setFiles(Array.from(input.files ?? [])); input.value = ''; fail('');
+  }
+  const banks = p.overview.benchmarks;
+  const agent = mode === 'agent';
+  const bank = choice?.bank;
+  return <section className="desktop-tools step-form benchmark-picker" aria-busy={busy}>
+    {choice && bank ? <div role="status">
+      <strong>{bank.name}{choice.kind === 'reuse' && ` · ${bank.benchmark_id} · 训练 ${bank.diagnostic} / 独立测试 ${bank.holdout}`}</strong>
+      {bank.draft_only && <p>仅草稿 · 不能用于实验{choice.kind === 'import' && choice.bank.format === 'harbor' ? '，只保存题面与评分标准。' : '。'}</p>}
+      {bank.synthetic_holdout && <p>含合成测试集</p>}
+      {choice.kind === 'import' && <>
+        <p>{choice.bank.format === 'harbor' ? 'Harbor' : '标准题库'} · 训练集 {bank.diagnostic} / 测试集 {bank.holdout}</p>
+        <p>{agent ? '已用同一链接重新预检，请与 Agent 报告核对。' : '预检完成。'}尚未保存，未验证实际运行。</p>
+      </>}
+      <p>版本 {(choice.kind === 'import' && choice.bank.snapshot_sha || bank.content_sha256)?.slice(0,12)}</p>
+      <details><summary>查看版本详情</summary>
+        {choice.kind === 'import' && choice.bank.snapshot_sha && <p>提交 {choice.bank.snapshot_sha}</p>}
+        <p>内容 {bank.content_sha256}</p><p>划分 {bank.split_digest}</p>
+      </details>
+    </div> : mode === 'home' ? <>
+      <div className="bank-methods"><button disabled={busy} onClick={() => reset('github')}>手动导入</button>
+        <button disabled={busy} onClick={() => reset('agent')}>让 Agent 导入</button></div>
+      {!!banks.length && <><strong>复用已有题库</strong>{banks.slice(0,3).map(row)}
+        {banks.length > 3 && <details><summary>更多题库（{banks.length-3}）</summary>{banks.slice(3).map(row)}</details>}</>}
+    </> : <>
+      {!agent && <div className="bank-methods">
+        <button disabled={busy} aria-pressed={mode === 'github'} onClick={() => reset('github')}>GitHub 链接</button>
+        <button disabled={busy} aria-pressed={mode === 'local'} onClick={() => reset('local')}>本地文件</button>
+      </div>}
+      {mode === 'local' ? <>
+        <label>选择 ZIP 或题库文件<input aria-label="选择文件" type="file" disabled={busy} onChange={e => choose(e.currentTarget)}/></label>
+        <label>选择文件夹<input type="file" multiple {...{webkitdirectory:''}} disabled={busy} onChange={e => choose(e.currentTarget)}/></label>
+        {!!files.length && <p>已选择 {files.length === 1 ? files[0]!.name : `${files.length} 个文件`}</p>}
+        <small>确认后才读取并上传至 UEP 预检。请选择不含凭据的题库，合计不超过 10 MiB。</small>
+      </> : <>
+        <input type="url" aria-label="GitHub 链接" autoComplete="off" placeholder="GitHub 仓库或 Harbor 子目录链接" disabled={busy}
+          value={link} onChange={e => { setLink(e.target.value); reset(mode); }}/>
+        <small>{agent ? '生成 Prompt 不会下载或保存题库。' : '确认后由 UEP 下载并自动识别题库，仅预检，不保存。'}</small>
+      </>}
+      {agent && prompt && <>
+        <textarea readOnly rows={5} aria-label="题库导入 Prompt" value={prompt}/>
+        <button disabled={busy} onClick={() => run(async signal => {
+          if (!navigator.clipboard) throw new Error('请手动复制上方 Prompt。');
+          await navigator.clipboard.writeText(prompt); signal.throwIfAborted(); notify('已复制，尚未导入。');
+        })}>复制 Prompt</button>
+        {sessionId && !sent && (verified === target.key
+          ? <button disabled={busy} onClick={() => run(async signal => {
+            setSent(true); await contactBoundSession(target, signal, prompt); notify('已发送 Prompt，尚未导入。');
+          })}>发送到已验证会话 · {sessionId}</button>
+          : <button disabled={busy} onClick={() => run(async signal => {
+            await contactBoundSession(target, signal); verify(target.key);
+          })}>验证已绑定会话 · {sessionId}</button>)}
+        {notice && <p role="status">{notice}</p>}
+        <small>请在 Penguin 完成只读预检后回来核对。此处不会自动接收结果，核对时会重新下载预检，未经确认不会保存。</small>
+      </>}
+    </>}
     {error && <p role="alert">{error}</p>}
-    <footer><button onClick={() => p.open(null)}>取消</button><button className="primary" disabled={!valid || busy} onClick={() => preview && confirm(preview)}>{preview?.kind === 'reuse' ? '确认使用此版本' : '确认导入并使用'}</button></footer>
+    {busy && <small role="status">处理中…</small>}
+    <footer>
+      <button disabled={busy} onClick={() => p.open(null)}>取消</button>
+      {(mode !== 'home' || choice) && <button disabled={busy} onClick={() => { if (choice) { inspect(undefined); fail(''); } else reset('home'); }}>返回</button>}
+      {choice ? !(choice.kind === 'reuse' && bank?.draft_only) && <button className="primary" disabled={busy} onClick={() => confirm(choice)}>{choice.kind === 'reuse' ? '确认使用此版本' : bank?.draft_only ? '确认保存草稿' : '确认导入并使用'}</button>
+        : agent && !prompt ? <button className="primary" disabled={busy || !link.trim()} onClick={() => run(async () => setPrompt(benchmarkPrompt(link,p.canvasId)))}>生成 Prompt</button>
+        : mode !== 'home' && <button className="primary" disabled={busy || (mode === 'local' ? !files.length : !link.trim())} onClick={preflight}>{agent ? '核对导入结果' : '确认预检'}</button>}
+    </footer>
   </section>;
 }

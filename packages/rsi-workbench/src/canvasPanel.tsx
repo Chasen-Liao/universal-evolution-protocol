@@ -101,7 +101,7 @@ function NodeDialog({
   const discovery = useContext(DiscoveryContext)!;
   const { frame, cancel } = discovery;
   const scanning = !!frame;
-  const compact = !scanning && node!=='bench';
+  const compact = !scanning;
   const closing = useRef(false);
   useLayoutEffect(()=>{
     closing.current=false;

@@ -1378,10 +1378,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (body.format === undefined && !deps.project && ("diagnostic" in body || "holdout" in body)) {
         return c.json(await deps.benchmarks.importGroups(auth.projectId, body, deps.now().toISOString()));
       }
+      const at = deps.now().toISOString();
+      const source = body.format === "workbench_source" ? await deps.benchmarks.prepareWorkbenchSource(body,at) : undefined;
+      if (source && body.preview === true) return c.json(source.preview);
       const summary = await deps.benchmarks.importBenchmark(
         auth.projectId,
-        body,
-        deps.now().toISOString(),
+        source?.payload ?? body,
+        at,
         repo.hasExperimentsForBenchmark.bind(repo),
       );
       recordAudit(repo, deps.now, {

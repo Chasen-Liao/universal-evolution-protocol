@@ -424,7 +424,9 @@ function syncDraftWithOverview(draft: Draft, overview: Overview, exp?: Experimen
   const benchmarkId = exp?.benchmark_id ?? next.benchmark?.benchmark_id;
   if (benchmarkId) {
     const freshBench = overview.benchmarks.find((b) => b.benchmark_id === benchmarkId);
-    if (freshBench) next.benchmark = { ...next.benchmark, ...freshBench };
+    if (freshBench) next.benchmark = { ...next.benchmark, ...freshBench,
+      ...(next.benchmark?.draft_only && next.benchmark.content_sha256===freshBench.content_sha256 ? {draft_only:true}:{}),
+    };
     else if (exp?.benchmark_id && next.benchmark?.benchmark_id !== benchmarkId) {
       next.benchmark = { benchmark_id: benchmarkId, name: '本轮题库' };
     }
@@ -878,7 +880,7 @@ export function computeNodeContent(
         ? '本轮未使用历史会话' : imported?.length || restoreSessions?.length ? `已选 ${imported?.length ?? restoreSessions?.length} 条会话`
         : canvas.draft.sessionIndex ? `已读取 ${canvas.draft.sessionIndex.items.length} 条会话` : src ? `来源 · ${driverName(src)}` : '查看会话', action: '查看会话'};
     case 'bench':
-      return {title: '⑤ 选择测试题库', detail: benchmark?.draft_only ? (benchmark.origin_counts?.real === 1 && benchmark.diagnostic === 1 && benchmark.holdout === 0 ? '草稿 · 仅有 1 道真实题' : '草稿 · 待补充测试集') : benchmark?.synthetic_holdout ? '含合成测试集' : !hasSavedSessions(canvas.draft) && !exp ? '等待确认历史会话' : benchmark
+      return {title: '⑤ 选择测试题库', detail: benchmark?.draft_only && benchmark.holdout ? `草稿 · 训练 ${benchmark.diagnostic} / 测试 ${benchmark.holdout} · 未核验运行` : benchmark?.draft_only ? (benchmark.origin_counts?.real === 1 && benchmark.diagnostic === 1 && benchmark.holdout === 0 ? '草稿 · 仅有 1 道真实题' : '草稿 · 待补充测试集') : benchmark?.synthetic_holdout ? '含合成测试集' : !hasSavedSessions(canvas.draft) && !exp ? '等待确认历史会话' : benchmark
         ? `${benchmark.name} · 训练 ${benchmark.diagnostic ?? '—'} / 测试 ${benchmark.holdout ?? '—'}` : '导入或复用已有题库', action: '导入 Benchmark'};
     case 'engine': {
       const round = canvas.round;

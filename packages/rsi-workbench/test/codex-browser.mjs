@@ -25,8 +25,9 @@ function fixture() {
   const gate_policy = 'holdout_mean_gt_3pp_v1';
   if (history) {
     delete source.pending_connection;
-    session.scopes.push('skills:deploy_approved');
+    session.scopes.push('skills:deploy_approved','skills:rollback');
     Object.assign(experiment, {status:'awaiting_deploy',gate_policy,rounds:[{round:1,candidate_hash:'hash',gate_status:'approved'}]});
+    if(history.rolledBack) experiment.status='rolled_back';
     overview.experiments.push(experiment);
     Object.assign(receipt,{read_only:true,canvas_id:history.canvas_id,status:'completed',run_id:'run'});
     delete receipt.prompt;
@@ -43,6 +44,24 @@ function fixture() {
     if (path === '/canvas/overview') return json(overview);
     if (path === '/sources/demo/connect') { delete source.pending_connection; return json({ok:true}); }
     if (path === '/sources/demo/health') return json({ok:true,info:{harness_version:'0.1',capabilities:{skills:{pull:true}}}});
+    if (history && path.endsWith('/deploy')) {
+      const version={binding_id:'office',digest:'a1b2c3d4e5f6',generation:2};
+      const write_receipt={binding_id:'office',restore_ref:'trst_fixture',applied_version:version,
+        previous_version:{binding_id:'office',digest:'digest',generation:1}};
+      experiment.status='deployed';
+      experiment.target_replica={...target,current_version:version};
+      Object.assign(experiment.rounds[0],{status:'deployed',deployed:{request_id:body.request_id},write_receipt});
+      return json({write_receipt,push:{}});
+    }
+    if(history && path==='/sources/demo/targets/rollback') {
+      experiment.status='rolled_back';experiment.rounds[0].status='rolled_back';
+      sessionStorage.setItem('fixture-history',JSON.stringify({...history,rolledBack:true}));
+      return json({rolled_back:true});
+    }
+    if(history && path==='/sources/demo/targets/preview') {
+      await new Promise(resolve=>setTimeout(resolve,180));
+      return json({target:{...target,version:innerWidth===1400?'other:3':'a1b2c3d4e5f6:2'}});
+    }
     if (path === '/sources/demo/targets/preview') return json(body.target_id ? {target:{...target,markdown:'# Demo',files:['SKILL.md']}} : {targets:[target]});
     if (path === '/sources/demo/targets/import' && body.backup) return json({target:{...target,backup_ref:'ref'}});
     if (path.startsWith('/sessions?source_id=demo&')) return json({sessions:[row],total:1});
@@ -67,6 +86,7 @@ function fixture() {
       const diagnostic = {...group,comparisons:[{...pair,mean_delta:50,baseline:{...baseline,mean:50,all_perfect_rate:0},
         candidate:{...candidate,mean:100,all_perfect_rate:1}}]};
       return json({exp_id:'exp',round:1,run_id:'run',plan_id:'plan',seq:10,status:'completed',gate_policy,gate:'approved',
+        applied:experiment.status==='deployed',rolled_back:experiment.status==='rolled_back',
         mode:'evolve',proof_issued:true,proof_valid:history.valid,can_apply:history.valid,selected_attempt:1,
         runs_per_case:2,completed:16,max_trials:20,trial_progress:{...trial_progress,scored:16,planned:16,max_trials:20},
         before:'# Demo',candidate:'# Better',statistics:{diagnostic,holdout:group}});
@@ -244,6 +264,16 @@ async function exercise(cdp,width,height,withTrace) {
       }
     }
   await button('返回画布'); await idle(); await card('bench');
+  await button('让 Agent 导入');
+  await clickButton('input[aria-label="GitHub 链接"]','公开链接');
+  await send('Input.insertText',{text:'https://github.com/fixture/tasks/tree/main/demo'});
+  await button('生成 Prompt');
+  await waitFor(`document.querySelector('textarea[aria-label="题库导入 Prompt"]')?.value.includes('fixture/tasks/tree/main/demo')`,'Agent 只读提示');
+  assert.doesNotMatch(await evaluate('document.querySelector(".benchmark-picker").innerText'),/发送到已验证会话|END-OF-DEMO/);
+  await button('复制 Prompt');
+  await waitFor(`document.querySelector('.benchmark-picker [role=status]')?.innerText.includes('复制')`,'复制反馈');
+  assert.deepEqual(await calls('/benchmarks/import'),[]);
+  await button('返回');
   await clickButton('.step-form > strong + button','reuse existing version');
   await controlPoint('.step-form footer .primary','confirm benchmark','确认使用此版本');
   await button('取消');
@@ -278,7 +308,7 @@ async function exercise(cdp,width,height,withTrace) {
   const [meter,engine,delivery] = await evaluate(`['.canvas-scoring','#board [data-node=engine]','#board [data-node=delivery]'].map(s=>document.querySelector(s).getBoundingClientRect().toJSON())`);
   assert.ok(meter.top >= engine.bottom && meter.width>0,`scoring strip top ${meter.top} overlaps engine bottom ${engine.bottom}, width ${meter.width}`);
   assert.ok(meter.right <= delivery.left || meter.bottom <= delivery.top,'scoring strip overlaps delivery');
-  if (width === 1414) {
+  {
     for (const valid of [false,true]) {
       const start = await evaluate('performance.timeOrigin');
       await evaluate(`window.fixtureState.finish(${valid})`);
@@ -299,9 +329,44 @@ async function exercise(cdp,width,height,withTrace) {
     await button('应用到目标（需确认）');
     await controlPoint('.rsi-confirm-dialog__footer button','review only','确认写回 Skill');
     await clickButton('.rsi-confirm-dialog__footer [data-cancel]','cancel write');
-    await button('保留原版');
-    await waitFor(`document.body.innerText.includes('已保留原版')`, 'retained without writing');
     assert.deepEqual(await calls('/deploy'),[]);
+    if (width===420) {
+      await button('保留原版');
+      await waitFor(`document.body.innerText.includes('已保留原版')`, 'retained without writing');
+      assert.deepEqual(await calls('/deploy'),[]);
+    } else {
+      await button('应用到目标（需确认）');
+      const submit=()=>clickButton('.rsi-confirm-dialog__footer button','模拟确认写回','确认写回 Skill');
+      if(width===1400) {
+        await submit();
+        await waitFor(`document.body.innerText.includes('实时目标与回执不一致')`,'回读冲突');
+        assert.equal(await evaluate('!!document.querySelector(".step-transfer,.step-receipt,#board")'),false);
+      } else {
+        const frames=await record(cdp,`${width}-return`,submit,f=>f.phase==='arrived');
+        assert.ok(frames.some(f=>f.phase==='verified' && f.readback?.includes('回读成功')));
+        assert.ok(frames.every(f=>!f.scan));
+        assert.ok(new Set(frames.filter(f=>f.phase==='flight').map(f=>f.packet)).size>2);
+        assert.equal((await calls('/targets/preview')).length,1);
+        assert.equal((await calls('/connect')).length,0);
+        await waitFor(`document.querySelector('#board [data-node=adapter]')?.innerText.includes('a1b2c3d4:2')`,'②版本');
+        await detail('delivery');
+        await waitFor(`document.body.innerText.includes('trst_fixture')`,'回执摘要');
+        assert.doesNotMatch(await evaluate('document.body.innerText'),/·\s*·\s*trst_fixture/);
+        await button('回滚到上一版本');
+        await clickButton('.rsi-confirm-dialog__footer button','模拟回滚','确认回滚');
+        await waitFor(`document.body.innerText.includes('已回滚到写回前版本')`,'回滚回执');
+        assert.doesNotMatch(await evaluate('document.body.innerText'),/另一标签页已修改/);
+        assert.equal((await calls('/rollback')).length,1);
+        await button('返回画布');await idle();
+        assert.equal(await evaluate('!!document.querySelector(".step-transfer")'),false);
+        assert.equal((await calls('/deploy')).length,1);
+        const start=await evaluate('performance.timeOrigin');
+        await send('Page.reload');
+        await waitFor(`performance.timeOrigin!==${start} && !!document.querySelector('#board [data-node=adapter]')`,'回滚重开');
+        assert.doesNotMatch(await evaluate('document.querySelector("#board [data-node=adapter]").innerText'),/已写回|a1b2c3d4/);
+        assert.deepEqual(await calls('/deploy'),[]);
+      }
+    }
   }
   assert.deepEqual(cdp.pageErrors,[]);
 }

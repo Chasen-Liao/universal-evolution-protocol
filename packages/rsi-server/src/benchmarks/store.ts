@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { inspectWorkbenchSource } from "./workbench-source.js";
 import {
   convertPr48BenchmarkToOfficial,
   type BenchmarkFileInput,
@@ -258,6 +259,27 @@ export class BenchmarkStore {
     if (body.preview !== false) return summary;
     await this.importBenchmark(projectId, { ...payload, split }, at, () => true, true);
     return summary;
+  }
+
+  async prepareWorkbenchSource(body: Record<string,unknown>, now: string) {
+    const { benchmarkId, name, status, format, case_ids, decoded, splits, snapshot_sha } = await inspectWorkbenchSource(body,now);
+    const checked = splits.map(split => validateSplit(split,case_ids,true));
+    const { diagnostic, holdout } = checked[0] ?? defaultSplit(case_ids,now);
+    const split = { diagnostic,holdout };
+    if (checked.some(partition => JSON.stringify(partition) !== JSON.stringify(split))) {
+      throw new BenchmarkError(400, "invalid_request", "训练集和测试集的划分冲突。");
+    }
+    const split_digest = createHash("sha256").update(JSON.stringify(split)).digest("hex");
+    const content_sha256 = computeBenchmarkContentSha256(decoded);
+    const preview = { benchmark_id:benchmarkId, name, status, format, case_ids, split, content_sha256, split_digest,
+      diagnostic:diagnostic.length, holdout:holdout.length, runtime_verified:false,
+      ...(snapshot_sha ? {snapshot_sha} : {}) };
+    if (body.preview === false && (body.expected_content_sha256 !== content_sha256 || body.expected_split_digest !== split_digest)) {
+      throw new BenchmarkError(409, "benchmark_changed", "题库或划分已变化，请重新预检。");
+    }
+    const payload: OfficialBenchmarkImportPayload = { format:"official", benchmark_id:benchmarkId, split,
+      files:decoded.map(({rel_path,bytes}) => ({rel_path,encoding:"base64",content:bytes.toString("base64")})) };
+    return {preview,payload};
   }
 
   async importBenchmark(

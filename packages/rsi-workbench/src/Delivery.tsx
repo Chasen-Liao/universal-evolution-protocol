@@ -451,20 +451,21 @@ function RoundDelivery(props: PanelProps) {
     setPendingDeploy({ ...state, phase: 'submitting', message: null });
     props.setDraft(current => ({...current, write:{expId:state.expId,round:state.round,candidateHash:state.candidateHash,requestId:state.requestId}}));
     try {
-      await deployRound(api, state.expId, state.round, {
+      const response=await deployRound(api, state.expId, state.round, {
         candidate_hash: state.candidateHash,
         rollout_stage: 'full',
         request_id: state.requestId,
       });
       if (!mounted.current) return;
       setPendingDeploy({...state,phase:'uncertain',message:'正在核对写入结果…'});
-      await handleReconcileDeploy(true);
+      const receipt=response?.write_receipt;
+      await handleReconcileDeploy(response?.push?.already_applied ? undefined : receipt);
     } catch (err) {
       if (mounted.current) setPendingDeploy({ ...state, ...writeFailure('写回', err) });
     } finally { submitting.current=false; }
   };
 
-  const handleReconcileDeploy = async (fresh=false) => {
+  const handleReconcileDeploy = async (fresh?:Awaited<ReturnType<typeof deployRound>>['write_receipt']) => {
     if (!pendingDeploy || loading || checking) return;
     const seq = fetchSeqRef.current;
     setChecking(true);
@@ -489,7 +490,11 @@ function RoundDelivery(props: PanelProps) {
           props.setDraft(current => current.write?.requestId===pendingDeploy.requestId && current.write.round===activeRound &&
             current.write.expId===pendingDeploy.expId && current.write.candidateHash===pendingDeploy.candidateHash
             ? {...current,write:{...current.write,verifiedVersion}} : current);
-          if (fresh && !activeWrite?.verifiedVersion && snap.detail.current_round===activeRound) {
+          const applied=findRoundSummary(snap.detail,activeRound);
+          if (fresh?.applied_version && !activeWrite && snap.detail.current_round===activeRound &&
+              applied?.deployed?.request_id===pendingDeploy.requestId && applied.write_receipt?.restore_ref===fresh.restore_ref &&
+              fresh.applied_version.binding_id===version.binding_id && fresh.applied_version.digest===version.digest &&
+              fresh.applied_version.generation===version.generation) {
             props.onReadback?.(`Skill 写回并回读成功 · ${version.digest.slice(0,8)}:${version.generation}`,verifiedVersion);
           }
         } else clearWrite();

@@ -109,7 +109,7 @@ function Steps(p: PanelProps) {
       {!experiment && !!rows.length && draft.materialAllowed && <SessionLibrary {...p} reviewOnly/>}
       {!!rows.length && <p>提题素材 {draft.materialAllowed ? '已授权' : '未授权'} · 训练证据 {draft.evidence?.length ?? 0} 条</p>}</>}
     {node === 'bench' && <><p>{benchmark?.name} · {benchmark?.benchmark_id} · 训练 {benchmark?.diagnostic} / 独立测试 {benchmark?.holdout}</p>
-      <p>内容 {benchmark?.content_sha256} · 划分 {benchmark?.split_digest}</p><p>下一步在自进化引擎核对计划。</p></>}
+      <p>内容 {benchmark?.content_sha256} · 划分 {benchmark?.split_digest}</p><p>{benchmark?.draft_only?'已保存草稿，尚未验证运行。请更改为可用版本后再启动。':'下一步在自进化引擎核对计划。'}</p></>}
     <footer>{!experiment && <button onClick={() => { edit(true); select(undefined); show(undefined); }}>更改</button>}
       <button className="primary" onClick={() => open(null)}>返回画布</button></footer>
   </section>;
