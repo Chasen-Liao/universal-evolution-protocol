@@ -293,6 +293,8 @@ function optimizerSummary(optimizer?: OptimizerBinding, runtime?: ProofRuntime) 
 }
 
 export interface ExperimentState {
+  canvas_id?: string;
+  target_version?: string;
   initial_scoped_binding?: BindingVersion;
   project?: ProjectPlan;
   /** Console plans are separately confirmed for each round. They have no local directory grant. */
@@ -1369,6 +1371,9 @@ export class ExperimentEngine {
   async createExperiment(
     auth: ConsoleAuthContext,
     body: {
+      canvas_id?: string;
+      target_version?: string;
+      benchmark_digest?: string;
       source_id: string;
       benchmark_id: string;
       skill_name?: string;
@@ -1501,7 +1506,17 @@ export class ExperimentEngine {
       }
     }
 
-    const expId = project ? "exp_p_" + project.id : `exp_${randomBytes(10).toString("base64url")}`;
+    // Two tabs can submit the same confirmed canvas before either receives an experiment ID.
+    // Only normalized, server-checked fields participate. Other API clients keep random IDs.
+    if (body.benchmark_digest && body.benchmark_digest !== benchmark.content_sha256) {
+      throw new ConsoleError(409, "benchmark_changed", "题库版本已变化，请重新确认题库。");
+    }
+    const binding = body.canvas_id && !project ? createHash("sha256").update(JSON.stringify([
+      auth.projectId, source.sourceId, source.agentId, body.canvas_id, identity, body.target_version,
+      benchmark.benchmark_id, benchmark.content_sha256, seedPreviews, body.verification_mode, gatePolicy,
+      evalEnv, runtime, algorithm, optimizer?.version, runsPerCase, concurrency, seededSkillBundle?.content_sha256,
+    ])).digest("base64url").slice(0, 24) : undefined;
+    const expId = project ? "exp_p_" + project.id : binding ? "exp_w_" + binding : `exp_${randomBytes(10).toString("base64url")}`;
     if (project && (project.benchmarkDigest !== benchmark.content_sha256 ||
       project.limit !== trialBudget(project.split, runsPerCase, !!project.recovery).max_trials ||
       JSON.stringify(project.split.diagnostic) !== JSON.stringify(benchmark.split.diagnostic) ||
@@ -1516,6 +1531,7 @@ export class ExperimentEngine {
     }
     const state: ExperimentState = {
       algorithm,
+      ...(binding ? { canvas_id: body.canvas_id, target_version: body.target_version } : {}),
       ...(optimizer ? { algorithm_version: optimizer.version, requested_algorithm: project?.requestedAlgorithm ?? requested } : {}),
       ...(concurrency !== undefined ? { concurrency } : {}),
       ...(initialBinding ? { initial_scoped_binding: initialBinding } : {}),
@@ -1579,9 +1595,13 @@ export class ExperimentEngine {
         benchmarkId: benchmark.benchmark_id, createdAt: nowIso,
       }];
     });
-    const saved = pins.length
+    const saved = pins.length || binding
       ? this.deps.repo.createExperimentWithPins(row, pins)
       : this.deps.repo.upsertExperiment(row);
+    if (!saved && binding && this.deps.repo.getExperiment(expId)) {
+      const existing = await this.getExperimentOverview(auth, expId);
+      return { ...existing.overview, etag: existing.etag };
+    }
     if (!saved) conflict();
     await this.deps.benchmarks.writeExperimentSidecar(
       saved.projectId,
@@ -2035,7 +2055,10 @@ export class ExperimentEngine {
       const now = this.deps.now();
       if (action === "create") {
         if (typeof input.canvas_id !== "string" || Object.keys(input).some(k => !["canvas_id", "plan_id", "concurrency"].includes(k))) conflict();
+        if (state.canvas_id && state.canvas_id !== input.canvas_id) conflict();
         const preview = await this.previewVerification(auth, expId, round, { concurrency: input.concurrency });
+        const { digest, generation } = preview.target.version;
+        if (round === 1 && state.target_version && state.target_version !== `${digest}:${generation}`) conflict();
         if (preview.plan_id !== input.plan_id) conflict();
         if (prior && prior.status !== "revoked" && Date.parse(prior.expires_at) > now.getTime()) {
           if (prior.plan_id !== preview.plan_id || prior.canvas_id !== input.canvas_id) conflict();

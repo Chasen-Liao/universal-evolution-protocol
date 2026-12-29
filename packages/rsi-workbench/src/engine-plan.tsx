@@ -74,6 +74,7 @@ export async function runPlanVerification(opts: {
   draft: Draft;
   existingExpId?: string;
   models?: { teacher_model: string; student_model: string };
+  canvasId?: string;
   round: number;
   mode: VerificationMode;
   runsPerCase: number;
@@ -112,6 +113,11 @@ export async function runPlanVerification(opts: {
       }
     }
     const body: Record<string, unknown> = {
+      ...(mode === 'evolve' && opts.canvasId ? {
+        canvas_id: opts.canvasId,
+        target_version: draft.target.version,
+        benchmark_digest: draft.benchmark.content_sha256,
+      } : {}),
       source_id: draft.source.source_id,
       benchmark_id: draft.benchmark.benchmark_id,
       target_id: draft.target.target_id,
@@ -490,6 +496,7 @@ export default function EnginePlan(props: EnginePlanProps) {
       api,
       draft,
       existingExpId,
+      canvasId: props.canvasId,
       ...(teacher && student ? { models: { teacher_model: teacher, student_model: student } } : {}),
       round,
       mode,

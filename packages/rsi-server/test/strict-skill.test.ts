@@ -218,20 +218,28 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
       ],
     });
     expect(imported.status).toBe(201);
-    const created = await request(managed ? "verifications" : "experiments", {
+    const allocation = {
+      ...(mode === "mean" ? { canvas_id: "canvas1", target_version: digest + ":7" } : {}),
       ...(managed ? { verification_mode: comparison ? "comparison" : mode === "observe" ? "observe" : "evolve" } : {}),
       ...(section ? { target_id, operation: mode === "section_mismatch" ? "bind_artifact" : "replace_text" } : {}),
       source_id, benchmark_id, skill_name: binding_id,
       ...(mode === "pareto" ? { gate_policy: "pareto" } : {}),
       ...(meanGate ? { gate_policy: "holdout_mean_gt_3pp_v1" } : {}),
       eval_environment: mode === "mirror" ? "platform_mirror" : "target_harness",
-    });
+    };
+    const create = () => request(managed ? "verifications" : "experiments", allocation);
+    const [created, concurrent] = await Promise.all([create(), mode === "mean" ? create() : undefined]);
     if (mode === "section_mismatch") {
       expect(created.status).toBe(409);
       return;
     }
     expect(created.status).toBe(201);
     const { experiment } = await created.json() as { experiment: { exp_id: string } };
+    if (concurrent) {
+      expect(concurrent.status).toBe(201);
+      expect(await concurrent.json()).toMatchObject({ experiment: { exp_id: experiment.exp_id } });
+      expect((await request("verifications", { ...allocation, benchmark_digest: "f".repeat(64) })).status).toBe(409);
+    }
     const path = "experiments/" + experiment.exp_id;
     const roundPath = path + "/rounds/1/";
     if (managed) {
@@ -260,6 +268,11 @@ it.each(["mean_repair", "mean_repair_missing", "mean_repair_error", "mean_repair
         const generated = await request(root, { plan_id, canvas_id: "canvas1" });
         expect(generated.status, await generated.clone().text()).toBe(200);
         const h = await generated.json() as { handoff_id: string; prompt: string; status: string };
+        if (mode === "mean") {
+          expect(await (await create()).json()).toMatchObject({ experiment: { exp_id: experiment.exp_id } });
+          expect(await (await request(root, { plan_id, canvas_id: "canvas1" })).json()).toMatchObject({ handoff_id: h.handoff_id });
+          expect((await request(root, { plan_id, canvas_id: "other" })).status).toBe(409);
+        }
         expect(h.status).toBe("pending");
         expect(h.prompt).not.toContain(content);
         expect(h.prompt).not.toContain(secret);

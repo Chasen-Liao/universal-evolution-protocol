@@ -1589,6 +1589,10 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
         ? requireEnum(body, "verification_mode", ["evolve", "observe", "comparison"] as const, fail) : undefined;
+      const canvas = body.canvas_id === undefined ? undefined : requireString(body, "canvas_id", fail, 160);
+      if (canvas && (verification_mode !== "evolve" || !/^[\w.:-]+$/.test(canvas))) {
+        fail(400, "invalid_request", "A canvas binding requires an evolution plan.");
+      }
       if (body.student_model !== undefined || body.teacher_model !== undefined) {
         const runtime = deps.experiments.runtimeProfile();
         if (!runtime || body.student_model !== runtime.model_id || body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id)) {
@@ -1596,6 +1600,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
         }
       }
       const created = await deps.experiments.createExperiment(auth, {
+        ...(canvas ? { canvas_id: canvas } : {}),
+        ...(canvas && body.target_version !== undefined ? { target_version: requireString(body, "target_version", fail, 192) } : {}),
+        ...(canvas && body.benchmark_digest !== undefined ? { benchmark_digest: requireString(body, "benchmark_digest", fail, 64) } : {}),
         ...(verification_mode ? { verification_mode } : {}),
         source_id: sourceId,
         benchmark_id: benchmarkId,
