@@ -1,9 +1,12 @@
 import type { Api, Benchmark } from './contract';
 import { bankSummary, type Bank } from './selection';
 
-type Source = {github_url:string} | {zip_base64:string} | {files:{rel_path:string; content_base64:string}[]};
+type Split = {diagnostic:string[]; holdout:string[]};
+type Source = ({github_url:string} | {zip_base64:string} | {files:{rel_path:string; content_base64:string}[]})
+  & {split?:Split; snapshot_sha?:string};
 type Status = 'draft'|'published'|'failed';
-type Checked = Benchmark & {status:Status; format:'harbor'|'official'; runtime_verified:false; snapshot_sha?:string};
+type Checked = Benchmark & {status:Status; format:'harbor'|'official'; runtime_verified:false; snapshot_sha?:string;
+  needs_split?:boolean; case_ids?:string[]; split?:Split; grading?:'text_rubric'};
 type Detail = Bank & {manifest:{status?:Status}} & Pick<Benchmark,'content_sha256'|'split_digest'>;
 export type BankChoice = {kind:'reuse'; bank:Benchmark} | {kind:'import'; bank:Checked; source:Source};
 
@@ -40,12 +43,27 @@ export async function previewSource(api: Api, source: Source, signal: AbortSigna
   signal.throwIfAborted();
   if (!bank.benchmark_id || !bank.name || !bank.content_sha256 || !bank.split_digest || bank.runtime_verified !== false ||
       !['harbor','official'].includes(bank.format) || !['draft','published'].includes(bank.status) ||
-      (bank.format === 'harbor' && bank.status !== 'draft') || ![bank.diagnostic,bank.holdout].every(n => Number.isSafeInteger(n) && n! > 0) ||
+      (bank.format === 'harbor' && bank.status === 'published' && bank.grading !== 'text_rubric') ||
+      (bank.needs_split ? !bank.case_ids || bank.case_ids.length < 2 || !!source.split :
+        ![bank.diagnostic,bank.holdout].every(n => Number.isSafeInteger(n) && n! > 0)) ||
       ('github_url' in source && !/^[a-f0-9]{40}$/i.test(bank.snapshot_sha ?? ''))) throw new Error('无法核实题库版本或划分，请重新预检。');
-  return {kind:'import', bank:{...bank, draft_only:bank.status === 'draft'}, source};
+  return {kind:'import', bank:{...bank, draft_only:bank.status !== 'published'}, source};
+}
+
+export async function previewSplit(api:Api, choice:BankChoice, count:number, signal:AbortSignal) {
+  if (choice.kind !== 'import' || !choice.bank.needs_split) throw new Error('请保持原题库划分。');
+  const {case_ids:ids, snapshot_sha} = choice.bank;
+  if (!ids || !Number.isSafeInteger(count) || count <= 0 || count >= ids.length) throw new Error('训练集和测试集各需至少一道题。');
+  const split = {diagnostic:ids.slice(0,count), holdout:ids.slice(count)};
+  const next = await previewSource(api, {...choice.source, split, ...(snapshot_sha ? {snapshot_sha} : {})}, signal);
+  if (next.kind !== 'import' || next.bank.snapshot_sha !== snapshot_sha ||
+      next.bank.content_sha256 !== choice.bank.content_sha256 ||
+      JSON.stringify(next.bank.split) !== JSON.stringify(split)) throw new Error('预检内容或划分发生变化，请重新选择。');
+  return next;
 }
 
 export async function verifyBank(api: Api, choice: BankChoice, signal: AbortSignal): Promise<Benchmark> {
+  if (choice.kind === 'import' && choice.bank.needs_split) throw new Error('请先确认题库划分。');
   const {bank} = choice;
   const {benchmark} = choice.kind === 'reuse'
     ? await api<{benchmark:Detail}>(`/benchmarks/${encodeURIComponent(bank.benchmark_id)}`, undefined, signal)

@@ -1994,6 +1994,12 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
                 manifest: { id: "bench_sql", title: "SQL Eval", status: "published" },
                 split: { diagnostic: ["c1", "c2"], holdout: ["c3", "c4", "c5"] },
               },
+              {
+                benchmark_id: "harbor-draft",
+                manifest: { title: "Harbor", status: "draft" },
+                content_sha256: "a".repeat(64), split_digest: "b".repeat(64),
+                split: { diagnostic: ["c1"], holdout: ["c2"] },
+              },
             ],
           });
         }
@@ -2069,6 +2075,8 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
     ]);
     expect(body.benchmarks).toEqual([
       { benchmark_id: "bench_sql", name: "SQL Eval", diagnostic: 2, holdout: 3 },
+      { benchmark_id: "harbor-draft", name: "Harbor", diagnostic: 1, holdout: 1, draft_only: true,
+        content_sha256: "a".repeat(64), split_digest: "b".repeat(64) },
     ]);
     expect(body.experiments).toEqual([
       {

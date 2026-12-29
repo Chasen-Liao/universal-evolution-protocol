@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import BenchmarkPicker from '../src/BenchmarkPicker';
-import { githubLink, localSource, previewSource, verifyBank } from '../src/benchmarkSource';
+import { githubLink, localSource, previewSource, previewSplit, verifyBank } from '../src/benchmarkSource';
 import { benchmarkPrompt, boundTarget, contactBoundSession } from '../src/benchmarkAgent';
 import type { PanelProps } from '../src/contract';
 import { readPenguinTarget } from '../src/usePenguinTarget';
@@ -13,6 +13,20 @@ const bank = {benchmark_id:'demo',name:'Demo',diagnostic:1,holdout:2,format:'har
 const detail = {...bank,manifest:{title:'Demo',status:'draft'},split:{diagnostic:['a'],holdout:['b','c']}};
 
 describe('导入题库', () => {
+  it('无划分时只预览题号，确认训练数量后按原提交重新预检', async () => {
+    const ids = Array.from({length:80}, (_,i)=>String(i+1));
+    const ready = {...bank,status:'published',grading:'text_rubric'};
+    const split = { diagnostic:ids.slice(0,30), holdout:ids.slice(30) };
+    const api = vi.fn().mockResolvedValueOnce({...ready,case_ids:ids,needs_split:true,diagnostic:0,holdout:0})
+      .mockResolvedValueOnce({...ready,diagnostic:30,holdout:50,split});
+    const first = await previewSource(api,{github_url:link},signal);
+    await expect(verifyBank(api,first,signal)).rejects.toThrow(/确认题库划分/);
+    await expect(previewSplit(api,first,80,signal)).rejects.toThrow(/至少一/);
+    expect(api).toHaveBeenCalledTimes(1);
+    const next = await previewSplit(api,first,30,signal);
+    expect(api.mock.calls[1]?.[1]).toMatchObject({github_url:link,snapshot_sha:bank.snapshot_sha,split,preview:true});
+    expect(next.bank).toMatchObject({diagnostic:30,holdout:50,draft_only:false});
+  });
   it('打开只提供两条入口与已有题库，不触发预检或保存', () => {
     const api = vi.fn();
     const props = {api, canvasId:'canvas', overview:{namespace:'demo',session:{},benchmarks:[bank]}} as unknown as PanelProps;

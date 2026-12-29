@@ -1,9 +1,9 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { posix, resolve } from "node:path";
-import type { DecodedBenchmarkFile } from "./converter.js";
+import { convertPr48BenchmarkToOfficial, type DecodedBenchmarkFile } from "./converter.js";
 import {
-  assertNoExecutableEvaluator, BENCHMARK_MANIFEST, extractTopLevelTomlId,
+  assertNoExecutableEvaluator, BENCHMARK_MANIFEST, BenchmarkError, extractTopLevelTomlId,
   isValidBenchmarkId, parseBenchmarkManifestToml, sanitizeBenchmarkId, serializeBenchmarkManifestToml,
 } from "./format.js";
 import { convertHarborRefToOfficial, parseHarborDatasetToml, parseHarborTaskToml } from "./harbor.js";
@@ -46,6 +46,7 @@ function harbor(files: Source["files"], fallback: string, requested: string | un
   const dataset = files.has("dataset.toml") ? text(files.get("dataset.toml")) : undefined;
   const benchmarkId = requested ?? sanitizeBenchmarkId(parseHarborDatasetToml(dataset ?? "").name ?? fallback);
   const selected = selection(files);
+  const rubrics = new Map<string, Buffer>();
   const dirs = new Set<string>();
   for (const name of files.keys()) {
     if (!/(^|\/)(task\.toml|instruction\.md)$/.test(name) ||
@@ -61,6 +62,14 @@ function harbor(files: Source["files"], fallback: string, requested: string | un
     const parsed = parseHarborTaskToml(task_toml);
     const name = posix.basename(dir);
     const task_id = parsed.task_id ?? name;
+    // Only a complete set of declarative rubrics can use the existing text grader.
+    const rules = [`${dir}/rubric.md`, `${dir}/rubric/README.md`].filter(path => files.has(path));
+    if (rules.length > 1) invalid("同一道题发现了两份评分标准。");
+    if (rules[0]) {
+      const rubric = text(files.get(rules[0]));
+      if (!rubric.trim()) invalid("Harbor 评分标准不能为空。");
+      rubrics.set(task_id,Buffer.from(rubric));
+    }
     const hints = new Set<Side>();
     for (const hint of [side(parsed.split),selected.get(task_id),selected.get(name)]) if (hint) hints.add(hint);
     selected.delete(task_id);
@@ -77,11 +86,42 @@ function harbor(files: Source["files"], fallback: string, requested: string | un
   const aliases = new Map(Object.entries(converted.harborConfig.tasks).map(([id,entry]) => [entry.task_id,id]));
   for (const file of converted.files) {
     if (file.rel_path.endsWith("/rubric/README.md")) {
-      file.bytes = Buffer.from(text(file.bytes).replace(/^Evaluated by Harbor .*$/m,
+      const ref = converted.harborConfig.tasks[file.rel_path.split("/")[0]!]!;
+      file.bytes = rubrics.get(ref.task_id) ?? Buffer.from(text(file.bytes).replace(/^Evaluated by Harbor .*$/m,
         "Harbor verifier not imported. Only task instructions and rubric metadata were inspected."));
     }
   }
-  return { benchmarkId, decoded:converted.files, hints:converted.split, aliases };
+  return { benchmarkId, decoded:converted.files, hints:converted.split, aliases, complete:rubrics.size === tasks.length };
+}
+
+export function convertExplicitGroups(body: Record<string,unknown>, at: string) {
+  const ids = new Set<string>();
+  const questions = new Set<string>();
+  const group = (name: "diagnostic" | "holdout") => {
+    const items = body[name];
+    if (!Array.isArray(items) || !items.length || items.length > 200) {
+      throw new BenchmarkError(400, "invalid_request", `Expected 1–200 cases in ${name}.`);
+    }
+    return items.map((item, i) => {
+      const id = item?.case_id;
+      if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,96}$/.test(id) || ids.has(id) ||
+          typeof item.question !== "string" || !item.question.trim() || typeof item.rubric !== "string" || !item.rubric.trim()) {
+        throw new BenchmarkError(400, "invalid_request", `Invalid or duplicate case at ${name}[${i}].`);
+      }
+      const text = item.question.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+      if (questions.has(text)) throw new BenchmarkError(400, "overlapping_checks", `Duplicate question at ${name}[${i}].`);
+      questions.add(text);
+      ids.add(id);
+      return { id, statement: item.question.trim(), rubric: item.rubric.trim() };
+    });
+  };
+  const training = group("diagnostic");
+  const payload = { format: "pr48_legacy", benchmark: { id: body.benchmark_id, title: body.name },
+    cases: [...training, ...group("holdout")] };
+  const { files, benchmarkId, manifest } = convertPr48BenchmarkToOfficial(payload, at);
+  const all = files.filter(f => f.rel_path.endsWith("/statement/README.md")).map(f => f.rel_path.split("/")[0]!);
+  const split = { diagnostic: all.slice(0, training.length), holdout: all.slice(training.length) };
+  return { files,benchmarkId,manifest,split,all,payload };
 }
 
 function official(files: Source["files"], fallback: string, requested?: string) {
@@ -101,7 +141,7 @@ function official(files: Source["files"], fallback: string, requested?: string) 
   for (const id of cases) {
     if (id.length <= 5 || !files.has(`${id}/statement/README.md`)) invalid("官方题目缺少 statement/README.md。");
   }
-  return { benchmarkId, decoded, aliases:new Map<string,string>(), hints:undefined };
+  return { benchmarkId, decoded, aliases:new Map<string,string>(), hints:undefined, complete:true };
 }
 
 function inspect(input: Source, body: Record<string,unknown>, now: string) {
@@ -124,13 +164,22 @@ function inspect(input: Source, body: Record<string,unknown>, now: string) {
   }
   const sha = source.digest("hex");
   const fallback = posix.basename(prefix || input.folder || input.repository || "") || `benchmark-${sha.slice(0,12)}`;
+  if (files.size === 1 && [...files.keys()][0]!.endsWith(".json")) {
+    const raw = JSON.parse(text([...files.values()][0]));
+    if (requested && requested !== raw?.benchmark_id) invalid("清单题库 ID 与指定 ID 冲突。");
+    const grouped = convertExplicitGroups(raw,now);
+    files.clear();
+    for (const file of grouped.files) files.set(file.rel_path,file.bytes);
+    files.set("split.json", Buffer.from(JSON.stringify(grouped.split)));
+  }
   const format = files.has(BENCHMARK_MANIFEST) ? "official" : "harbor";
-  const { benchmarkId, decoded, hints, aliases } = format === "official" ? official(files,fallback,requested) : harbor(files,fallback,requested,now);
+  const { benchmarkId, decoded, hints, aliases, complete } = format === "official"
+    ? official(files,fallback,requested) : harbor(files,fallback,requested,now);
   const config = decoded.find(f => f.rel_path === BENCHMARK_MANIFEST)!;
   if (config.bytes.length > 256 * 1024) invalid("题库清单过大。");
   const manifest = parseBenchmarkManifestToml(text(config.bytes),benchmarkId);
   if (format === "harbor") {
-    manifest.status = "draft";
+    manifest.status = complete ? "published" : "draft";
     manifest.origin = {kind:input.snapshot_sha ? "git" : "manual", path:`harbor-snapshot/${sha}`,
       ...(input.snapshot_sha ? {ref:input.snapshot_sha} : {})};
     config.bytes = Buffer.from(serializeBenchmarkManifestToml(manifest));

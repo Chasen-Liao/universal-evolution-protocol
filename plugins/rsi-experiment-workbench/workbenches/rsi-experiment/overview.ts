@@ -17,6 +17,9 @@ export interface OverviewTarget {
 }
 
 export interface OverviewBenchmark {
+  draft_only?: true;
+  content_sha256?: string;
+  split_digest?: string;
   benchmark_id: string;
   name: string;
   diagnostic?: number;
@@ -353,6 +356,9 @@ function mapBenchmarks(payload: unknown, projectId: string | undefined): Overvie
     out.push({
       benchmark_id: benchmarkId,
       name,
+      ...(manifest?.status === "draft" || manifest?.status === "failed" ? { draft_only: true as const } : {}),
+      ...(typeof item.content_sha256 === "string" && /^[a-f0-9]{64}$/.test(item.content_sha256) ? { content_sha256: item.content_sha256 } : {}),
+      ...(typeof item.split_digest === "string" && /^[a-f0-9]{64}$/.test(item.split_digest) ? { split_digest: item.split_digest } : {}),
       ...(diagnostic !== undefined ? { diagnostic } : {}),
       ...(holdout !== undefined ? { holdout } : {}),
     });

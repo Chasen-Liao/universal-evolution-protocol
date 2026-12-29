@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Benchmark, Draft, PanelProps } from './contract';
-import { githubLink, localSource, previewSource, verifyBank, type BankChoice } from './benchmarkSource';
+import { githubLink, localSource, previewSource, previewSplit, verifyBank, type BankChoice } from './benchmarkSource';
 import { benchmarkPrompt, boundTarget, contactBoundSession } from './benchmarkAgent';
 import { usePenguinTarget } from './usePenguinTarget';
 import './benchmark-picker.css';
@@ -47,6 +47,7 @@ function Picker(p: Props) {
   const [files, setFiles] = useState<File[]>([]);
   const [link, setLink] = useState('');
   const [choice, inspect] = useState<BankChoice>();
+  const [train, setTrain] = useState('');
   const [prompt, setPrompt] = useState('');
   const [verified, verify] = useState('');
   const [sent, setSent] = useState(false);
@@ -66,7 +67,7 @@ function Picker(p: Props) {
     finally { pending(false); controller.current = null; }
   }
   function reset(next: Mode) {
-    setMode(next); inspect(undefined); setFiles([]); fail(''); notify(''); setPrompt(''); setSent(false); verify('');
+    setMode(next); inspect(undefined); setFiles([]); setTrain(''); fail(''); notify(''); setPrompt(''); setSent(false); verify('');
   }
   function preflight() {
     void run(async signal => {
@@ -102,13 +103,22 @@ function Picker(p: Props) {
   const banks = p.overview.benchmarks;
   const agent = mode === 'agent';
   const bank = choice?.bank;
+  const unassigned = choice?.kind === 'import' && choice.bank.needs_split ? choice.bank.case_ids : undefined;
+  const splitReady = unassigned && Number.isSafeInteger(Number(train)) && Number(train) > 0 && Number(train) < unassigned.length;
   return <section className="desktop-tools step-form benchmark-picker" aria-busy={busy}>
     {choice && bank ? <div role="status">
       <strong>{bank.name}{choice.kind === 'reuse' && ` · ${bank.benchmark_id} · 训练 ${bank.diagnostic} / 独立测试 ${bank.holdout}`}</strong>
-      {bank.draft_only && <p>仅草稿 · 不能用于实验{choice.kind === 'import' && choice.bank.format === 'harbor' ? '，只保存题面与评分标准。' : '。'}</p>}
+      {bank.draft_only && <p>仅草稿 · 不能用于实验{choice.kind === 'import' && choice.bank.format === 'harbor' ? '。缺少文本评分标准，请为每题提供 rubric.md 或使用已配置的 Harbor 运行器。' : '。'}</p>}
       {bank.synthetic_holdout && <p>含合成测试集</p>}
       {choice.kind === 'import' && <>
-        <p>{choice.bank.format === 'harbor' ? 'Harbor' : '标准题库'} · 训练集 {bank.diagnostic} / 测试集 {bank.holdout}</p>
+        {unassigned ? <>
+          <p>共 {unassigned.length} 题，题库未指定划分。按题号顺序，前几题用于训练？</p>
+          <label>训练题数<input type="number" min={1} max={unassigned.length-1} value={train}
+            disabled={busy} onChange={e=>setTrain(e.target.value)}/></label>
+          {splitReady && <small>其余 {unassigned.length-Number(train)} 题用于独立测试</small>}
+          <details><summary>查看题号顺序</summary>{unassigned.join('、')}</details>
+        </> : <p>{choice.bank.format === 'harbor' ? 'Harbor' : '标准题库'} · 训练集 {bank.diagnostic} / 测试集 {bank.holdout}</p>}
+        {choice.bank.grading === 'text_rubric' && <small>用题库自带的文本标准评分，不运行仓库脚本。</small>}
         <p>{agent ? '已用同一链接重新预检，请与 Agent 报告核对。' : '预检完成。'}尚未保存，未验证实际运行。</p>
       </>}
       <p>版本 {(choice.kind === 'import' && choice.bank.snapshot_sha || bank.content_sha256)?.slice(0,12)}</p>
@@ -158,7 +168,9 @@ function Picker(p: Props) {
     <footer>
       <button disabled={busy} onClick={() => p.open(null)}>取消</button>
       {(mode !== 'home' || choice) && <button disabled={busy} onClick={() => { if (choice) { inspect(undefined); fail(''); } else reset('home'); }}>返回</button>}
-      {choice ? !(choice.kind === 'reuse' && bank?.draft_only) && <button className="primary" disabled={busy} onClick={() => confirm(choice)}>{choice.kind === 'reuse' ? '确认使用此版本' : bank?.draft_only ? '确认保存草稿' : '确认导入并使用'}</button>
+      {choice && unassigned ? <button className="primary" disabled={busy || !splitReady}
+        onClick={() => run(async signal=>inspect(await previewSplit(p.api,choice,Number(train),signal)))}>核对划分</button>
+        : choice ? !(choice.kind === 'reuse' && bank?.draft_only) && <button className="primary" disabled={busy} onClick={() => confirm(choice)}>{choice.kind === 'reuse' ? '确认使用此版本' : bank?.draft_only ? '确认保存草稿' : '确认导入并使用'}</button>
         : agent && !prompt ? <button className="primary" disabled={busy || !link.trim()} onClick={() => run(async () => setPrompt(benchmarkPrompt(link,p.canvasId)))}>生成 Prompt</button>
         : mode !== 'home' && <button className="primary" disabled={busy || (mode === 'local' ? !files.length : !link.trim())} onClick={preflight}>{agent ? '核对导入结果' : '确认预检'}</button>}
     </footer>

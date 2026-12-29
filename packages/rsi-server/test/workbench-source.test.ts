@@ -100,6 +100,41 @@ it("previews without writing and imports only Harbor descriptions with a frozen 
   expect(JSON.stringify(await store.getBenchmarkDetail("p1","office"))).not.toContain("SECRET");
 });
 
+it("preserves a single JSON manifest and the existing group endpoint", async () => {
+  const {post} = await consoleFixture();
+  const raw = {benchmark_id:"legacy",name:"Legacy",diagnostic:[{case_id:"one",question:"first",rubric:"yes"}],
+    holdout:[{case_id:"two",question:"second",rubric:"yes"}]};
+  const body = {...preview,files:[file("legacy/questions.json",JSON.stringify(raw))]};
+  const p = await (await post(body)).json() as Preview;
+  expect(p).toMatchObject({benchmark_id:"legacy",name:"Legacy",diagnostic:1,holdout:1,status:"published"});
+  const previous = await (await post({...raw,preview:true})).json();
+  expect(previous).toMatchObject({content_sha256:p.content_sha256,split_digest:p.split_digest});
+  expect((await post(confirm(body,p))).status).toBe(201);
+  expect(await (await post({...raw,preview:false})).json()).toMatchObject({reused:true});
+});
+
+it("imports explicit Harbor text rubrics for scoring and requires the user to declare an absent split", async () => {
+  const {post} = await consoleFixture();
+  const files = ["a","b","c","d"].flatMap(id => [
+    file(`office/${id}/task.toml`, `[metadata]\nrsi_task_id = "${id}"`),
+    file(`office/${id}/instruction.md`, `Question ${id}`),
+    file(`office/${id}/rubric.md`, `Expected ${id}`),
+  ]);
+  const body = {...preview,files};
+  const draft = await (await post(body)).json() as Preview;
+  expect(draft).toMatchObject({needs_split:true,diagnostic:0,holdout:0,case_ids:expect.any(Array)});
+  expect((await post(confirm(body,draft))).status).toBe(400);
+  const partitioned = {...body,split:{diagnostic:["a"],holdout:["b","c","d"]}};
+  const p = await (await post(partitioned)).json() as Preview;
+  expect(p).toMatchObject({grading:"text_rubric",status:"published",diagnostic:1,holdout:3,runtime_verified:false});
+  expect(JSON.stringify(p)).not.toContain("Expected");
+  expect(await (await post(confirm(partitioned,p))).json()).toMatchObject({
+    benchmark:{manifest:{status:"published"},split:p.split,allow_uneven_split:true}
+  });
+  const partial = await (await post({...partitioned,files:files.slice(0,-1)})).json();
+  expect(partial).toMatchObject({status:"draft"});
+});
+
 it("retains native official contents and checks the supplied partition before committing", async () => {
   const {post} = await consoleFixture();
   const split = {diagnostic:["CASE-002-b"],holdout:["CASE-001-a"]};
@@ -113,10 +148,10 @@ it("retains native official contents and checks the supplied partition before co
   expect(await (await post(confirm(body,p))).json()).toMatchObject({benchmark:{content_sha256:p.content_sha256,split}});
 });
 
-it("pins a public GitHub tree to its preflight SHA without forwarding credentials", async () => {
+it("pins a public GitHub archive to its preflight SHA without forwarding credentials", async () => {
   const {post} = await consoleFixture();
   const sha = "b".repeat(40);
-  const archive = zip([...official.map(f => ({...f,rel_path:"repo-snapshot/sub/"+f.rel_path})),file("repo-snapshot/other","ignore")]);
+  const archive = zip([...official.map(f => ({...f,rel_path:"repo-snapshot/"+f.rel_path})),file("repo-snapshot/other","ignore")]);
   const network = vi.fn(async (url:string, init: RequestInit) => {
     expect(init.redirect).toBe("error");
     expect(init.credentials).toBe("omit");
@@ -126,12 +161,39 @@ it("pins a public GitHub tree to its preflight SHA without forwarding credential
     return new Response(new Uint8Array(archive));
   });
   vi.stubGlobal("fetch",network);
-  const body = {...preview,github_url:"https://github.com/org/repo/tree/main/sub"};
+  const body = {...preview,github_url:"https://github.com/org/repo/tree/main",split:{diagnostic:["CASE-001-a"],holdout:["CASE-002-b"]}};
   const p = await (await post(body)).json() as Preview;
   expect(p).toMatchObject({snapshot_sha:sha,diagnostic:1,holdout:1});
   expect((await post({...confirm(body,p),snapshot_sha:undefined})).status).toBe(400);
   expect((await post(confirm(body,p))).status).toBe(201);
   expect(network).toHaveBeenCalledTimes(3);
+});
+
+it("fetches just the pinned GitHub folder, even if unrelated files exceed upload limits", async () => {
+  const {post} = await consoleFixture();
+  const sha = "c".repeat(40);
+  const tree = official.map(f => ({path:"sub/"+f.rel_path, type:"blob", mode:"100644", size:Buffer.from(f.content_base64,"base64").length}));
+  tree.push({path:"unrelated/large",type:"blob",mode:"100644",size:90_000_000});
+  const network = vi.fn(async (url:string, init: RequestInit) => {
+    expect(init.redirect).toBe("error");
+    expect(init.credentials).toBe("omit");
+    if (url === "https://api.github.com/repos/org/repo/commits/main") return Response.json({sha});
+    if (url === `https://api.github.com/repos/org/repo/git/trees/${sha}?recursive=1`) return Response.json({tree,truncated:false});
+    const f = official.find(f => url === `https://raw.githubusercontent.com/org/repo/${sha}/sub/${f.rel_path}`);
+    if (!f) throw new Error("Unexpected request");
+    return new Response(new Uint8Array(Buffer.from(f.content_base64,"base64")), {
+      headers: { "content-encoding":"gzip", "content-length":"256" },
+    });
+  });
+  vi.stubGlobal("fetch",network);
+  const body = {...preview,github_url:"https://github.com/org/repo/tree/main/sub",split:{diagnostic:["CASE-001-a"],holdout:["CASE-002-b"]}};
+  const p = await (await post(body)).json() as Preview;
+  expect(p).toMatchObject({snapshot_sha:sha,diagnostic:1,holdout:1});
+  expect((await post(confirm(body,p))).status).toBe(201);
+  expect(network).toHaveBeenCalledTimes(9);
+  tree.push({path:"sub/link",type:"blob",mode:"120000",size:4});
+  expect((await post(body)).status).toBe(400);
+  expect(network).toHaveBeenCalledTimes(11);
 });
 
 it("rejects unsafe links before fetch and bounds redirect and oversized responses", async () => {

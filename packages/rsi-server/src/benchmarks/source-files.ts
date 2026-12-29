@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { setTimeout as delay } from "node:timers/promises";
 import { crc32, inflateRawSync } from "node:zlib";
 import { relPathProblem } from "@prismshadow/rsi-protocol";
 import { BenchmarkError } from "./format.js";
@@ -113,18 +114,23 @@ function unzip(bytes: Buffer) {
   return files;
 }
 
-async function download(url: string, limit: number) {
-  const response = await fetch(url, { redirect: "error", credentials: "omit", signal: AbortSignal.timeout(15000),
+async function download(url: string, limit: number, signal = AbortSignal.timeout(15000), retries = 2): Promise<Buffer> {
+  const response = await fetch(url, { redirect: "error", credentials: "omit", signal,
     headers: { "user-agent": "benchmark-import" } });
   if (!response.ok || response.redirected || !response.body) {
     await response.body?.cancel().catch(() => undefined);
+    if (!response.redirected && retries && [502,503,504].includes(response.status)) {
+      await delay(300 * (3-retries), undefined, {signal});
+      return download(url,limit,signal,retries-1);
+    }
     invalid("无法读取公开 GitHub 仓库，请检查链接与访问限制。");
   }
   const chunks: Buffer[] = [];
   let size = 0;
   const reader = response.body.getReader();
   try {
-    if (Number(response.headers.get("content-length")) > limit) tooLarge();
+    // Content-Length describes the encoded body. Small gzip responses can be larger than their file.
+    if (!response.headers.has("content-encoding") && Number(response.headers.get("content-length")) > limit) tooLarge();
     while (true) {
       const {done,value} = await reader.read();
       if (done) break;
@@ -133,6 +139,38 @@ async function download(url: string, limit: number) {
     }
   } finally { await reader.cancel().catch(() => undefined); }
   return Buffer.concat(chunks);
+}
+
+// A GitHub subdirectory can be tiny even when the repository ZIP exceeds the upload limit.
+// Use the pinned tree only as an index. Never follow URLs supplied by tree entries.
+async function githubFolder(repo: string, sha: string, folder: string) {
+  const signal = AbortSignal.timeout(60_000);
+  const index = await download(`https://api.github.com/repos/${repo}/git/trees/${sha}?recursive=1`, 4 * MiB, signal);
+  const {tree, truncated} = JSON.parse(index.toString("utf8"));
+  if (truncated || !Array.isArray(tree)) invalid("无法完整读取 GitHub 文件清单，请选择本地文件。");
+  const pending: {path:string; name:string; size:number}[] = [];
+  let total = 0;
+  for (const entry of tree) {
+    if (typeof entry.path !== "string" || !entry.path.startsWith(folder + "/") || entry.type === "tree") continue;
+    const name = entry.path.slice(folder.length + 1);
+    if (relPathProblem(name) || entry.type !== "blob" || !["100644","100755"].includes(entry.mode) ||
+        !Number.isSafeInteger(entry.size) || entry.size < 0) invalid("所选目录含无效路径、链接或子模块。");
+    // Harbor environments, solutions and executable verifiers are not inputs to the text importer.
+    if (/(^|\/)(solution|tests|environment|node_modules)\//.test(name) && !name.startsWith("CASE-")) continue;
+    if (pending.length >= MAX_FILES || entry.size > MAX_FILE || (total += entry.size) > MAX_UPLOAD) tooLarge();
+    pending.push({path:entry.path, name, size:entry.size});
+  }
+  if (!pending.length) invalid("GitHub 快照中未找到所选目录。");
+  const {files,add} = inventory(MAX_UPLOAD);
+  for (let i = 0; i < pending.length; i += 6) {
+    await Promise.all(pending.slice(i, i + 6).map(async entry => {
+      const path = entry.path.split("/").map(encodeURIComponent).join("/");
+      const bytes = await download(`https://raw.githubusercontent.com/${repo}/${sha}/${path}`, entry.size, signal);
+      if (bytes.length !== entry.size) invalid("GitHub 文件与固定版本不一致。");
+      add(entry.name, bytes.length, () => bytes);
+    }));
+  }
+  return files;
 }
 
 async function github(body: Record<string,unknown>) {
@@ -146,19 +184,19 @@ async function github(body: Record<string,unknown>) {
   const folder = decodeURIComponent(match[4] ?? "").replace(/\/$/,"");
   if (folder && relPathProblem(folder)) invalid("GitHub 子目录无效。");
   let sha = body.snapshot_sha;
-  if (body.preview === true) {
+  if (body.preview === true && sha === undefined) {
     const response = await download(`https://api.github.com/repos/${repo}/commits/${match[3] ?? "HEAD"}`, MiB);
     sha = JSON.parse(response.toString("utf8"))?.sha;
   }
   if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) invalid("需要预检返回的 GitHub snapshot_sha。");
+  if (folder) return { files:await githubFolder(repo,sha,folder), snapshot_sha:sha, repository:repo, folder };
   const files = unzip(await download(`https://codeload.github.com/${repo}/zip/${sha}`, MAX_UPLOAD));
   const selected = new Map<string, Buffer>();
   const roots = new Set<string>();
   for (const [name, bytes] of files) {
     const [root, ...parts] = name.split("/");
     roots.add(root!);
-    if (folder && !parts.join("/").startsWith(folder + "/")) continue;
-    selected.set(parts.slice(folder ? folder.split("/").length : 0).join("/"),bytes);
+    selected.set(parts.join("/"),bytes);
   }
   if (roots.size !== 1 || !selected.size) invalid("GitHub 快照中未找到所选目录。");
   return { files:selected, snapshot_sha:sha, repository:repo, folder };

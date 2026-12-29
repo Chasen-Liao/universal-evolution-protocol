@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { inspectWorkbenchSource } from "./workbench-source.js";
+import { convertExplicitGroups, inspectWorkbenchSource } from "./workbench-source.js";
 import {
   convertPr48BenchmarkToOfficial,
   type BenchmarkFileInput,
@@ -217,32 +217,7 @@ export class BenchmarkStore {
   }
 
   async importGroups(projectId: string, body: Record<string, unknown>, at: string) {
-    const ids = new Set<string>();
-    const questions = new Set<string>();
-    const group = (name: "diagnostic" | "holdout") => {
-      const items = body[name];
-      if (!Array.isArray(items) || !items.length || items.length > 200) {
-        throw new BenchmarkError(400, "invalid_request", `Expected 1–200 cases in ${name}.`);
-      }
-      return items.map((item, i) => {
-        const id = item?.case_id;
-        if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,96}$/.test(id) || ids.has(id) ||
-            typeof item.question !== "string" || !item.question.trim() || typeof item.rubric !== "string" || !item.rubric.trim()) {
-          throw new BenchmarkError(400, "invalid_request", `Invalid or duplicate case at ${name}[${i}].`);
-        }
-        const text = item.question.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
-        if (questions.has(text)) throw new BenchmarkError(400, "overlapping_checks", `Duplicate question at ${name}[${i}].`);
-        questions.add(text);
-        ids.add(id);
-        return { id, statement: item.question.trim(), rubric: item.rubric.trim() };
-      });
-    };
-    const training = group("diagnostic");
-    const payload = { format: "pr48_legacy", benchmark: { id: body.benchmark_id, title: body.name },
-      cases: [...training, ...group("holdout")] };
-    const { files, benchmarkId, manifest } = convertPr48BenchmarkToOfficial(payload, at);
-    const all = files.filter(f => f.rel_path.endsWith("/statement/README.md")).map(f => f.rel_path.split("/")[0]!);
-    const split = { diagnostic: all.slice(0, training.length), holdout: all.slice(training.length) };
+    const { files, benchmarkId, manifest, split, all, payload } = convertExplicitGroups(body,at);
     validateSplit(split, all, true);
     const content_sha256 = computeBenchmarkContentSha256(files);
     const split_digest = createHash("sha256").update(JSON.stringify(split)).digest("hex");
@@ -264,7 +239,11 @@ export class BenchmarkStore {
   async prepareWorkbenchSource(body: Record<string,unknown>, now: string) {
     const { benchmarkId, name, status, format, case_ids, decoded, splits, snapshot_sha } = await inspectWorkbenchSource(body,now);
     const checked = splits.map(split => validateSplit(split,case_ids,true));
-    const { diagnostic, holdout } = checked[0] ?? defaultSplit(case_ids,now);
+    const requiresSplit = !checked.length;
+    if (requiresSplit && body.preview !== true) {
+      throw new BenchmarkError(400, "split_required", "请先指定训练集和独立测试集。");
+    }
+    const { diagnostic, holdout } = checked[0] ?? { diagnostic:[], holdout:[] };
     const split = { diagnostic,holdout };
     if (checked.some(partition => JSON.stringify(partition) !== JSON.stringify(split))) {
       throw new BenchmarkError(400, "invalid_request", "训练集和测试集的划分冲突。");
@@ -272,6 +251,8 @@ export class BenchmarkStore {
     const split_digest = createHash("sha256").update(JSON.stringify(split)).digest("hex");
     const content_sha256 = computeBenchmarkContentSha256(decoded);
     const preview = { benchmark_id:benchmarkId, name, status, format, case_ids, split, content_sha256, split_digest,
+      ...(requiresSplit ? { needs_split: true } : {}),
+      ...(format === "harbor" && status === "published" ? { grading: "text_rubric" } : {}),
       diagnostic:diagnostic.length, holdout:holdout.length, runtime_verified:false,
       ...(snapshot_sha ? {snapshot_sha} : {}) };
     if (body.preview === false && (body.expected_content_sha256 !== content_sha256 || body.expected_split_digest !== split_digest)) {
