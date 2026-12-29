@@ -139,10 +139,23 @@ export async function collectOfficialBenchmarkFiles(
 
   await walk(root, "");
 
+  const splitPaths = ["split.json", ".rsi/split.json"].filter(rel => existsSync(path.join(root, rel)));
+  if (splitPaths.length > 1) throw new BenchmarkError(400, "invalid_request", "Provide only one split.json.");
+  let split: OfficialBenchmarkImportPayload["split"];
+  if (splitPaths[0]) {
+    const file = path.join(root, splitPaths[0]);
+    if (!(await assertSafeNoSymlinkContained(await realpath(root), file, "file"))) throw new BenchmarkError(400, "invalid_request", "Missing split.json.");
+    const parsed = JSON.parse(await readFile(file, "utf8"));
+    if (!Array.isArray(parsed?.diagnostic) || !Array.isArray(parsed?.holdout)) {
+      throw new BenchmarkError(400, "invalid_request", "Expected diagnostic and holdout groups in split.json.");
+    }
+    split = { diagnostic: parsed.diagnostic, holdout: parsed.holdout };
+  }
   const payload: OfficialBenchmarkImportPayload = {
     format: "official",
     benchmark_id: manifest.id,
-    files,
+    ...(split ? { split } : {}),
+    files: files.filter(f => f.rel_path !== "split.json"),
   };
   const json = JSON.stringify(payload);
   if (Buffer.byteLength(json, "utf8") > MAX_PAYLOAD_BYTES) {

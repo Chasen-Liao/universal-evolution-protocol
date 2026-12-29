@@ -219,6 +219,40 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
   const location = { origin: 'https://host.test', href: 'https://host.test/workbench' };
   const options = { prompt: 'task', title: 'title', signal: new AbortController().signal, useNewSession: false };
 
+  it('requires explicit creation when there is no current host session', async () => {
+    const target = readPenguinTarget({ host: 'penguin', overview, win: { location } });
+    const hostFetch = vi.fn(async () => Response.json({ sessionId: 'created' }));
+    expect(await sendPenguinTask(target, { ...options, hostFetch })).toMatchObject({ ok: false, reason: 'missing_context' });
+    expect(hostFetch).not.toHaveBeenCalled();
+    expect(await sendPenguinTask(target, { ...options, hostFetch, useNewSession: true }))
+      .toMatchObject({ ok: true, sessionId: 'created' });
+  });
+
+  it('does not post after a mismatched lookup or adopt an unconfirmed task receipt', async () => {
+    const onBoundSessionChange = vi.fn();
+    const target = readPenguinTarget({ host: 'penguin', overview, boundSessionId: 'A', win: { location } });
+    const changed = vi.fn(async () => Response.json({ sessionId: 'B' }));
+    expect(await sendPenguinTask(target, { ...options, hostFetch: changed, onBoundSessionChange }))
+      .toMatchObject({ ok: false, sessionId: 'A', reason: 'unavailable' });
+    expect(changed).toHaveBeenCalledTimes(1);
+    for (const receipt of [{sessionId: 'B'}, {}, {sessionId: 'A', queued: 'unknown'}]) {
+      const hostFetch = vi.fn(async (url: string) =>
+        Response.json(url.endsWith('/tasks') ? receipt : { sessionId: 'A' }));
+      expect(await sendPenguinTask(target, { ...options, hostFetch, onBoundSessionChange }))
+        .toMatchObject({ ok: false, sessionId: 'A', reason: 'delivery_unknown' });
+      expect(hostFetch).toHaveBeenCalledTimes(2);
+    }
+    expect(onBoundSessionChange).not.toHaveBeenCalled();
+  });
+
+  it('checks a newly created session belongs to the requested project before renaming or sending', async () => {
+    const target = readPenguinTarget({ host: 'penguin', overview, win: { location } });
+    const hostFetch = vi.fn(async () => Response.json({ sessionId:'created', projectId:'different' }));
+    expect(await sendPenguinTask(target, { ...options, hostFetch, useNewSession:true }))
+      .toMatchObject({ ok:false, reason:'project_conflict' });
+    expect(hostFetch).toHaveBeenCalledTimes(1);
+  });
+
   function dock(machine: string, path: string, pageId = 'chat:A', paneMachine?: string) {
     const prefix = machine ? `/server/${machine}` : '';
     const href = `${location.origin}${prefix}/api/projects/p/agents/agent/workbenches/work/ui/index.html`;

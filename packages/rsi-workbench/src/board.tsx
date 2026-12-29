@@ -1,3 +1,5 @@
+import { Transfer, type StepSignal } from './stepMotion';
+import { TrialMeter, useApplicationAccess } from './RunMonitor';
 import {
   memo,
   useContext,
@@ -75,6 +77,8 @@ function useBoardState(canvas: CanvasItem, overview: Overview, experiment?: Expe
   const discovery = useContext(DiscoveryContext);
   const scan = discovery?.canvasId === canvas.id ? discovery.frame : null;
   const states = computeNodeStates(canvas, overview, experiment);
+  const mayReview = useApplicationAccess(canvas.draft, experiment, canvas.round);
+  if (!mayReview) states.delivery = 'locked';
   const live = computeWireLiveState(canvas, states, experiment);
   const badge = statusLabel(canvas, overview, experiment);
   if (scan) {
@@ -102,6 +106,8 @@ function useBoardState(canvas: CanvasItem, overview: Overview, experiment?: Expe
 }
 
 interface WiresProps {
+  returning?:boolean;
+  scoring?: boolean;
   live: WireLiveState;
   portrait?: boolean;
   heights: Record<NodeId, number>;
@@ -112,6 +118,8 @@ interface WiresProps {
 }
 
 function Wires({
+  returning,
+  scoring = false,
   live,
   portrait = false,
   heights,
@@ -135,8 +143,8 @@ function Wires({
   }, [heights, squash]);
 
   const wires = useMemo(
-    () => computeWires(live, portrait, normalizedHeights, mini),
-    [live, portrait, normalizedHeights, mini],
+    () => computeWires(live, portrait, normalizedHeights, mini, !!heights.engine && !mini && scoring),
+    [live, portrait, normalizedHeights, mini, scoring],
   );
 
   useLayoutEffect(() => {
@@ -234,6 +242,7 @@ function Wires({
             </circle>
           )),
         )}
+      {returning && wires.filter(w=>w.id==='deliver').map(w=><Transfer key={w.id} d={w.d}/>)}
     </svg>
   );
 }
@@ -338,6 +347,7 @@ function CanvasNode({
 
   const content = computeNodeContent(canvas, overview, id, experiment);
   const locked = mode === 'locked';
+  if (id === 'delivery' && locked && experiment && canvas.draft.planRef) content.detail = '等待通过门禁并核验证明';
   const primary = mode === 'current';
   const failed = mode === 'fault';
   const artId = NODE_ART_ID[id];
@@ -488,7 +498,7 @@ function CanvasNode({
     <div className="n-head">
       <Art id={artId} />
       <div className="n-titles">
-        <div className="n-name">{locked ? NODE_LABELS[id] : content.title}</div>
+        <div className="n-name">{content.title}</div>
       </div>
       {locked ? (
         <SvgIcon id="lock" size={16} />
@@ -532,11 +542,6 @@ function CanvasNode({
             open(id, true);
           }}
         >
-          {id === 'agent' || (id === 'sessions' && !canvas.draft.imported?.length) ? (
-            <span className="start-icon">
-              <SvgIcon id="scan" size={15} />
-            </span>
-          ) : null}
           {content.action}
         </button>
       </div>
@@ -566,6 +571,7 @@ export interface BoardProps {
   canvas: CanvasItem;
   overview: Overview;
   experiment?: Experiment;
+  signal?: StepSignal;
   onCameraChange: (camera: CameraState) => void;
   open: (node: NodeId, action?: boolean) => void;
   quiet: boolean;
@@ -585,6 +591,7 @@ export function Board({
   overview,
   experiment,
   onCameraChange,
+  signal,
   open,
   quiet,
 }: BoardProps): ReactElement {
@@ -638,10 +645,11 @@ export function Board({
   const { portrait, short, boardW, boardH, fit } = computeCameraFit(
     size.w || 1080,
     size.h || 620,
+    !!experiment,
   );
   const squash = short ? boardH / 800 : 1;
   // Fit the entire tour without overwriting a saved pan or zoom.
-  const cam = touring ? { x: 0, y: 0, zoom: 1 } : canvas.camera;
+  const cam = touring || signal ? { x: 0, y: 0, zoom: 1 } : canvas.camera;
   const zoom = fit * cam.zoom;
   const { states, live, badge, scan } = useBoardState(canvas, overview, experiment);
   const heights = computeNodeHeights(states, portrait, false, short);
@@ -844,6 +852,7 @@ export function Board({
       >
         <div
           id="board"
+          data-return={signal?.phase}
           inert={!!scan}
           className={boardClass}
           ref={boardRef}
@@ -858,9 +867,14 @@ export function Board({
             portrait={portrait}
             heights={heights}
             squash={squash}
+            returning={signal?.phase==='flight' && !quiet}
+            scoring={!!experiment}
             hoveredNode={scan ? null : hoveredNode}
             scan={quiet ? null : scan}
           />
+          {experiment && <div className="canvas-scoring" style={{left:layout.engine[0], top:layout.engine[1]*squash + heights.engine/2 + 5, width:layout.engine[2]}}>
+            <TrialMeter compact/>
+          </div>}
           {NODE_ORDER.map((id) => {
             const [nx, ny, nw] = layout[id];
             return (

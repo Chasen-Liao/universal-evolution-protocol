@@ -6,6 +6,7 @@ import {
   extractHostContext,
   resolveTargetSession,
   shouldUpdateBoundSession,
+  type DispatchOutcome,
   type HostFetch,
   type WindowLike,
 } from './penguinDispatch';
@@ -82,11 +83,15 @@ export async function sendPenguinTask(
     onBoundSessionChange?: (sessionId: string) => void;
     hostFetch?: HostFetch;
   },
-) {
+): Promise<DispatchOutcome | undefined> {
   const { context, resolution } = target;
   const { signal, prompt, title, queueSessionId, onInterruptedPost } = options;
   const current = () => !signal.aborted && target.isCurrent();
   if (!current() || !target.available) return;
+  const sessionId = queueSessionId ?? (options.useNewSession ? undefined : resolution.sessionId);
+  if (!sessionId && !options.useNewSession) {
+    return { ok: false, reason: 'missing_context', error: '未绑定当前会话。请复制任务单或明确选择新建会话。' };
+  }
   // The parent can change while GET /sessions/:id or POST /sessions is in flight.
   let interrupted: (() => void) | undefined;
   const hostFetch: HostFetch = async (url, init) => {
@@ -101,7 +106,6 @@ export async function sendPenguinTask(
     return (options.hostFetch ?? globalThis.fetch)(url, init);
   };
   const common = { signal, prompt, hostFetch, apiBase: context.apiBase };
-  const sessionId = queueSessionId ?? (options.useNewSession ? undefined : resolution.sessionId);
   const result = sessionId
     ? await dispatchToExistingSession({ ...common, sessionId, queueIfBusy: Boolean(queueSessionId), overviewProjectId: context.projectId })
     : await createAndDispatchSession({ ...common, title, projectId: context.projectId, agentId: context.agentId });

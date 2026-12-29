@@ -35,6 +35,7 @@ import { parseEvalConcurrency } from "../experiments/verification.js";
 import { isAlgorithmName } from "../experiments/algorithms.js";
 import type { ExperimentEngine, ExperimentState } from "../experiments/engine.js";
 import { formatProgressEvent, formatSseEvent, type RunEventBus, type RunEventRecord } from "../experiments/events.js";
+import { mountHandoff } from "./handoff.js";
 import { rollbackTarget } from "./rollback.js";
 import type { ProofKeyStore } from "../proof/key-store.js";
 import type { RsiIngestService } from "../service/ingest.js";
@@ -90,7 +91,7 @@ export interface ConsoleDeps {
 }
 
 const EVAL_ENVIRONMENTS: readonly EvalEnvironment[] = ["target_harness", "platform_mirror"];
-const GATE_POLICIES: readonly GatePolicy[] = ["score_strict", "pareto"];
+const GATE_POLICIES: readonly GatePolicy[] = ["score_strict", "pareto", "holdout_mean_gt_3pp_v1"];
 const ROLLOUT_STAGES = ["canary", "full"] as const;
 const JSON_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 const limitJsonBody = bodyLimit({
@@ -153,6 +154,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       }
       throw new ConsoleError(403, "permission_denied", "Use the project interface.");
     });
+  }
+
+  if (!deps.project) {
+    app.use("/experiments/:expId/rounds/:round/handoff/*", limitJsonBody);
+    app.post("/experiments/:expId/rounds/:round/handoff", limitJsonBody);
+    mountHandoff(app, deps, requireConsoleAuth(gateDeps, { scope: "experiment:run" }));
   }
 
   const recordsOf = async (row: RsiRevisionRow) => {
@@ -660,6 +667,13 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       }
       const scope =
         body.scope === undefined ? undefined : requireString(body, "scope", fail, 128);
+      if (body.target_id !== undefined) {
+        return c.json(await importSkillTarget({
+          repo, adapterClient: deps.adapterClient, source, projectId: auth.projectId, preview: true,
+          targetId: requireString(body, "target_id", fail, 192), scope: scope ?? "default",
+          version: requireString(body, "version", fail, 256), at: deps.now().toISOString(),
+        }));
+      }
       return c.json(
         await previewSkillTargets({
           adapterClient: deps.adapterClient,
@@ -684,7 +698,7 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const scope = requireString(body, "scope", fail, 128);
       const version = requireString(body, "version", fail, 256);
       const result = await importSkillTarget({
-        repo,
+        backup: body.backup === true, repo,
         adapterClient: deps.adapterClient,
         source,
         projectId: auth.projectId,
@@ -1361,6 +1375,9 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
     async (c) => {
       const auth = c.get("consoleAuth");
       const body = await readJsonObject(c, fail);
+      if (body.format === undefined && !deps.project && ("diagnostic" in body || "holdout" in body)) {
+        return c.json(await deps.benchmarks.importGroups(auth.projectId, body, deps.now().toISOString()));
+      }
       const summary = await deps.benchmarks.importBenchmark(
         auth.projectId,
         body,
@@ -1572,6 +1589,12 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       if (!managed && body.verification_mode !== undefined) fail(400, "invalid_request", "Use /verifications.");
       const verification_mode = managed
         ? requireEnum(body, "verification_mode", ["evolve", "observe", "comparison"] as const, fail) : undefined;
+      if (body.student_model !== undefined || body.teacher_model !== undefined) {
+        const runtime = deps.experiments.runtimeProfile();
+        if (!runtime || body.student_model !== runtime.model_id || body.teacher_model !== ("optimizer_model_id" in runtime ? runtime.optimizer_model_id : runtime.model_id)) {
+          fail(409, "runtime_mismatch", "教师或学生模型与当前运行配置不一致，请重新核对。");
+        }
+      }
       const created = await deps.experiments.createExperiment(auth, {
         ...(verification_mode ? { verification_mode } : {}),
         source_id: sourceId,
@@ -1678,6 +1701,15 @@ export function consoleRoutes(deps: ConsoleDeps): Hono<ConsoleEnv> {
       const round = parseNonNegativeInt(c.req.param("round") ?? "");
       if (!round) fail(400, "invalid_request", "Expected a positive round.");
       return c.json(await deps.experiments.roundReport(c.get("consoleAuth"), c.req.param("expId"), round));
+    });
+
+  // 独立的所有者操作，不转发给浏览器插件或交接 capability。
+  if (!deps.project) app.post("/experiments/:expId/rounds/:round/repair", limitJsonBody,
+    requireConsoleAuth(gateDeps, { scope: "experiment:run" }), async c => {
+      const round = parseNonNegativeInt(c.req.param("round") ?? "");
+      if (!round) fail(400, "invalid_request", "Expected a positive round.");
+      return c.json(await deps.experiments.controlProject(c.get("consoleAuth"), c.req.param("expId"), "repair",
+        round, await readJsonObject(c, fail)), 202);
     });
 
   for (const action of ["plan", "verify", "resume", "cancel"] as const) {
@@ -1993,24 +2025,7 @@ async function checkSourceHealth(
   } catch (err) {
     return healthError("pull", err);
   }
-  // Older adapters omit capabilities. Only an explicit opt-out skips the Skill probe.
-  if (info.capabilities?.skills?.pull === false) {
-    return { ok: true, mode: "pull" as const, info };
-  }
-  try {
-    const { skills } = await adapterClient.pullSkills(source, {});
-    return {
-      ok: true,
-      mode: "pull" as const,
-      info,
-      active_skills: skills.slice(0, 50).map((skill) => ({
-        name: skill.name,
-        content_sha256: skill.content_sha256,
-      })),
-    };
-  } catch (err) {
-    return { ...healthError("pull", err), info };
-  }
+  return { ok: true, mode: "pull" as const, info };
 }
 
 function healthError(mode: "pull", err: unknown) {
