@@ -1,7 +1,7 @@
 ---
 name: rsi-workbench
 description: Connect PenguinHarness to UEP Workbench, import authorized conversations and Skills, and run local Target or Skill experiments.
-version: 2026.12.27.1
+version: 2026.12.29.1
 ---
 
 # UEP Workbench
