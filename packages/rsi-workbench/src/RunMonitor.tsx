@@ -41,6 +41,7 @@ export function mergeProgress(current: VerificationReport | undefined, event: Ru
 }
 
 export const RunContext = createContext<(Snapshot & {
+  enginePulse?: boolean;
   handoff?: Handoff; error?: string; query: (action?: 'authorize'|'revoke', confirmed?:()=>void) => Promise<void>; busy: boolean;
 }) | null>(null);
 
@@ -63,6 +64,20 @@ export function RunMonitor({api, canvasId, experiment, round, draft, overview, r
   const runId = handoff?.run_id ?? (experiment?.current_round === round ? experiment.run_id : undefined) ?? snapshot.report?.run_id;
   const ended = TERMINAL_RUN_STATUSES.has(snapshot.report?.status ?? '');
   const poll = !!planId && !runId && !['revoked','expired'].includes(handoff?.status ?? '');
+  // An observed handoff becoming a real run is the only start cue. Never replay on restore or resume.
+  const waiting = useRef(false);
+  const [enginePulse, pulse] = useState(false);
+  useEffect(() => {
+    if (!runId && handoff && poll) waiting.current = true;
+    if (!waiting.current || !runId || snapshot.report?.run_id !== runId || snapshot.report.status !== 'running') return;
+    waiting.current = false;
+    pulse(true);
+  }, [handoff, poll, runId, snapshot.report?.run_id, snapshot.report?.status]);
+  useEffect(() => {
+    if (!enginePulse) return;
+    const timeout = setTimeout(() => pulse(false), 1500);
+    return () => clearTimeout(timeout);
+  }, [enginePulse]);
   async function query(action?: 'authorize'|'revoke',confirmed?:()=>void) {
     if (!expId || !planId || busy || (action && (!handoff || error))) return;
     request.current?.abort();
@@ -127,7 +142,7 @@ export function RunMonitor({api, canvasId, experiment, round, draft, overview, r
     });
   }, [api, expId, round, runId, observeOnly, readable, ended]);
   useEffect(() => { if (ended || snapshot.report?.status === 'paused') refresh(); }, [ended, snapshot.report?.status]);
-  return <RunContext.Provider value={{...snapshot,handoff,error,query,busy}}>{children}</RunContext.Provider>;
+  return <RunContext.Provider value={{...snapshot,handoff,error,query,busy,enginePulse}}>{children}</RunContext.Provider>;
 }
 
 export function useApplicationAccess(draft:Draft, experiment:Experiment | undefined, round:number) {

@@ -105,7 +105,7 @@ function fixture() {
 async function record(cdp,name,action,done) {
   const {evaluate,send}=cdp;
   const dir=process.env.MOTION_DIR && join(process.env.MOTION_DIR,name);
-  if (dir) await mkdir(dir);
+  if (dir) await mkdir(dir,{recursive:true});
   const frames=[];
   const start=await evaluate('performance.now()');
   async function sample() {
@@ -122,7 +122,8 @@ async function record(cdp,name,action,done) {
         const pixels=ctx.getImageData(0,0,c.width,c.height).data;
         for(let i=3;i<pixels.length;i+=64) if(pixels[i]>8) lit++;
       }
-      return {ms:Math.round(performance.now()-${start}),lit,scan:!!c,node:node?.dataset.node,
+      return {ms:Math.round(performance.now()-${start}),lit,scan:!!c,wave:c?.dataset.wave,node:node?.dataset.node,
+        active:[...document.querySelectorAll('#board .seeking,#board .found')].map(n=>n.dataset.node),
         found:!!q('#board .found'),sweep:node && getComputedStyle(node,'::before').animationName,
         pulse:q('.scan-pulse')?.parentElement.dataset.edge,board:!dialog&&!q('#experiment-page'),
         phase:q('#board')?.dataset.return??q('#experiment-page')?.dataset.phase,
@@ -149,7 +150,7 @@ async function record(cdp,name,action,done) {
   await new Promise(r=>setTimeout(r,230));
   await sample();
   if(dir) await writeFile(join(dir,'timing.json'),JSON.stringify({clickMs,frames},null,2));
-  console.log(name,frames.length,'帧',frames.at(-1).ms,'ms', [...new Set(frames.filter(f=>f.lit).map(f=>f.node))]);
+  console.log(name,frames.length,'帧',frames.at(-1).ms,'ms', [...new Set(frames.flatMap(f=>f.active))], 'waves', [...new Set(frames.filter(f=>f.lit).map(f=>f.wave))]);
   return frames;
 }
 
@@ -162,18 +163,29 @@ async function exercise(cdp,width,height,withTrace) {
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'},{name:'prefers-reduced-motion',value:quiet?'reduce':'no-preference'}]});
   const idle=()=>waitFor(`!document.querySelector('dialog[open],#experiment-page')`,'停在画布');
   const detail=async id=>{await card(id);await clickButton('dialog .step-form .primary','按需打开详情');};
-  const scan=async (node,label)=>{
+  const confirmStep=async (node,label)=>{
     const frames=await record(cdp,`${width}-${node}`,()=>button(label),f=>f.board);
+    assert.ok(frames.every(f=>f.active.every(id=>id===node)),`未经确认播放其他节点 ${node}`);
+    assert.ok(frames.at(-1).board && !frames.at(-1).strip && !frames.at(-1).scan);
     if (quiet) assert.ok(frames.every(f=>!f.scan && !f.pulse));
     else {
-      for (const id of node==='skill'?['agent','adapter','skill']:['sessions']) {
-        assert.ok(frames.some(f=>f.node===id && f.lit>4 && f.sweep==='seek' && f.strip && f.pulse && !f.modal),`缺少可见点阵波、扫描线或流光 ${id}`);
+      const pulse={agent:undefined, adapter:'source', skill:'get', sessions:'collect'}[node];
+      assert.ok(frames.some(f=>f.node===node && f.sweep==='seek' && f.strip && f.pulse===pulse && !f.modal),`缺少当前节点扫光或流光 ${node}`);
+      assert.ok(frames.every(f=>!f.pulse || f.pulse===pulse));
+      if (node==='agent' || node==='adapter') {
+        assert.ok(frames.some(f=>f.wave===node && f.lit>4 && !f.modal));
+        assert.ok(frames.every(f=>!f.scan || f.wave===node));
+      } else {
+        assert.ok(frames.every(f=>!f.scan));
       }
       assert.ok(frames.some(f=>f.found && f.node===node));
-      assert.ok(frames.at(-1).ms>=(node==='skill'?4160:1820));
+      assert.ok(frames.at(-1).ms>=({agent:1720,adapter:1460,skill:1820,sessions:1820})[node]);
     }
-    assert.ok(frames.at(-1).board);
     assert.equal(await evaluate('document.querySelector("#board [data-node=bench]").disabled'),true);
+    return frames;
+  };
+  const scan=async(node,label)=>{
+    await confirmStep(node,label);
     await card(node);
   };
   const checked = selector => waitFor(`document.querySelector(${JSON.stringify(selector)})?.checked`,selector);
@@ -186,17 +198,18 @@ async function exercise(cdp,width,height,withTrace) {
     assert.equal(await evaluate('document.activeElement.dataset.driver'),kind);
     if(kind!=='codex') assert.ok(await evaluate(`document.querySelector('.source-setup code')?.textContent.includes('--driver ${kind} --choose')`));
   }
-  const selected=await record(cdp,`${width}-agent`,()=>button('确认使用'),f=>f.board);
-  assert.ok(selected.every(f=>!f.scan));
+  await confirmStep('agent','确认使用');
+  assert.deepEqual(await calls('/sources/'),[],'implicit connection');
+  assert.equal(await evaluate('document.querySelector("#board [data-node=skill]").disabled'),true);
   await card('adapter');
   assert.deepEqual(await calls('/sources/'),[],'source selection probed assets');
   await controlPoint('dialog .primary','连接','连接 Codex CLI');
   assert.doesNotMatch(await evaluate('document.body.innerText'),/确认复用|复用连接/);
-  const adapter=await record(cdp,`${width}-adapter`,()=>button('连接 Codex CLI'),f=>f.board);
+  const adapter=await confirmStep('adapter','连接 Codex CLI');
   const [x,y,w,h]=adapter[0].box;
   console.log('②',x,y,w,h,'quiet',quiet);
   assert.ok(w>=320 && w<=380 && x>=10 && y>=10 && x+w<=width-10 && y+h<=height-10 && h<350);
-  assert.ok(adapter.every(f=>!f.scan && (!f.box || f.box[0]>16 || f.box[1]>16)));
+  assert.ok(adapter.every(f=>!f.box || f.box[0]>16 || f.box[1]>16));
   assert.equal((await calls('/sources/demo/connect')).length,1);
   assert.equal((await calls('/sources/demo/health')).length,1);
   await card('skill');
@@ -296,11 +309,19 @@ async function exercise(cdp,width,height,withTrace) {
   assert.deepEqual(body.seed_session_ids,['trace-demo']);
   assert.deepEqual(await calls('/authorize'),[]);
   assert.equal(await evaluate('window.fixtureState.streams'),0);
-  await button('授权本次启动'); await idle();
+  if (!quiet) {
+    let lit=false;
+    const launch=await record(cdp,`${width}-engine`,()=>button('授权本次启动'),f=>{
+      if (f.wave==='engine' && f.lit>4 && f.board) lit=true;
+      return lit && !f.scan;
+    });
+    assert.ok(launch.every(f=>!f.scan || (f.wave==='engine' && !f.strip)));
+  } else { await button('授权本次启动'); await idle(); }
   await waitFor('document.querySelector(".canvas-scoring")?.textContent.includes("35%")','live canvas');
   await detail('engine'); await waitFor('document.querySelector(".trial-meter")?.textContent.includes("35%")','live detail');
   await button('返回画布');
   await waitFor('document.querySelector(".canvas-scoring")?.textContent.includes("35%")','return to canvas');
+  assert.equal(await evaluate('!!document.querySelector("canvas.scan-field")'),false);
   assert.equal(await evaluate('window.fixtureState.streams'),1);
   assert.deepEqual(await calls('/verify'),[]);
   assert.deepEqual(await calls('/projects'),[]);

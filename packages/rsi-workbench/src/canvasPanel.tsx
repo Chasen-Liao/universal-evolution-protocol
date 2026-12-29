@@ -205,7 +205,7 @@ function NodeDialog({
       data-compact={compact || undefined}
       data-size={library ? 'medium' : 'small'}
       onCancel={(event) => { event.preventDefault(); dismiss(); }}
-      aria-label={scanning ? (frame.target === 'bench' ? '生成测试题库' : '画布扫描') : `${NODE_LABELS[node]} 面板`}
+      aria-label={scanning ? scanText(frame, false) : `${NODE_LABELS[node]} 面板`}
       onClick={(ev) => {
         if (!scanning && ev.target === ev.currentTarget) {
           dismiss();
@@ -280,7 +280,7 @@ function NodeDialog({
           <span role="status">{scanText(frame, false)}</span>
           {frame.ready && frame.target==='bench' && <button type="button" className="scan-reveal" onClick={discovery.reveal}>查看结果</button>}
           {!(frame.target === 'bench' && frame.ready) &&
-            <button type="button" className="tool scan-cancel" aria-label={frame.target === 'bench' ? '取消生成' : '取消扫描'} onClick={dismiss}>
+            <button type="button" className="tool scan-cancel" aria-label={frame.target === 'bench' ? '取消生成' : frame.target === 'agent' ? '取消选择' : frame.target === 'adapter' ? '停止等待连接' : '取消扫描'} onClick={dismiss}>
               <SvgIcon id="close" size={15} />
             </button>}
         </div>

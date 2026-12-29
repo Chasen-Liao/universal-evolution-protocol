@@ -127,11 +127,15 @@ function Steps(p: PanelProps) {
     {selected && <div><strong>{sourceLabel(selected)}</strong><p>项目 {selected.project_id ?? session.project_id ?? '未提供'} · Agent {selected.agent_id ?? session.agent_id ?? '未提供'}</p>
       {selected.codex_home && <details><summary>专用 CODEX_HOME</summary><code>{selected.codex_home}</code></details>}</div>}
     {source && selected && selected.source_id !== source.source_id && <p>原来源 {source.name} 将替换。连接器、备份、会话、题库和计划需重新确认。</p>}
-    <footer>{cancel}<button className="primary" disabled={!selected} onClick={() => selected && (selected.source_id === source?.source_id ? open(null) : save({source: selected}))}>确认使用</button></footer>
+    <footer>{cancel}<button className="primary" disabled={!selected} onClick={() => {
+      if (!selected || selected.source_id === source?.source_id) return open(null);
+      void discovery?.run('agent',async () => ({count:1,reveal:()=>save({source:selected})}));
+    }}>确认使用</button></footer>
   </section>;
   if (!source) return <p role="alert">请先选择 Harness。</p>;
   if (node === 'adapter') {
-    const connect = () => void run('正在核对连接…',async signal=>{
+    const connect = () => void discovery?.run('adapter',async signal=>{
+      fail('');
       const lookup = async () => {
         const current = await api<PanelProps['overview']>('/canvas/overview',undefined,signal);
         signal.throwIfAborted();
@@ -159,10 +163,12 @@ function Steps(p: PanelProps) {
       const adapter=(info?.extensions as {adapter?:{id?:string;implementation_version?:string}})?.adapter;
       const version=typeof adapter?.implementation_version==='string'?adapter.implementation_version:undefined;
       const name=typeof adapter?.id==='string'?adapter.id:undefined;
-      save({...(connector && connector.version!==version ? {} : draft),source:actual,
-        connector:{sourceId:actual.source_id,driver:actual.driver,version,name}});
-      p.refresh();
-    });
+      return {count:1,reveal:()=>{
+        save({...(connector && connector.version!==version ? {} : draft),source:actual,
+          connector:{sourceId:actual.source_id,driver:actual.driver,version,name}});
+        p.refresh();
+      }};
+    }).catch(e=>fail(e instanceof Error?e.message:'连接失败，请重试。'));
     return <section className="desktop-tools step-form">
       <strong>{sourceLabel(source)}</strong>
       <p>{source.pending_connection?'使用内置 Adapter 连接专用项目。':'检查现有连接与读取权限。'}不安装 Hook，不扫描资产。</p>
