@@ -195,7 +195,7 @@ export function buildGuideView(
       targetId && hasBenchmark
         ? `已选 ${targetLabel(targetId)} · 题库已就绪`
         : targetId
-          ? `已选 ${targetLabel(targetId)} · 待选择或生成测试题库`
+          ? `已选 ${targetLabel(targetId)} · 待导入或选择测试题库`
           : '待选择 Target 与测试题库',
     evolve: experiment ? content('engine').detail : '待核对计划并启动评测',
     deliver: experiment ? content('delivery').detail : '评测完成后核对退步与写回',
@@ -273,7 +273,7 @@ export const GUIDE_TOUR_STEPS: readonly TourStep[] = [
   },
   {
     id: 'bench', stage: 'prepare', placement: 'bottom',
-    title: '导入 Benchmark', body: '导入完整题库、分别导入训练集与测试集，或选择已有版本。',
+    title: '导入 Benchmark', body: '粘贴 GitHub 链接、选择本地文件或复用已有题库。也可以复制 Prompt 交给 Penguin 预检。',
   },
   {
     id: 'engine', stage: 'evolve', placement: 'left',

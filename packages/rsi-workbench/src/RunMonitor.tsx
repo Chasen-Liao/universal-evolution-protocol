@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Api, Draft, Experiment, Overview } from './contract';
+import type { Api, Draft, Experiment, Overview, PanelProps } from './contract';
+import { sendPenguinTask, usePenguinTarget } from './usePenguinTarget';
+import { boundTarget } from './benchmarkAgent';
 import type { ExperimentDetail, RunEventItem, StreamConnectionState, TrialProgress, VerificationReport } from './engine-types';
 import { canReadReport, isObserveOnlySession, parseSession } from './engine-metrics';
 import { mergeRunEvents, startRunStream, TERMINAL_RUN_STATUSES } from './run-stream';
@@ -159,22 +161,83 @@ export function TrialMeter({compact=false}: {compact?:boolean}) {
   </div>;
 }
 
-export function HandoffReview({reset,confirmed}: {reset:()=>void;confirmed?:()=>void}) {
+type Destination = Pick<PanelProps,'host'|'overview'|'boundSessionId'|'onBoundSessionChange'>;
+
+// Persist only delivery state. A lost POST receipt must not trigger an implicit resend on remount.
+function PenguinHandoff({item, destination}:{item:Handoff; destination:Destination}) {
+  const target = usePenguinTarget({...destination, host:'penguin'});
+  const session = boundTarget(target);
+  const key = 'uep-delivery:' + item.handoff_id;
+  const [state, setState] = useState(() => {
+    try { return typeof localStorage === 'undefined' ? '' : localStorage.getItem(key) ?? ''; }
+    catch { return 'unavailable'; }
+  });
+  const [error, fail] = useState('');
+  const [queue, setQueue] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), [target.key]);
+  async function send(create:boolean, queued=false) {
+    if (request.current || (!create && !session) || !target.isCurrent()) return;
+    const ac = new AbortController();
+    request.current = ac;
+    fail('');
+    const save = (value:string) => {
+      try {
+        if (value) localStorage.setItem(key,value);
+        else localStorage.removeItem(key);
+      } catch { setState('unavailable'); return false; }
+      setState(value);
+      return true;
+    };
+    try {
+      const prior = localStorage.getItem(key);
+      if (prior) { setState(prior); return; }
+      if (!save('checking')) return;
+      const result = await sendPenguinTask(target,{
+        prompt:item.prompt,title:'UEP 自进化实验', signal:ac.signal, useNewSession:create,
+        requireMatchingContext:true, queueSessionId:queued ? session : undefined,
+        onBoundSessionChange:destination.onBoundSessionChange,
+      });
+      if (result?.ok) save(result.queued ? 'queued' : 'sent');
+      else if (!result || result.reason === 'delivery_unknown') save('unknown');
+      else {
+        save('');
+        setQueue(result.reason === 'busy' && result.sessionId === session ? session ?? '' : '');
+        fail(result.error || '未能发送，请核对会话。');
+      }
+    } catch { save('unknown'); }
+    finally { request.current = null; }
+  }
+  if (state === 'unavailable') return <p>无法保存投递回执，请复制 Prompt。</p>;
+  if (state) return <p role="status">{state === 'sent' ? 'Penguin 已接收，等待 Agent 领取。' :
+    state === 'queued' ? '已在 Penguin 排队，等待 Agent 领取。' : '送达待核对，请查询原任务和 Penguin 队列，避免重发。'}</p>;
+  return <div className="rsi-engine-actions">
+    {session ? <button className="rsi-engine-btn" onClick={()=>void send(false,queue===session)}>
+      {queue === session ? '确认排队发送' : '发送到当前 Penguin 会话'} · {session}
+    </button> : <small>未验证当前 Penguin 会话，可复制 Prompt。</small>}
+    {target.canCreate && <button className="rsi-engine-btn" onClick={()=>void send(true)}>新建会话并发送</button>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+export function HandoffReview({reset,confirmed,destination}: {reset:()=>void;confirmed?:()=>void;destination?:Destination}) {
   const visible = useRef(true);
   useEffect(()=>{visible.current=true; return ()=>{visible.current=false;};},[]);
   const live = useContext(RunContext);
   const [copy, note] = useState('');
   if (!live) return null;
   const {handoff:h, query, busy, error} = live;
-  return <section className="rsi-engine-card"><h3>任务交接 · Codex CLI</h3>
+  return <section className="rsi-engine-card"><h3>任务交接 · UEP Skill</h3>
     {error && <p role="alert">{error}</p>}
     {h && <><p role="status">{labels[h.status] ?? h.status} · {h.exp_id} · 第 {h.round} 轮 · 有效期至 {h.expires_at}</p>
       {h.read_only || h.run_id ? <p>仅跟踪原任务 {h.run_id ?? '（交接已失效）'}，无法使用旧指令重新启动。</p> : <>
       <pre className="rsi-engine-pre">{h.prompt}</pre>
-      <details><summary>查看接入方法</summary>将指令交给指定的专用 Codex CLI 会话，由已认证的 UEP 实验 Skill 领取。复制不等于授权。只授权本计划一次启动，不含发布权限。</details>
+      <details><summary>查看接入方法</summary>将指令交给已绑定的 Agent，通过可信的 UEP Skill 领取。复制不等于授权。本计划只允许启动一次，写回需另行确认。</details>
       <button className="rsi-engine-btn" onClick={async () => {
         try { await navigator.clipboard.writeText(h.prompt); note('已复制，尚未确认送达'); } catch { note('请手动复制上方指令'); }
       }}>复制 Prompt</button><span role="status">{copy}</span>
+      {destination?.host === 'penguin' && h.status === 'authorized' && !error && !busy &&
+        <PenguinHandoff key={h.handoff_id} item={h} destination={destination}/>}
       {h.status === 'pending' && <button className="rsi-engine-btn primary" disabled={busy || !!error} onClick={()=>query('authorize',()=>{ if (visible.current) confirmed?.(); })}>{busy?'正在核对授权…':'授权本次启动'}</button>}
       {['pending','authorized'].includes(h.status) && <button className="rsi-engine-btn" disabled={busy || !!error} onClick={() => query('revoke')}>撤销交接</button>}
       </>}

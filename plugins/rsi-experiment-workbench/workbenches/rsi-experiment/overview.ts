@@ -422,6 +422,7 @@ export async function buildCanvasOverview(opts: {
   resolved: OverviewResolvedConfig;
   workbenchNotice?: string;
   hostKind: OverviewHostKind;
+  hostCaller?: {sessionId?:string; projectId?:string; agentId?:string};
   callL3Read: CallL3Read;
   timeoutMs?: number;
   activeLocalSourceIds?: ReadonlySet<string> | null;
@@ -535,6 +536,11 @@ export async function buildCanvasOverview(opts: {
   const tokenId = nonEmptyString(rawSession.token_id);
   const projectId = nonEmptyString(rawSession.project_id);
   const agentId = nonEmptyString(rawSession.agent_id) ?? null;
+  // Only a human host request can supply a chat identity. Never adopt a query or L3 session field.
+  const caller = opts.hostCaller;
+  const chatId = hostKind === "penguin" && typeof caller?.sessionId === "string" &&
+    /^[\w-][\w.:-]{0,159}$/.test(caller.sessionId) && (!caller.projectId || caller.projectId === projectId) &&
+    (!caller.agentId || !agentId || caller.agentId === agentId) ? caller.sessionId : undefined;
   const hasScopeList = Array.isArray(rawSession.scopes);
   const scopes = hasScopeList
     ? (rawSession.scopes as unknown[])
@@ -646,6 +652,7 @@ export async function buildCanvasOverview(opts: {
       ...(opts.workbenchNotice && { workbench_notice: opts.workbenchNotice }),
       configured: true,
       authorized: canReadExperiments,
+      ...(canReadExperiments && chatId ? { host_session_id: chatId } : {}),
       status: degraded ? "degraded" : "ready",
       disconnected: Boolean(resolved.disconnected),
       handoff_available: Boolean(resolved.handoff_available),

@@ -219,6 +219,15 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
   const location = { origin: 'https://host.test', href: 'https://host.test/workbench' };
   const options = { prompt: 'task', title: 'title', signal: new AbortController().signal, useNewSession: false };
 
+  it('preserves the human host binding on first open and exposes a conflicting dock for re-confirmation', () => {
+    const context = {...overview,session:{...overview.session,host_session_id:'original'}};
+    const bound = readPenguinTarget({host:'penguin',overview:context,win:{location}});
+    expect(bound.resolution).toMatchObject({mode:'bound',sessionId:'original'});
+    const switched = readPenguinTarget({host:'penguin',overview:context,win:dock('','/chat/A','chat:A','')});
+    expect(switched.resolution.conflict).toContain('original');
+    expect(readPenguinTarget({host:'browser',overview:context,win:null}).available).toBe(false);
+  });
+
   it('requires explicit creation when there is no current host session', async () => {
     const target = readPenguinTarget({ host: 'penguin', overview, win: { location } });
     const hostFetch = vi.fn(async () => Response.json({ sessionId: 'created' }));
@@ -226,6 +235,14 @@ describe('Penguin task destinations shared by extraction and troubleshooting', (
     expect(hostFetch).not.toHaveBeenCalled();
     expect(await sendPenguinTask(target, { ...options, hostFetch, useNewSession: true }))
       .toMatchObject({ ok: true, sessionId: 'created' });
+  });
+
+  it('checks the Agent identity as well as the project for an experiment handoff', async () => {
+    const target = readPenguinTarget({host:'penguin',overview,boundSessionId:'A',win:{location}});
+    const hostFetch = vi.fn(async()=>Response.json({sessionId:'A',projectId:'p',agentId:'other'}));
+    expect(await sendPenguinTask(target,{...options,hostFetch,requireMatchingContext:true}))
+      .toMatchObject({ok:false,reason:'unavailable'});
+    expect(hostFetch).toHaveBeenCalledTimes(1);
   });
 
   it('does not post after a mismatched lookup or adopt an unconfirmed task receipt', async () => {

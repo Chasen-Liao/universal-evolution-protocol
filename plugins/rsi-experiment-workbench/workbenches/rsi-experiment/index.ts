@@ -955,7 +955,7 @@ export default {
           api: {
             main: {
               async handle(request: WorkbenchRequest): Promise<WorkbenchResponse> {
-                const caller = (request as { caller?: { role?: string; via?: string } }).caller;
+                const caller = (request as { caller?: { role?: string; via?: string; sessionId?: string; projectId?: string; agentId?: string } }).caller;
                 if (caller !== undefined && (caller?.role !== "owner" || caller?.via !== "human")) {
                   return errorResponse(
                     403,
@@ -1221,6 +1221,7 @@ export default {
                   const notice = localUrl ? await embedded?.localWorkbenchNotice?.(localUrl) : undefined;
                   return buildCanvasOverview({
                     resolved,
+                    hostCaller: host.localConsole ? undefined : caller,
                     workbenchNotice: notice?.textZh,
                     hostKind: host.localConsole ? "browser" : "penguin",
                     activeLocalSourceIds:

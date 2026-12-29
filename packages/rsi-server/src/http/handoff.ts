@@ -30,10 +30,13 @@ export function mountHandoff(app: Hono<ConsoleEnv>, deps: ConsoleDeps, owner: Mi
     return { ...fields, status: run?.status ?? (item.status !== "revoked" && Date.parse(item.expires_at) <= now().getTime()
       ? "expired" : item.status), run_id: run?.run_id };
   };
-  app.get(path, owner, c => {
+  app.get(path, owner, async c => {
     const h = lookup(c.req.param("expId")!, Number(c.req.param("round")));
     if (h.owner !== c.get("consoleAuth").token.tokenId) fail(404, "not_found", "未找到交接。");
-    return c.json(view(h));
+    const item = view(h);
+    if (!item.run_id) return c.json(item);
+    const { stage, gate, trial_progress } = await experiments.roundReport(c.get("consoleAuth"),h.exp_id,h.round);
+    return c.json({ ...item, stage, gate, trial_progress });
   });
   for (const action of ["create", "authorize", "revoke", "access"] as const) {
     app.post(path + (action === "create" ? "" : "/" + action), owner, async c => {

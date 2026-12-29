@@ -33,7 +33,7 @@ export function snapshotSkill(grant, session, source = skill) {
   const digest = hash.digest('hex');
   const metadata = bytes[0].toString('utf8').split('\n---\n')[0];
   if (!/^---\nname: uep\n/.test(metadata) || !/^metadata:\n  version: "1"$/m.test(metadata) ||
-      digest !== expected.digest || digest !== '40b7cb68c112a8eb8224924164ac1aefc287237158febf89063b2ea522d8281c') fail();
+      digest !== expected.digest || digest !== '63efc42dc4b0b83e384ed29d75bae746b220c539cfb70cd6362d98217a1dac24') fail();
   const snapshot = join(session,'skill');
   mkdirSync(snapshot);
   mkdirSync(join(snapshot,'scripts'));

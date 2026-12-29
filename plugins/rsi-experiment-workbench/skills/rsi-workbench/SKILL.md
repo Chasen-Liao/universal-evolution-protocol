@@ -6,6 +6,10 @@ version: 2026.12.27.1
 
 # UEP Workbench
 
+When the user asks to open the panel, open **UEP 工作台** in Penguin or use the trusted standalone runtime with `uep-rsi open --panel-only`. Keep the originating chat if the host supplies it. Ask before creating another chat. Opening, scanning, connecting, importing, generating a prompt, authorizing a run and applying a result are separate actions.
+
+For a Benchmark import prompt, use the installed UEP Skill's `preview-bench` command on the public GitHub URL. Return only the fixed revision, digests and split summary for confirmation in the panel. For an authorized experiment, use that Skill's `handoff` command with the exact plan and handoff IDs. Check status, claim and start once, then monitor the same run. Never use this request to read test answers, author candidates, change budgets or publish a Skill.
+
 Check `penguin exec rsi.status --json` first. Reuse the existing stack and binding. For a status request, stop after inspection. Start with `penguin exec rsi.up --json` only when authorized, since startup may install hooks or synchronize sessions. Keep credentials in the local handoff.
 
 For a Skill in the current directory, open **本机项目** and use the bundled command in that directory or ask the **uep** skill for `project open --penguin`. Add `--read-only` for progress and scores. Share the short-lived code privately with the requesting user only. Never copy it into logs, issues or reports. The project service retains the same runs and history for the CLI, the optional browser and Penguin. Use project operations for this workflow. Never sync unrelated sessions to the selected Console.

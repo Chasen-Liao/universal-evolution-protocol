@@ -2146,6 +2146,13 @@ describe("GET /canvas/overview (M1 read-only overview, auth & degradation)", () 
       "GET /sources/codex%3Ademo%3A1/targets",
     ]);
     expect(calls.some((c) => /targets\/list|sync|pull|health|sessions|state/.test(c))).toBe(false);
+    const chat = async (projectId:string) => main.handle({
+      ...req({method:"GET",path:"/canvas/overview",query:{sessionId:"query-chat"}}),
+      caller:{role:"owner",via:"human",sessionId:"bound-chat",projectId},
+    } as WorkbenchRequest);
+    expect((await chat("proj_alpha")).body).toMatchObject({session:{host_session_id:"bound-chat"}});
+    expect((await chat("other")).body).not.toHaveProperty("session.host_session_id");
+    expect(body.session).not.toHaveProperty("host_session_id");
     expect(() => readFileSync(path.join(dir, "ui-state.json"), "utf8")).toThrow();
   });
 

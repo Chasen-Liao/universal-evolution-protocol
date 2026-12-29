@@ -369,7 +369,7 @@ export default function Engine(props: PanelProps) {
           onRefresh={refresh}
         />
       ) : draft.planRef && draft.planRef.expId === experiment?.exp_id && draft.planRef.round === activeRound ? (
-        <HandoffReview confirmed={()=>open(null)} reset={() => setDraft(current => ({...current, planRef:undefined}))}/>
+        <HandoffReview destination={props} confirmed={()=>open(null)} reset={() => setDraft(current => ({...current, planRef:undefined}))}/>
       ) : (
         <EnginePlan
           canvasId={props.canvasId}

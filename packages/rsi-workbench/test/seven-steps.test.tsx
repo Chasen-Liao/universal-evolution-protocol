@@ -4,7 +4,7 @@ import Panel from '../src/Panel';
 import { parseBenchmark } from '../src/BenchmarkPicker';
 import { createCanvas, computeNodeStates } from '../src/canvasState';
 import { draftReferences, restoreDraft } from '../src/draftStorage';
-import { mergeProgress, RunContext, scoringPercent, TrialMeter } from '../src/RunMonitor';
+import { HandoffReview, mergeProgress, RunContext, scoringPercent, TrialMeter } from '../src/RunMonitor';
 import { normalizeSseEvent } from '../src/run-stream';
 import { decisionSummary } from '../src/engine-dashboard';
 import { evaluateApplyEligibility } from '../src/deliveryModel';
@@ -17,6 +17,26 @@ const target = {source_id:'demo',target_id:'skill:demo',scope:'project',version:
 const overview = {namespace:'test',sources:[source],targets:[],benchmarks:[],experiments:[],session:{}};
 const connector = {sourceId:'demo',driver:'codex'};
 const gate_policy = 'holdout_mean_gt_3pp_v1';
+
+it('keeps copying separate from authorization and requires a real binding for the current chat', () => {
+  const query = vi.fn();
+  function render(status:string, host:'penguin'|'browser', id?:string) {
+    const handoff = {exp_id:'exp',round:1,plan_id:'plan',canvas_id:'canvas',handoff_id:'h',
+      prompt:'review',status,expires_at:'2099-01-01'};
+    const destination = {host,overview:{...overview,session:{project_id:'p',agent_id:'a',host_session_id:id}}};
+    return renderToStaticMarkup(<RunContext.Provider value={{handoff,events:[],state:'idle',busy:false,query}}>
+      <HandoffReview destination={destination} reset={vi.fn()}/>
+    </RunContext.Provider>);
+  }
+  expect(render('pending','penguin','here')).toContain('授权本次启动');
+  expect(render('pending','penguin','here')).not.toContain('新建会话并发送');
+  expect(render('authorized','penguin','here')).toContain('发送到当前 Penguin 会话');
+  expect(render('authorized','penguin')).not.toContain('发送到当前 Penguin 会话');
+  expect(render('authorized','penguin')).toContain('新建会话并发送');
+  expect(render('authorized','browser','here')).not.toContain('发送到当前 Penguin 会话');
+  expect(render('claimed','penguin','here')).not.toContain('新建会话并发送');
+  expect(query).not.toHaveBeenCalled();
+});
 
 it('requires explicit connection, backup and history decisions, preserving reference-only drafts', () => {
   const states = (draft:Draft) => computeNodeStates(createCanvas('demo', draft),overview);

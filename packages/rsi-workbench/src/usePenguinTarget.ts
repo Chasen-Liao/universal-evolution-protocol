@@ -4,6 +4,7 @@ import {
   createAndDispatchSession,
   dispatchToExistingSession,
   extractHostContext,
+  isValidTargetSessionId,
   resolveTargetSession,
   shouldUpdateBoundSession,
   type DispatchOutcome,
@@ -19,7 +20,10 @@ interface TargetOptions {
 }
 
 export function readPenguinTarget(options: TargetOptions) {
-  const resolution = resolveTargetSession(options);
+  const supplied = options.overview?.session.host_session_id;
+  const boundSessionId = options.host === 'penguin' && isValidTargetSessionId(supplied)
+    ? supplied : options.boundSessionId;
+  const resolution = resolveTargetSession({...options, boundSessionId});
   const context = extractHostContext(options.overview, null, options.win);
   const available = options.host === 'penguin' && !resolution.crossOrigin && resolution.mode !== 'unavailable';
   const canCreate = Boolean(available && context.projectId && context.agentId);
@@ -78,6 +82,7 @@ export async function sendPenguinTask(
     title: string;
     signal: AbortSignal;
     useNewSession: boolean;
+    requireMatchingContext?: boolean;
     queueSessionId?: string;
     onInterruptedPost?: (sessionId: string) => void;
     onBoundSessionChange?: (sessionId: string) => void;
@@ -103,7 +108,14 @@ export async function sendPenguinTask(
       interrupted = () => onInterruptedPost(postedId);
       signal.addEventListener('abort', interrupted, { once: true });
     }
-    return (options.hostFetch ?? globalThis.fetch)(url, init);
+    const res = await (options.hostFetch ?? globalThis.fetch)(url, { ...init, redirect: 'error' });
+    if (options.requireMatchingContext && res.ok && init?.method === 'GET') {
+      const body = await res.clone().json();
+      const session = body?.session ?? body;
+      if (!context.projectId || !context.agentId || session?.projectId !== context.projectId ||
+          session?.agentId !== context.agentId) throw new Error('当前项目或 Agent 已变化，请重新绑定。');
+    }
+    return res;
   };
   const common = { signal, prompt, hostFetch, apiBase: context.apiBase };
   const result = sessionId

@@ -83,7 +83,7 @@ export function Transfer({d}:{d:string}) {
     <g ref={packet} opacity="0">
       <rect x="-37" y="-16" width="74" height="32" rx="10"/>
         <path d="M-26 -8h10l5 5v11h-15z M-16 -8v6h5 M-22 2h7"/>
-        <text x="6" y="5" textAnchor="middle">Skill</text>
+        <text x="12" y="5" textAnchor="middle">Skill</text>
     </g>
   </g>;
 }
