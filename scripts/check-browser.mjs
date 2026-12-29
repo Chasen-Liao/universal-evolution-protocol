@@ -507,6 +507,8 @@ async function checkCanvasLibrary(cdp, origin, token, sessions) {
   assert.equal(await cdp.evaluate(materializations), 1, "Reusing saved revisions must not materialize again");
   await close(); await reuseBank();
   await cdp.waitFor(state + ".items[0].refs.sessions?.length === 2", "reused references saved");
+  // The session selection is already persisted when the asynchronous bank save starts.
+  await cdp.waitFor(state + ".items[0].refs.bank", "reused benchmark saved");
   const second = await cdp.evaluate(state + ".items[0]");
   assert.equal(second.refs.bank, first.bank);
   // The source and the stored library can return different sort orders.
